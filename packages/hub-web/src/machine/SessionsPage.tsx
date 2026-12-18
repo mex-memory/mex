@@ -36,12 +36,12 @@ export default function SessionsPage({ live, repoId, projects }: {
 
 const WEEK_MS = 7 * 86_400_000;
 
-/** The quiet Activity lines for hooks MEX put back by itself this week (at most 3; the agent page keeps the rest). */
+/** The quiet Activity lines for hooks mex put back by itself this week (at most 3; the agent page keeps the rest). */
 function HookRestores({ live }: { live: ControlConnection }) {
   const activity = useAgents(live.events).data?.hookGuard?.activity ?? [];
   const recent = activity.filter(item => Date.now() - Date.parse(item.at) < WEEK_MS).slice(0, 3);
   if (!recent.length) return null;
-  return <ul className={styles.restores} aria-label="Hooks MEX put back">
+  return <ul className={styles.restores} aria-label="Hooks mex put back">
     {recent.map(item => <li key={item.id}>{restoreLine(item, date => sessionTime({ running: false, lastSeenAt: date.toISOString() } as MachineAgentSession))}</li>)}
   </ul>;
 }
@@ -108,12 +108,12 @@ function SessionsList({ live, repoId, projects }: {
 
   const more = query.hasNextPage || (paged === filterKey && !!head);
   const olderHead = older.data?.pages[0];
-  const filteredEmpty = agent || days === 30 || checkOlder && (olderHead?.sessions.length || olderHead?.next);
+  const earlierSessions = checkOlder && (olderHead?.sessions.length || olderHead?.next);
   return (
     <div className={styles.page}>
       <div className={styles.filters}>
         <label><span id={agentLabel}>Agent</span><select aria-labelledby={agentLabel} value={agent} onChange={event => changeFilter("agent", event.target.value)}>
-          <option value="">Both</option>
+          <option value="">All agents</option>
           {[...agentNames].map(([id, name]) => <option value={id} key={id}>{name}</option>)}
           {agent && !agentNames.has(agent) && <option value={agent}>Other agent</option>}
         </select></label>
@@ -132,11 +132,17 @@ function SessionsList({ live, repoId, projects }: {
           </div>}
           {head && sessions.length === 0 && <div className={styles.notice}>
             {query.hasNextPage ? <p>No sessions on this page. Load more to keep looking.</p>
-              : filteredEmpty ? <p>No sessions match these filters. Try another agent or time range.</p>
+              : agent ? <><p>No sessions match these filters. Try another agent or time range.</p>
+                  <Button size="sm" variant="outline" onClick={() => changeFilter("agent", "")}>Show all agents</Button></>
+              : earlierSessions ? <><p>No sessions in the last 7 days. Earlier sessions are available.</p>
+                  <Button size="sm" variant="outline" onClick={() => changeFilter("days", "30")}>Show the last 30 days</Button></>
               : checkOlder && older.isPending ? <p role="status">Loading sessions…</p>
               : checkOlder && older.isError ? <p>No sessions in the last 7 days. Try a longer time range.</p>
-              : <p>No sessions since setup{head.setUpAt ? " on " + localShortDate.format(new Date(head.setUpAt)) : ""}.
-                  {" "}Open Claude Code or Codex {repoId ? "in this repo" : "in a repo"} and work as usual.</p>}
+              : <>
+                <p><strong>No recorded sessions in the last 30 days.</strong></p>
+                <p>Start a new agent session {repoId ? "in this repository" : "in a repository you’ve set up"} to see the context mex provides.</p>
+                <Link to={dashboardPath("agents")}>Check agent connections</Link>
+              </>}
           </div>}
           {sessions.length > 0 && (
             <div className={styles.tableFrame}>

@@ -89,7 +89,7 @@ describe("the machine Hub HTTP app", () => {
     expect(response.status).toBe(400);
     expect(response.headers.get("content-type")).toContain("text/html");
     const body = await response.text();
-    expect(body).toContain("Open MEX from the terminal");
+    expect(body).toContain("Open mex from the terminal");
     expect(body).not.toMatch(/<script/i);
   });
 
@@ -329,6 +329,6 @@ describe("the machine Hub HTTP app", () => {
     const response = await request("/", { headers: { accept: "text/html" } });
     expect(response.status).toBe(404);
     expect(response.headers.get("content-type")).toContain("application/problem+json");
-    expect(await response.json()).toMatchObject({ status: 404, detail: "The MEX pages are unavailable." });
+    expect(await response.json()).toMatchObject({ status: 404, detail: "The mex pages are unavailable." });
   });
 });

@@ -81,23 +81,35 @@
   background: var(--card);
 }
 
-.change > header {
-  display: flex;
-  justify-content: space-between;
-  align-items: baseline;
-  flex-wrap: wrap;
-  gap: 3px 12px;
-  padding: 9px 11px;
-}
-
-.change h4 {
-  min-width: 0;
-  margin: 0;
-  font-size: 12px;
-  font-weight: 600;
+.change summary {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr);
+  align-items: center;
+  gap: 2px 9px;
+  padding: 10px 12px;
+  cursor: pointer;
+  list-style: none;
+  font-size: 13px;
+  font-weight: 550;
   line-height: 1.4;
   overflow-wrap: anywhere;
 }
+
+.change summary::-webkit-details-marker { display: none; }
+.change summary:hover { background: var(--surface-subtle); }
+.change summary:focus-visible { outline-offset: -3px; }
+.change summary svg { width: 15px; height: 15px; color: var(--brand); }
+.change [open] summary svg { transform: rotate(90deg); }
+
+.group h3 span {
+  margin-left: 4px;
+  color: var(--muted-foreground);
+  font-weight: 450;
+  font-variant-numeric: tabular-nums;
+}
+
+.retained h3 { display: flex; align-items: center; gap: 7px; }
+.retained h3 svg { color: var(--success); width: 16px; height: 16px; }
 
 .change code,
 .retained code {
@@ -106,14 +118,16 @@
   overflow-wrap: anywhere;
 }
 
-.change > header code {
+.change summary code {
+  grid-column: 2;
+  font-weight: 400;
   color: var(--muted-foreground);
 }
 
 .values {
   display: grid;
   min-width: 0;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.56fr) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   margin: 0;
   border-top: 1px solid var(--border);
 }
@@ -124,7 +138,7 @@
 }
 
 .values > div + div {
-  border-inline-start: 1px solid var(--border);
+  border-top: 1px solid var(--border);
 }
 
 .values > div:nth-child(2) {

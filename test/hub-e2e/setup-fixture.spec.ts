@@ -32,16 +32,16 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     await open(storefront);
     await scan();
     const offer = page.getByRole("link", { name: "Run Deep analysis" });
-    const start = page.getByRole("button", { name: "Start deep analysis" });
+    const start = page.getByRole("button", { name: "Start analysis" });
     await offer.focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("heading", { level: 1, name: "Learn your team’s rules from past reviews" })).toBeVisible();
-    await expect(page.getByText("About 4 minutes", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Deep analysis" })).toBeVisible();
     await expect(start).toBeEnabled();
+    await expect(page.getByRole("main")).not.toContainText(/\b(?:estimate|estimated time|about \d+ min(?:utes?)?|\d+ min(?:utes?)? left)\b/iu);
     await scan();
     await start.focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("link", { name: "Go to MEX" })).toBeFocused();
+    await expect(page.getByRole("link", { name: "Open dashboard" })).toBeFocused();
 
     await page.emulateMedia({ colorScheme: "dark" });
     await open(storefront);

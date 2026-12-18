@@ -40,12 +40,12 @@ describe("dashboard routes", () => {
 });
 
 describe("dashboard title", () => {
-  it("V4 shows progress before the count and resets to MEX when neither exists", () => {
-    expect(dashboardTitle(2)).toBe("(2) MEX");
-    expect(dashboardTitle(2, 39.5)).toBe("(40%) MEX");
-    expect(dashboardTitle(2, 0)).toBe("(0%) MEX");
-    expect(dashboardTitle(2, 130)).toBe("(100%) MEX");
-    expect(dashboardTitle(2, NaN)).toBe("(2) MEX");
-    expect(dashboardTitle(0)).toBe("MEX");
+  it("V4 shows progress before the count and resets to mex when neither exists", () => {
+    expect(dashboardTitle(2)).toBe("(2) mex");
+    expect(dashboardTitle(2, 39.5)).toBe("(40%) mex");
+    expect(dashboardTitle(2, 0)).toBe("(0%) mex");
+    expect(dashboardTitle(2, 130)).toBe("(100%) mex");
+    expect(dashboardTitle(2, NaN)).toBe("(2) mex");
+    expect(dashboardTitle(0)).toBe("mex");
   });
 });

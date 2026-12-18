@@ -69,13 +69,13 @@ export function reviewPoint(
     revision: hash(JSON.stringify([checkout, groupRevision(group)])),
     reason: stripHidden(reason).trim() || "this rule needs your decision",
     createdAt: new Date(group.createdAt).toISOString(), expiresAt: group.expiresAt, checkedByModel: group.checkedByModel,
-    sources: { count: group.sources, producer: source ?? "MEX", checkouts: sources },
+    sources: { count: group.sources, producer: source ?? "mex", checkouts: sources },
     contradiction, category,
     retireTarget,
     actions: group.upkeep === "noise" ? ["restore"] : group.upkeep === "age" ? ["verify"] : group.upkeep === "report" ? []
       : conflict ? ["use", "keepCurrent"] : target ? ["edit", "keep", "retire"] : ["keep", "edit"],
     disabled: !conflict && !group.upkeep && target?.level === "team" && !active.has(target.checkout)
-      ? { retire: "Turn on MEX in the checkout with this note before retiring it." } : undefined,
+      ? { retire: "Turn on mex in the checkout with this note before retiring it." } : undefined,
   };
   return { row, bytes: JSON.stringify(row).length * 2 + 512 };
 }

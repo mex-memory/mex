@@ -9,7 +9,7 @@ import { createServer, type ViteDevServer } from "vite";
 
 const webRoot = fileURLToPath(new URL("../../packages/hub-web/", import.meta.url));
 const screenshots = fileURLToPath(new URL("../../test-results/step2/", import.meta.url));
-const intro = "Teach your coding agents how your team works.";
+const intro = "Project memory for every agent.";
 const primary = (page: Page) => page.getByRole("navigation", { name: "Primary", exact: true });
 const switcher = (page: Page) => page.getByRole("button", { name: /^Repo switcher:/u });
 const screens = [
@@ -53,11 +53,12 @@ async function screenshot(page: Page, name: string) {
   await page.screenshot({ path: join(screenshots, name + ".png"), animations: "disabled" });
 }
 
-test.describe("MEX dashboard", () => {
+test.describe("mex dashboard", () => {
   for (const colorScheme of ["light", "dark"] as const) {
-    test(`K1 and K4 scan every mounted page and check visible MEX branding in ${colorScheme}`, async ({ page }) => {
+    test(`K1 and K4 scan every mounted page and check visible mex branding in ${colorScheme}`, async ({ page }) => {
       test.setTimeout(60_000);
       await page.setViewportSize({ width: 1440, height: 1040 });
+      await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
       await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
       const outbound: string[] = [];
       page.on("request", request => {
@@ -73,7 +74,7 @@ test.describe("MEX dashboard", () => {
         await expect.poll(() => logo.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
         await expect(page.locator('link[rel="icon"]')).toHaveJSProperty("href", await logo.evaluate(el => (el as HTMLImageElement).src));
         expect(await page.locator("body").innerText()).not.toMatch(/\b\d+\.\d+\.\d+-beta\b/u);
-        await expect(page).toHaveTitle(/^(?:\(\d+%?\) )?MEX$/u);
+        await expect(page).toHaveTitle(/^(?:\(\d+%?\) )?mex$/u);
         await scan(page);
         await screenshot(page, `${slug}-1440-${colorScheme}`);
       }
@@ -91,7 +92,7 @@ test.describe("MEX dashboard", () => {
         ["/settings/agents?fixture=home", "Settings"],
         ["/settings/agents/codex?fixture=home", "Settings"],
         ["/repos/storefront/setup?fixture=setup", "Setup"],
-        ["/setup/choose?fixture=empty", "Choose your repos"],
+        ["/setup/choose?fixture=empty", "Choose repositories"],
       ]) {
         await open(page, path, heading);
         await scan(page);
@@ -114,7 +115,7 @@ test.describe("MEX dashboard", () => {
             await open(page, path, heading);
             expect(await page.evaluate(() => document.documentElement.scrollWidth), slug).toBe(width);
             await scan(page);
-            if (slug === "intro") await expect(page.getByRole("link", { name: "Start setup" })).toBeInViewport({ ratio: 1 });
+            if (slug === "intro") await expect(page.getByRole("link", { name: "Choose repositories" })).toBeInViewport({ ratio: 1 });
             if (width === 360 && colorScheme === "light") await screenshot(page, `${slug}-360-light`);
           }
         }
@@ -150,7 +151,7 @@ test.describe("MEX dashboard", () => {
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/repos\/storefront\/setup\?fixture=setup$/u);
     await page.getByRole("link", { name: "Run Deep analysis" }).press("Enter");
-    await expect(page.getByRole("heading", { level: 1, name: "Learn your team’s rules from past reviews" })).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1, name: "Deep analysis" })).toBeVisible();
     await scan(page);
     await page.goBack();
     await expect(page).toHaveURL(/\/repos\/storefront\/setup\?fixture=setup$/u);
@@ -183,14 +184,15 @@ test.describe("MEX dashboard", () => {
     await open(page, screens[0][1], screens[0][2]);
     const root = page.locator("html");
     await expect(root).toHaveAttribute("data-theme", "dark");
-    await page.getByRole("button", { name: "Theme: System. Switch to Light." }).click();
+    await page.getByRole("button", { name: "Theme: Dark. Switch to Light." }).click();
     await expect(root).toHaveAttribute("data-theme", "light");
     await page.reload();
-    await expect(page.getByRole("button", { name: "Theme: Light. Switch to Dark." })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Theme: Light. Switch to System." })).toBeVisible();
     await expect(root).toHaveAttribute("data-theme", "light");
-    await page.getByRole("button", { name: "Theme: Light. Switch to Dark." }).click();
+    await page.getByRole("button", { name: "Theme: Light. Switch to System." }).click();
     await expect(root).toHaveAttribute("data-theme", "dark");
-    await page.getByRole("button", { name: "Theme: Dark. Switch to System." }).click();
+    await page.reload();
+    await expect(page.getByRole("button", { name: "Theme: System. Switch to Dark." })).toBeVisible();
     await page.emulateMedia({ colorScheme: "light" });
     await expect(root).toHaveAttribute("data-theme", "light");
     expect(await page.getByRole("button", { name: /^Theme:/u }).evaluate(button => parseFloat(getComputedStyle(button).transitionDuration))).toBeLessThan(0.001);
@@ -215,7 +217,7 @@ test.describe("MEX dashboard", () => {
     await expect(page).toHaveURL(/\/repos\/storefront\/settings\/repo\?fixture=home$/u);
     await switcher(page).click();
     await page.getByRole("menuitem", { name: "Add repo" }).click();
-    await expect(page.getByRole("heading", { name: "Choose your repos" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Choose repositories" })).toBeVisible();
     await expect(page).toHaveURL(/\/setup\/choose\?fixture=home$/u);
   });
 

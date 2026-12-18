@@ -58,10 +58,10 @@ export function checkHost(headers: Headers, options: HostPolicyOptions = {}): Re
   if (!codespace) {
     for (const name of FORWARDED_HEADERS) {
       if (headers.has(name)) {
-        throw new HubRequestError(400, "INVALID_REQUEST", "Proxy headers rejected", "MEX answers only direct requests from this machine.");
+        throw new HubRequestError(400, "INVALID_REQUEST", "Proxy headers rejected", "mex answers only direct requests from this machine.");
       }
     }
-    if (!LOOPBACK_HOSTNAMES.has(parsed.hostname)) throw wrongAddress("MEX answers only at 127.0.0.1.");
+    if (!LOOPBACK_HOSTNAMES.has(parsed.hostname)) throw wrongAddress("mex answers only at 127.0.0.1.");
   }
   return { host, origin: new URL(`${codespace ? "https" : "http"}://${host}`).origin };
 }
@@ -71,7 +71,7 @@ export function checkPageOrigin(headers: Headers, address: RequestAddress, requi
   const origin = headers.get("origin");
   const site = headers.get("sec-fetch-site");
   if ((origin !== null || required) && origin !== address.origin || site !== null && site !== "same-origin") {
-    throw new HubRequestError(403, "ORIGIN_REJECTED", "Origin rejected", "The request must come from the same MEX page.");
+    throw new HubRequestError(403, "ORIGIN_REJECTED", "Origin rejected", "The request must come from the same mex page.");
   }
 }
 
@@ -81,7 +81,7 @@ export function checkWrite(headers: Headers, address: RequestAddress, session: H
   if (session === undefined) return;
   const supplied = headers.get(CSRF_HEADER);
   if (supplied === null || !equalText(supplied, session.csrfToken)) {
-    throw new HubRequestError(403, "ORIGIN_REJECTED", "Reload MEX", "This page is out of date. Reload it and try again.");
+    throw new HubRequestError(403, "ORIGIN_REJECTED", "Reload mex", "This page is out of date. Reload it and try again.");
   }
 }
 

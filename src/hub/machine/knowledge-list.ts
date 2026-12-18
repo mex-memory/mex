@@ -43,7 +43,7 @@ export function knowledgeMissing(detail = "That item may have been forgotten or 
 
 export const knowledgeChanged = () => new HubRequestError(409, "KNOWLEDGE_CHANGED", "Knowledge changed", "Start again at the first page.");
 
-export const repoMissing = () => new HubRequestError(404, "INVALID_REQUEST", "Repo not found", "Choose a repo registered with MEX.");
+export const repoMissing = () => new HubRequestError(404, "INVALID_REQUEST", "Repo not found", "Choose a repo registered with mex.");
 
 export function ensureRepo(location: LocationOptions, repoId: string | undefined) {
   if (repoId === undefined) return;

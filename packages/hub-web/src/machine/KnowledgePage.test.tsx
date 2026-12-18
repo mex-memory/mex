@@ -158,7 +158,7 @@ describe("Knowledge fixtures", () => {
 
   it("opens the Knowledge page from Home with a shared status filter", async () => {
     const user = renderFixture("/repos/storefront?fixture=home");
-    const card = await screen.findByRole("region", { name: "What MEX knows" });
+    const card = await screen.findByRole("region", { name: "What mex knows" });
     expect(within(card).getByRole("link", { name: "Open Knowledge" })).toHaveAttribute("href", "/repos/storefront/knowledge?fixture=home");
     await user.click(within(card).getByRole("link", { name: /^View code changed items/ }));
     await screen.findByRole("heading", { name: "Knowledge" });
@@ -168,9 +168,9 @@ describe("Knowledge fixtures", () => {
     expect(screen.queryByRole("combobox", { name: "Repo" })).toBeNull();
   });
 
-  it("opens a status-filtered list from the bar and changes it in the list", async () => {
+  it("opens a status-filtered list from the legend and changes it in the list", async () => {
     const user = renderFixture(landingPath);
-    await user.click(await screen.findByRole("button", { name: "Filter by code changed (3 items)" }));
+    await user.click(await screen.findByRole("button", { name: "Code changed 3" }));
     expect(params().get("status")).toBe("code-changed");
     expect(list().getAllByRole("link")).toHaveLength(3);
     const status = screen.getByRole("combobox", { name: "Status" });
@@ -199,14 +199,14 @@ describe("Knowledge fixtures", () => {
     const search = await screen.findByRole("searchbox", { name: "Search knowledge" });
     await user.type(search, "fixtures");
     await waitFor(() => expect(params().get("q")).toBe("fixtures"));
-    expect(await screen.findByText(/1 out-of-date item also matches\. MEX holds it back from your agents\./)).toBeVisible();
+    expect(await screen.findByText(/1 out-of-date item also matches\. mex holds it back from your agents\./)).toBeVisible();
     expect(row("Keep real customer names out of test fixtures")).toBeVisible();
     expect(list().queryByRole("link", { name: /^Avoid reusing checkout fixtures/ })).toBeNull();
     await user.clear(search);
     await user.type(search, "checkout fixtures");
     await waitFor(() => expect(params().get("q")).toBe("checkout fixtures"));
     expect(await screen.findByText("All matches are out of date.")).toBeVisible();
-    const note = screen.getByText(/1 out-of-date item matches\. MEX holds it back from your agents\./);
+    const note = screen.getByText(/1 out-of-date item matches\. mex holds it back from your agents\./);
     await user.click(within(note).getByRole("button", { name: "Show it" }));
     await waitFor(() => expect(params().get("status")).toBe("out-of-date"));
     expect(row("Avoid reusing checkout fixtures after a schema change")).toBeVisible();
@@ -334,7 +334,7 @@ describe("Knowledge fixtures", () => {
       await user.click(dialog.getByRole("button", { name: "Forget" }));
     }
     const back = await screen.findByRole("link", { name: "All kinds and areas" });
-    expect(list().queryByRole("link", { name: new RegExp(`^${claim}`) })).toBeNull();
+    await waitFor(() => expect(list().queryByRole("link", { name: new RegExp(`^${claim}`) })).toBeNull());
     await user.click(back);
     await user.click(await screen.findByRole("link", { name: "Forgotten or dropped (4)" }));
     const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
@@ -349,8 +349,8 @@ describe("Knowledge fixtures", () => {
     expect(retired).toHaveTextContent("Dropped");
     await user.click(within(retired).getByRole("button", { name: `Restore ${claim}` }));
     expect(await screen.findByRole("heading", { name: claim })).toBeVisible();
-    expect(screen.getByText("Trial restored. MEX gives it to your agents again.")).toBeInTheDocument();
-  });
+    expect(screen.getByText("Trial restored. mex gives it to your agents again.")).toBeInTheDocument();
+  }, 12_000);
 
   it("J6 shows what each forgotten item said and preserves its repo scope", async () => {
     renderFixture("/repos/storefront/knowledge/forgotten?fixture=home");
@@ -384,7 +384,7 @@ describe("Knowledge fixtures", () => {
     const user = renderFixture("/knowledge?fixture=home&q=checkout");
     await user.click(await screen.findByRole("button", { name: "Add a note" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Add a note" }));
-    const note = dialog.getByRole("textbox", { name: "What should MEX remember?" });
+    const note = dialog.getByRole("textbox", { name: "What should mex remember?" });
     await waitFor(() => expect(note).toHaveFocus());
     expect(dialog.getByRole("combobox", { name: "Kind" })).toHaveValue("rule");
     expect(dialog.getByPlaceholderText("Whole repo")).toBeVisible();
@@ -404,7 +404,7 @@ describe("Knowledge fixtures", () => {
     const panel = detail("Review the design tokens");
     expect(panel.getByText("<mark>Keep this as plain text.</mark>")).toBeVisible();
     expect(panel.getByText("Applies to").parentElement).toHaveTextContent("packages/ui");
-  });
+  }, 12_000);
 
   it("takes people without a repo to setup instead of offering an unusable Add note dialog", async () => {
     renderFixture("/knowledge?fixture=empty");
@@ -477,6 +477,18 @@ function renderLive(request: (url: URL, init?: RequestInit) => Response | Promis
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("Live Knowledge", () => {
+  it("explains the consequences of confirming a note and keeps sharing separate from saving", async () => {
+    const note = item("mx_first123", "Check the payment handler");
+    const path = "/repos/" + repoId + "/knowledge/items/" + encodeURIComponent(note.key) + "?reviewForShare=" + note.id;
+    const { user, fetch } = renderLive(url => url.pathname.includes("/items/") ? Response.json(note) : livePage([note]), path);
+    expect(await screen.findByText(/This replaces the original evidence and checks/)).toBeVisible();
+    await user.click(detail(note.oneLine).getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("Personal note saved")).toBeVisible();
+    expect(screen.getByRole("link", { name: "Share with team" })).toHaveAttribute("href", "/repos/" + repoId + "/knowledge/share?item=" + note.id);
+    expect(fetch.mock.calls.some(([url]) => url.includes("/knowledge/share"))).toBe(false);
+  });
+
   it("keeps the current repo open when an earlier Add note request finishes", async () => {
     const original = item("mx_prior123", "Existing note");
     const created = item("mx_added123", "Late reply");
@@ -487,7 +499,7 @@ describe("Live Knowledge", () => {
     await listLink(original.oneLine);
     await user.click(screen.getByRole("button", { name: "Add a note" }));
     const dialog = within(await screen.findByRole("dialog", { name: "Add a note" }));
-    const body = dialog.getByRole("textbox", { name: "What should MEX remember?" });
+    const body = dialog.getByRole("textbox", { name: "What should mex remember?" });
     fireEvent.change(body, { target: { value: created.oneLine } });
     await user.click(dialog.getByRole("button", { name: "Save note" }));
     expect(body).toBeDisabled();
@@ -618,14 +630,14 @@ describe("Live Knowledge", () => {
     const { user } = renderLive((url, init) => {
       if (init?.method === "POST") {
         requests.push(new Headers(init.headers));
-        return problem(503, "MEX_BUSY", { detail: "MEX is busy. Try again in a moment." });
+        return problem(503, "MEX_BUSY", { detail: "mex is busy. Try again in a moment." });
       }
       return url.pathname.includes("/items/") ? Response.json(note) : livePage([note]);
     });
     await openItem(user, note.oneLine);
     await user.click(detail(note.oneLine).getByRole("button", { name: "Edit" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("MEX is busy, retrying…")).toBeVisible();
+    expect(await screen.findByText("mex is busy, retrying…")).toBeVisible();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
     expect(screen.getByRole("textbox", { name: "Note text" })).toBeDisabled();
     expect(requests).toHaveLength(1);

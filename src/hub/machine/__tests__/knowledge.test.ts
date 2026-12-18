@@ -563,7 +563,7 @@ describe("Knowledge writes", () => {
     try {
       const response = await post(path, body, "retry");
       expect(response.status).toBe(503);
-      expect(await response.json()).toMatchObject({ code: "MEX_BUSY", detail: "MEX is busy. Try again in a moment." });
+      expect(await response.json()).toMatchObject({ code: "MEX_BUSY", detail: "mex is busy. Try again in a moment." });
     } finally { writer.db.exec("ROLLBACK"); }
     expect((await post(path, body, "retry")).status).toBe(200);
   });
@@ -767,7 +767,7 @@ it("J6 shows what a forgotten or dropped item said and restores a dropped trial 
   expect(after.items.map(item => item.id)).toEqual(["mx_plainnote"]);
   const again = await post(`/items/${trialKey}/restore`, {});
   expect(again.status).toBe(409);
-  expect(await again.json()).toMatchObject({ detail: "It was restored already, or MEX no longer has its kept copy. Refresh the list." });
+  expect(await again.json()).toMatchObject({ detail: "It was restored already, or mex no longer has its kept copy. Refresh the list." });
 });
 
 it("J6 shows the line of an item forgotten before MEX kept copies, from its file", async () => {

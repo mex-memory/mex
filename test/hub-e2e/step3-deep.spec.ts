@@ -21,8 +21,8 @@ const repos = ["acme/api", "acme/web"].map((name, index) => ({
 const first = repos[0]!;
 const livePath = "/repos/" + first.id + "/activity/deep-analysis";
 const offerPath = "/setup/deep-analysis";
-const heading = "Learn your team’s rules from past reviews";
-const start = (page: Page) => page.getByRole("button", { name: "Start deep analysis" });
+const heading = "Deep analysis";
+const start = (page: Page) => page.getByRole("button", { name: "Start analysis" });
 const rules: MachineDeepRun["rules"] = [
   { id: "a", text: "Use the error envelope for all public endpoints.", status: "checking" },
   { id: "b", text: "Leave migrations reversible.", status: "trial", entryId: "mx_trial01" },
@@ -51,7 +51,7 @@ test.afterAll(async () => {
   finally { if (cache) rmSync(cache, { recursive: true, force: true }); }
 });
 
-type Options = { noRemote?: string; several?: boolean; offline?: boolean; missing?: boolean; stale?: boolean; run?: MachineDeepRun | null; slowSecond?: boolean };
+type Options = { changeDuringSwitch?: boolean; preparing?: boolean; registering?: boolean; noRemote?: string; several?: boolean; offline?: boolean; missing?: boolean; stale?: boolean; run?: MachineDeepRun | null; slowSecond?: boolean };
 async function fixtures(page: Page, options: Options = {}) {
   const projects = options.several ? repos : [first];
   const requests: Array<{ repo: string; body: { quoteRevision: string } }> = [];
@@ -59,6 +59,8 @@ async function fixtures(page: Page, options: Options = {}) {
   const actions: string[] = [];
   let offline = options.offline;
   let updated = false;
+  let preparing = options.preparing;
+  let offerRevision = revision;
   let run = options.run ?? null;
   let releaseSecond!: () => void;
   const second = new Promise<void>(resolve => { releaseSecond = resolve; });
@@ -91,10 +93,14 @@ async function fixtures(page: Page, options: Options = {}) {
     if (api === "setup") return json({ repos: [], repo: null });
     if (api === "setup/runs") return json({ runs: projects.slice().reverse().map(repo => ({
       runId: "run-" + repo.id, groupId: "group", path: repo.checkouts[0]!.path, displayPath: repo.checkouts[0]!.path, name: repo.name,
-      git: true, repoId: repo.id, state: "done", steps: [{ kind: "agents", state: "done", text: "Ready" }], revision, startedAt: at, updatedAt: at,
+      git: true, repoId: options.registering ? null : repo.id, state: options.registering ? "running" : "done", steps: [{ kind: "agents", state: "done", text: "Ready" }], revision, startedAt: at, updatedAt: at,
     })) });
+    if (api.endsWith("/analysis-offer") && preparing) {
+      preparing = false;
+      return json({ revision, agents: [{ id: "codex", name: "Codex" }], preparing: true, blocked: "Waiting for the local scan…" });
+    }
     if (api.endsWith("/analysis-offer")) return json({
-      revision, preferred: "claude-code",
+      revision: offerRevision, preferred: "claude-code",
       agents: [
         { id: "claude-code", name: "Claude Code", ...(options.missing && { reason: "Install the Claude Code command-line tool." }) },
         { id: "codex", name: "Codex", ...(options.missing && { reason: "Sign in to Codex, then check again." }) },
@@ -103,7 +109,11 @@ async function fixtures(page: Page, options: Options = {}) {
     if (api.endsWith("/quote")) {
       if (options.slowSecond && api.includes(repos[1]!.id)) await second;
       const body = req.postDataJSON();
-      expect(body.expectedRevision).toBe(revision);
+      expect(body.expectedRevision).toBe(offerRevision);
+      if (options.changeDuringSwitch && body.agent === "codex" && offerRevision === revision) {
+        offerRevision = "f".repeat(64);
+        return json({ status: 409, title: "Setup changed", code: "REVISION_CONFLICT", requestId: "fixture" }, 409);
+      }
       if (options.noRemote && api.includes(options.noRemote)) return json(MachineSetupLearningSchema.parse({ state: "no-review-remote" }));
       if (offline) return json(MachineSetupLearningSchema.parse({ state: "unavailable", retry: true, reason: "Deep analysis needs internet to start. It will check again when the connection returns." }));
       const agent = body.agent === "codex" ? "Codex" : "Claude Code";
@@ -116,7 +126,7 @@ async function fixtures(page: Page, options: Options = {}) {
       requests.push({ repo: api.split("/")[1]!, body: req.postDataJSON() });
       if (options.stale && !updated) {
         updated = true;
-        return json({ status: 409, title: "Estimate changed", detail: "Review the current estimate before starting.", code: "REVISION_CONFLICT", requestId: "fixture" }, 409);
+        return json({ status: 409, title: "Deep analysis details changed", detail: "Review the sources and account before starting.", code: "REVISION_CONFLICT", requestId: "fixture" }, 409);
       }
       run = running;
       return json({ kind: "learn-deeper", jobId: "analysis", label: "Deep analysis", state: "queued", scope: null, startedAt: at, finishedAt: null });
@@ -156,51 +166,93 @@ async function axe(page: Page) {
   expect(accessibility.violations).toEqual([]);
 }
 
-test("shows the private excerpt warning and time-only estimate, then starts with the keyboard once", async ({ page }) => {
+test("shows the private excerpt warning without a duration, then starts with the keyboard once", async ({ page }) => {
   const sample = await fixtures(page);
   await open(page, offerPath);
   await expect(page.getByRole("heading", { name: heading })).toBeVisible();
   await expect(start(page)).toBeEnabled();
   await expect(page.getByText(/excerpts from this repo to your Claude Code account/)).toBeVisible();
-  await expect(page.getByText(/up to five questions/)).toBeVisible();
-  await expect(page.getByText(/tokens|ceiling|usage estimate|\$\d/u)).toHaveCount(0);
+  await expect(page.getByText(/up to five questions/)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Back", exact: true })).toHaveAttribute("href", "/setup/quick");
+  await expect(page.getByRole("navigation", { name: "Setup steps" })).toHaveCount(0);
+  await expect(page.getByText(/tokens|ceiling|estimate|about \d+ min|\$\d/u)).toHaveCount(0);
   await capture(page, "deep-offer-one");
   await axe(page);
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Skip to main content" })).toBeFocused();
   await page.keyboard.press("Enter");
   await page.keyboard.press("Tab");
+  if (await page.locator("summary:focus").count()) await page.keyboard.press("Tab");
   await expect(page.getByRole("radio", { name: /Claude Code/ })).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByText(/excerpts from this repo to your Codex account/)).toBeVisible();
-  await expect(page.getByText("About 22 minutes")).toBeVisible();
+  await expect(start(page)).toBeEnabled();
+  await expect(page.getByRole("main")).not.toContainText(/\b(?:estimate|estimated time|about \d+ min(?:utes?)?|\d+ min(?:utes?)? left)\b/iu);
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Back", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Later" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(start(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("link", { name: "Go to MEX" })).toBeFocused();
+  await expect(page.getByRole("link", { name: "Continue" })).toBeFocused();
   expect(sample.requests).toEqual([{ repo: first.id, body: { quoteRevision: "b".repeat(64) } }]);
-  await expect(page.getByRole("link", { name: "Go to MEX" })).toHaveAttribute("href", "/setup/done");
+  await expect(page.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/setup/done");
   await page.getByRole("link", { name: first.name, exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Deep analysis" })).toBeVisible();
+  await expect(page).toHaveURL(url => url.pathname === livePath);
+  await expect(page.getByRole("article", { name: "Deep analysis" }).getByRole("button", { name: "Pause" })).toBeVisible();
 });
 
-test("loads several estimates independently and sends one start for each selected repo in order", async ({ page }) => {
+test("checks repositories independently and sends one start for each selected repo in order", async ({ page }) => {
   const sample = await fixtures(page, { several: true, slowSecond: true });
   await open(page, offerPath);
-  await expect(page.getByText("About 25 minutes")).toBeVisible();
-  await expect(page.getByText("Preparing the estimate…")).toBeVisible();
+  await expect(page.getByText(/excerpts from this repo to your Claude Code account/)).toBeVisible();
+  await expect(page.getByText("Checking repository access…")).toBeVisible();
   await expect(start(page)).toBeDisabled();
   sample.releaseSecond();
   await expect(start(page)).toBeEnabled();
   await expect(page.getByRole("checkbox", { name: "acme/web" })).toBeChecked();
+  await expect(page.getByRole("main")).not.toContainText(/\b(?:estimate|estimated time|about \d+ min(?:utes?)?|\d+ min(?:utes?)? left)\b/iu);
   await capture(page, "deep-offer-several");
   await page.getByRole("checkbox", { name: "acme/web" }).uncheck();
   await expect(page.getByRole("checkbox", { name: "acme/web" })).not.toBeChecked();
   await page.getByRole("checkbox", { name: "acme/web" }).check();
   await start(page).click();
-  await expect(page.getByRole("link", { name: "Go to MEX" })).toBeFocused();
+  await expect(page.getByRole("link", { name: "Continue" })).toBeFocused();
   expect(sample.requests.map(row => row.repo)).toEqual(repos.map(row => row.id));
+});
+
+test("does not offer other projects while selected repos are being registered", async ({ page }) => {
+  const sample = await fixtures(page, { registering: true });
+  await open(page, offerPath);
+  await expect(page.getByText(/local scan is still registering/)).toBeVisible();
+  await expect(start(page)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Back", exact: true })).toHaveAttribute("href", "/setup/quick");
+  await page.getByRole("link", { name: "Continue" }).click();
+  await expect(page).toHaveURL(/\/setup\/done$/u);
+  expect(sample.requests).toEqual([]);
+  expect(sample.skipped).toEqual([]);
+});
+
+test("an early Continue waits for local scan registration, then enables analysis without a reload", async ({ page }) => {
+  const sample = await fixtures(page, { preparing: true });
+  await open(page, offerPath);
+  await expect(page.getByText("Waiting for the local scan…")).toBeVisible();
+  await expect(start(page)).toBeDisabled();
+  await expect(start(page)).toBeEnabled({ timeout: 8_000 });
+  expect(sample.requests).toEqual([]);
+  expect(sample.skipped).toEqual([]);
+});
+
+test("refreshes the offer when a scan finishes during an agent switch without submitting approval", async ({ page }) => {
+  const sample = await fixtures(page, { changeDuringSwitch: true });
+  await open(page, offerPath);
+  await expect(start(page)).toBeEnabled();
+  await page.getByRole("radio", { name: /Codex/ }).check();
+  await expect(page.getByText(/excerpts from this repo to your Codex account/)).toBeVisible();
+  await expect(start(page)).toBeEnabled();
+  expect(sample.requests).toEqual([]);
 });
 
 test("E4 wakes an offline offer when the connection returns", async ({ page }) => {
@@ -242,28 +294,29 @@ test("shows both unavailable agents and skips without an estimate", async ({ pag
   await expect(page.getByRole("radio", { name: /Install the Claude Code/ })).toBeDisabled();
   await expect(start(page)).toBeDisabled();
   await capture(page, "deep-offer-no-agent");
-  await page.getByRole("button", { name: "Not now" }).click();
+  await page.getByRole("button", { name: "Later" }).click();
   await expect(page).toHaveURL(/\/setup\/done$/u);
   expect(sample.skipped).toEqual([revision]);
   expect(sample.requests).toEqual([]);
 });
 
-test("asks for a fresh confirmation after a changed estimate", async ({ page }) => {
+test("asks for a fresh confirmation after the analysis plan changes", async ({ page }) => {
   const sample = await fixtures(page, { stale: true });
   await open(page, offerPath);
   await start(page).click();
-  await expect(page.getByRole("status").filter({ hasText: "Review the updated offer" })).toBeFocused();
-  await expect(page.getByText("About 30 minutes")).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "Review the updated analysis details" })).toBeFocused();
+  await expect(start(page)).toBeEnabled();
+  await expect(page.getByRole("main")).not.toContainText(/\b(?:estimate|estimated time|about \d+ min(?:utes?)?|\d+ min(?:utes?)? left)\b/iu);
   expect(sample.requests).toHaveLength(1);
   await start(page).click();
-  await expect(page.getByRole("link", { name: "Go to MEX" })).toBeFocused();
+  await expect(page.getByRole("link", { name: "Continue" })).toBeFocused();
   expect(sample.requests.map(row => row.body.quoteRevision)).toEqual(["d".repeat(64), "e".repeat(64)]);
 });
 
 test("K1 follows progress without announcing each count and restores keyboard focus on Pause and Stop", async ({ page }) => {
   const sample = await fixtures(page, { run: running });
   await open(page, livePath);
-  await expect(page).toHaveTitle("(40%) MEX");
+  await expect(page).toHaveTitle("(40%) mex");
   await expect(page.getByText("PR #124 · <img src=x> Keep HTTP errors consistent")).toBeVisible();
   await expect(page.locator("img[src=x]")).toHaveCount(0);
   await expect(page.getByRole("progressbar", { name: "pull requests progress" })).toHaveAttribute("value", "4");
@@ -315,7 +368,8 @@ for (const [name, run, label] of scenes) {
     await fixtures(page, { run });
     await open(page, livePath);
     await expect(page.getByText(label, { exact: true })).toBeVisible();
-    if (name === "waiting") await expect(page.getByText(/acme\/web finishes in about 18 minutes.*Place 2/)).toBeVisible();
+    await expect(page.getByRole("main")).not.toContainText(/\b(?:estimate|estimated time|about \d+ min(?:utes?)?|\d+ min(?:utes?)? left)\b/iu);
+    if (name === "waiting") await expect(page.getByText(/Waiting for acme\/web to finish.*Place 2/)).toBeVisible();
     if (name === "failed") await expect(page.getByRole("button", { name: "Try again" })).toBeEnabled();
     if (name === "no new rules") {
       await expect(page.locator('[data-phase="doneWithGaps"]').getByText("Finished with gaps", { exact: true })).toBeVisible();
@@ -353,6 +407,7 @@ test("M2 links an empty live run back to the repo’s offer", async ({ page }) =
 for (const [name, width, colorScheme] of [["dark", 1440, "dark"], ["360", 360, "light"]] as const) {
   test(`K3 and D7 keep the offer and run usable at ${name}`, async ({ page }) => {
     await page.setViewportSize({ width, height: 1000 });
+    if (colorScheme === "light") await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
     await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
     await fixtures(page, { run: running });
     await open(page, offerPath);
@@ -364,7 +419,7 @@ for (const [name, width, colorScheme] of [["dark", 1440, "dark"], ["360", 360, "
     if (name === "dark") {
       await page.getByRole("button", { name: /Switch to Light/iu }).click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-      await page.getByRole("button", { name: /Switch to Dark/iu }).click();
+      await page.getByRole("button", { name: /Switch to System/iu }).click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
     }
     await open(page, livePath);

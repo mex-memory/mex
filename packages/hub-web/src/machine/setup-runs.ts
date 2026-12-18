@@ -6,6 +6,13 @@ import { getSetup, getSetupRuns } from "./setup-api";
 
 const going: readonly MachineSetupRun["state"][] = ["queued", "running", "waiting", "needsYou"];
 
+/** Only the newest selection can be preselected for a new Deep analysis. */
+export function latestSelection(runs: readonly MachineSetupRun[]): MachineSetupRun[] {
+  const newest = runs[0];
+  if (!newest) return [];
+  return newest.groupId === null ? [newest] : runs.filter(run => run.groupId === newest.groupId);
+}
+
 /** The repos picked together in the newest setup, plus any other that hasn't finished. Newest first, as MEX sends them. */
 export function currentSetup(runs: readonly MachineSetupRun[]): MachineSetupRun[] {
   const [newest] = runs;

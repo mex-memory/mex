@@ -78,14 +78,14 @@ export function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: b
     <>
       <section className={styles.weekly} aria-labelledby="weekly-usage-title">
         <div className={styles.heading}>
-          <h2 id="weekly-usage-title">MEX’s own AI use, per week, as a share of your agents’ use</h2>
+          <h2 id="weekly-usage-title">mex’s own AI use, per week, as a share of your agents’ use</h2>
           {haveWeeks && <Button variant="link" size="sm" type="button" onClick={() => showTable(value => !value)}>
             {table ? "Show chart" : "Show as table"}
           </Button>}
         </div>
-        <p>{percent === null ? "MEX couldn’t read your agents’ own usage for the last 4 weeks."
+        <p>{percent === null ? "mex couldn’t read your agents’ own usage for the last 4 weeks."
           : <>Last 4 weeks{scoped && " in this repo"}: <strong>{share(percent)}</strong>.</>}{" "}
-          Your limit is <strong>{share(limitPercent)}</strong>{scoped && " across all repos"}. Past it, MEX’s background work waits.{" "}
+          Your limit is <strong>{share(limitPercent)}</strong>{scoped && " across the workspace"}. Past it, mex’s background work waits.{" "}
           <Link to={dashboardPath("general") + "#ai-use"}>Change the limit</Link>
         </p>
         {haveWeeks && (table ? <WeeklyTable weeks={weeks} /> : <WeeklyChart weeks={weeks} limitPercent={limitPercent} />)}
@@ -114,9 +114,9 @@ export function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: b
       </section>}
       {speed && <section className={styles.speed} aria-labelledby="speed-title">
         <h2 id="speed-title">Speed</h2>
-        <p>When your agent opens or edits a file MEX knows something about, MEX usually adds <strong>{number.format(speed.usualMs)} ms</strong>.
+        <p>When your agent opens or edits a file mex knows something about, mex usually adds <strong>{number.format(speed.usualMs)} ms</strong>.
           {" "}99 times in 100 it takes at most <strong>{number.format(speed.slowMs)} ms</strong>.
-          {" "}If MEX runs out of time, it skips that step and your agent keeps going.</p>
+          {" "}If mex runs out of time, it skips that step and your agent keeps going.</p>
       </section>}
     </>
   );
@@ -135,6 +135,6 @@ function LiveUsage({ repoId, live }: { repoId?: string; live: ControlConnection 
 export default function UsagePage({ repoId, live }: { repoId?: string; live?: ControlConnection }) {
   return <div className={styles.page}>
     {live ? <LiveUsage repoId={repoId} live={live} />
-      : <p className={shared.pageState}>MEX couldn’t read your agents’ own usage for the last 4 weeks.</p>}
+      : <p className={shared.pageState}>mex couldn’t read your agents’ own usage for the last 4 weeks.</p>}
   </div>;
 }

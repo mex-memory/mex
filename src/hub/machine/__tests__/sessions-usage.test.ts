@@ -207,7 +207,7 @@ it("scopes activity to the signed-in local record and removes sensitive text", a
   expect((await request("/usage", {}, false)).status).toBe(401);
   expect((await request("/sessions/removed")).status).toBe(404);
   expect((await list()).sessions.map(row => row.id)).toEqual(["s"]);
-  expect((await detail("s")).steps.at(-1)?.given).toEqual([{ id: "mx_rule", title: "Knowledge from MEX" }]);
+  expect((await detail("s")).steps.at(-1)?.given).toEqual([{ id: "mx_rule", title: "Knowledge from mex" }]);
   expect((await request("/sessions")).headers.get("content-security-policy")).toContain("connect-src 'self'");
 });
 

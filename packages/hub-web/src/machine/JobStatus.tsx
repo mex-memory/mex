@@ -38,7 +38,7 @@ export function jobProgressPercent({ progress }: HubJob) {
   return Math.min(100, Math.max(0, percent));
 }
 
-function statusLabel(job: HubJob): string {
+export function statusLabel(job: HubJob): string {
   switch (job.state.phase) {
     case "running": return job.state.stopping ? "Stopping" : job.state.pausing ? "Pausing" : job.wait ? "Waiting" : "Running";
     case "paused": return "Paused";

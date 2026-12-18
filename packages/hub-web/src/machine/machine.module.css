@@ -17,14 +17,14 @@
   align-items: center;
   gap: 9px;
   color: var(--foreground);
-  font-size: 18px;
-  letter-spacing: -.035em;
+  font-size: 20px;
+  letter-spacing: -.052em;
 }
 
-.brand strong { font-weight: 700; }
+.brand strong { font-weight: 660; }
 
 /* The artwork has three transparent rows below the feet. */
-.brandMark { display: block; margin-block: -1px -8px; }
+.brandMark { display: block; image-rendering: pixelated; margin-block: -1px -8px; }
 
 .banners {
   display: grid;

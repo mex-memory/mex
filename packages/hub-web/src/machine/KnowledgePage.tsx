@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import type { MachineProject } from "@mex/hub-contracts/machine";
-import { ArrowLeft, ArrowRight, BookOpen, Plus, Search } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, LockKeyhole, Plus, Search, Users } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import { Input } from "../components/primitives/input";
@@ -133,29 +133,22 @@ function KnowledgeSummary({ counts, total, browseHref, onToggle, breakdown }: {
           <Link className={shared.textLink} to={browseHref}>View all items <ArrowRight aria-hidden="true" /></Link>
         )}
       </div>
-      <div aria-label="Filter by knowledge status" className={styles.segmentBar} role="group">
-        {knowledgeStatuses.map(({ key, slug, label, color }) => counts[key] > 0 && (
-          <button
-            aria-label={`Filter by ${label.toLowerCase()} (${number.format(counts[key])} ${counts[key] === 1 ? "item" : "items"})`}
-            className={styles.segment}
-            key={key}
-            onClick={() => onToggle(slug)}
-            style={{ flexGrow: counts[key], background: color }}
-            type="button"
-          />
-        ))}
-      </div>
-      <ul aria-label="Status legend" className={styles.legend} role="list">
-        {knowledgeStatuses.map(({ key, slug }) => counts[key] > 0 && (
+      <ul aria-label="Filter by knowledge status" className={styles.legend} role="list">
+        {knowledgeStatuses.map(({ key, slug, label, color }, index) => counts[key] > 0 && (
           <li key={key}>
             <button onClick={() => onToggle(slug)} type="button">
+              <span className={styles.segment} aria-hidden="true" title={`${label} · ${number.format(counts[key])}`}
+                style={{
+                  insetInlineStart: 100 * knowledgeStatuses.slice(0, index).reduce((sum, status) => sum + counts[status.key], 0) / total + "%",
+                  width: 100 * counts[key] / total + "%", backgroundColor: color,
+                }} />
               <KnowledgeStatusLabel className={styles.status} status={key} />
               <strong>{number.format(counts[key])}</strong>
             </button>
           </li>
         ))}
       </ul>
-      {counts.outOfDate > 0 && <p className={styles.statusHelp}>MEX holds back out-of-date items until you fix or retire them.</p>}
+      {counts.outOfDate > 0 && <p className={styles.statusHelp}>mex holds back out-of-date items until you fix or retire them.</p>}
     </section>
   );
 }
@@ -172,7 +165,9 @@ function KnowledgeRow({ item, href, repo, active }: { item: KnowledgeItem; href:
         </div>
       </td>
       <td><KnowledgeStatusLabel className={styles.status} status={item.status} /></td>
-      <td>{audienceLabels[item.audience]}</td>
+      <td><span className={styles.audience} data-team={item.audience === "team"}>
+        {item.audience === "team" ? <Users aria-hidden /> : <LockKeyhole aria-hidden />}{audienceLabels[item.audience]}
+      </span></td>
       <td className={styles.given}>{number.format(item.givenIn7Days ?? 0)}<span className={styles.givenLabel}> given in 7 days</span></td>
     </tr>
   );
@@ -250,7 +245,7 @@ function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, f
                           aria-label={`Restore ${oneLine ?? id}`}
                           onClick={() => {
                             setRestoring({ key });
-                            void restore(item, () => setRestoring({ key, status: "MEX is busy, retrying…" })).then(() => setRestoring(undefined), (error: unknown) => setRestoring({
+                            void restore(item, () => setRestoring({ key, status: "mex is busy, retrying…" })).then(() => setRestoring(undefined), (error: unknown) => setRestoring({
                               key, error: error instanceof HubProblemError && error.problem?.detail || "Couldn’t restore it. Try again.",
                             }));
                           }}>{busy ? "Restoring…" : "Restore"}</Button>
@@ -320,8 +315,9 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
   const basePath = dashboardPath("knowledge", project?.id);
   const itemsPath = dashboardPath("items", project?.id);
   const linkTo = (path: string, query = params) => `${path}${query.size ? `?${query}` : ""}`;
-  const listHref = linkTo(basePath);
   const landingParams = new URLSearchParams(params);
+  landingParams.delete("reviewForShare");
+  const listHref = linkTo(basePath, landingParams);
   filterNames.forEach((name) => landingParams.delete(name));
   landingParams.delete("view");
   const allKnowledgeHref = linkTo(basePath, landingParams);
@@ -450,7 +446,7 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
         const reply = await knowledge.restoreItem!({ key: `${item.repoId}:${item.audience}:${item.id}` }, onRetry);
         if (reply.type !== "ok") throw new Error("Trial changed");
         if (activeLocation.current !== location) return;
-        setNotice("Trial restored. MEX gives it to your agents again.");
+        setNotice("Trial restored. mex gives it to your agents again.");
         navigate(itemHref(reply.item, browseParams));
       })} />
     {addDialog}
@@ -488,7 +484,7 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
               <input checked={Boolean(filters.trial)} onChange={event => changeFilter("trial", event.target.checked ? "true" : "")} type="checkbox" /> On trial
             </label>
             {!project && (
-              <FilterMenu all="All repos" choices={projects.map(({ id, name }) => ({ value: id, label: name }))} label="Repo" onSelect={(value) => changeFilter("repo", value)} value={filters.repoId} />
+              <FilterMenu all="Workspace" choices={projects.map(({ id, name }) => ({ value: id, label: name }))} label="Repo" onSelect={(value) => changeFilter("repo", value)} value={filters.repoId} />
             )}
             {filters.area && (
               <FilterMenu all="All areas" choices={areaOptions} label="Area" onSelect={(value) => changeFilter("area", value)} value={filters.area} />
@@ -507,7 +503,7 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
           </div>}
         </div>}
         {showList && q && !statusFilter && !!view.heldBack && <p className={`${shared.muted} ${styles.heldBack}`} role="status">
-          {number.format(view.heldBack)} out-of-date {view.heldBack === 1 ? "item" : "items"}{items.length ? " also" : ""} {view.heldBack === 1 ? "matches" : "match"}. MEX holds {view.heldBack === 1 ? "it" : "them"} back from your agents.{" "}
+          {number.format(view.heldBack)} out-of-date {view.heldBack === 1 ? "item" : "items"}{items.length ? " also" : ""} {view.heldBack === 1 ? "matches" : "match"}. mex holds {view.heldBack === 1 ? "it" : "them"} back from your agents.{" "}
           <button className={shared.textLink} type="button" onClick={() => changeFilter("status", "out-of-date")}>Show {view.heldBack === 1 ? "it" : "them"}</button>
         </p>}
         <KnowledgePartial partial={view.partial} repoNames={repoNames} />

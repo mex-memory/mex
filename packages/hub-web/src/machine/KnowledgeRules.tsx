@@ -1,5 +1,5 @@
 import type { MachineKnowledgeCheckout, MachineKnowledgeRules, MachineRuleUpdate, MachineRuleWrite } from "@mex/hub-contracts/machine";
-import { Check, CircleAlert } from "lucide-react";
+import { Check, ChevronDown, CircleAlert, FileText, GitCompareArrows, RefreshCw } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../components/primitives/button";
 import { CodeText } from "./CodeText";
@@ -27,11 +27,11 @@ function RuleTable({ files }: Pick<MachineKnowledgeRules, "files">) {
         const detailId = id + "-" + index;
         const count = findings.filter(({ line }) => line !== undefined).length;
         const status = unreadable ? "Couldn’t read" : count ? count === 1 ? "1 line is out of date" : `${number.format(count)} lines are out of date`
-          : findings.length ? "Needs a look" : "Agrees with MEX";
+          : findings.length ? "Needs a look" : "Agrees with mex";
         const Icon = unreadable || findings.length ? CircleAlert : Check;
-        return <Fragment key={key}><tr>
+        return <Fragment key={key}><tr data-attention={Boolean(unreadable || findings.length)}>
           <th scope="row">{findings.length ? <button type="button" aria-expanded={open} aria-controls={detailId}
-            onClick={() => setExpanded(open ? undefined : key)}><code>{path}</code></button> : <code>{path}</code>}</th>
+            onClick={() => setExpanded(open ? undefined : key)}><code>{path}</code><ChevronDown aria-hidden /></button> : <code>{path}</code>}</th>
           <td>{unreadable ? "—" : number.format(rules)}</td>
           <td><span className={styles.status} data-attention={Boolean(unreadable || findings.length)}><Icon aria-hidden />{status}</span></td>
         </tr>
@@ -61,7 +61,7 @@ function ConflictCard({ conflict, busy, save }: {
   function close() { setEditing(false); toggle.current?.focus(); }
 
   return <section className={styles.card} aria-labelledby={heading}>
-    <h2 id={heading}>Conflicting rules</h2>
+    <h2 id={heading}><GitCompareArrows aria-hidden />Conflicting rules</h2>
     <p>{conflict.details.map((detail, index) => <Fragment key={index}>{index > 0 && " "}<CodeText text={detail} /></Fragment>)}
       {conflict.chosen && <> Your first answer was <strong><CodeText text={conflict.chosen} /></strong>.</>}
     </p>
@@ -103,8 +103,8 @@ function UpdateCard({ update, pending, act }: {
   return <section className={styles.updateCard} aria-labelledby={heading}>
     <div className={styles.updateIntro}>
       <div>
-        <h2 id={heading}>Update rule files</h2>
-        <p>Review the changes MEX would make to the rule files it generates.</p>
+        <h2 id={heading}><RefreshCw aria-hidden />Update rule files</h2>
+        <p>Review changes to the generated files before applying them.</p>
       </div>
       {!waiting && <Button type="button" disabled={Boolean(reason)} focusableWhenDisabled aria-describedby={reason ? reasonId : undefined}
         onClick={() => act(reviewing ? "apply" : "preview", update?.revision)}>{reviewing ? "Apply update" : "Preview changes"}</Button>}
@@ -115,7 +115,7 @@ function UpdateCard({ update, pending, act }: {
       {update.files.map(({ path, patch }, index) => <div key={path + index}><h3><code>{path}</code></h3><KnowledgePatch patch={patch} /></div>)}
     </div> : <p className={styles.updateStatus}>No changes to generated rule files.</p>)}
     {waiting && <div className={styles.updateStatus}>
-      <span role="status">MEX will wait for the {update.agents.map(agent => ruleAgentLabels[agent]).join(" and ")} {update.agents.length > 1 ? "sessions" : "session"} in this checkout to end.</span>
+      <span role="status">mex will wait for the {update.agents.map(agent => ruleAgentLabels[agent]).join(" and ")} {update.agents.length > 1 ? "sessions" : "session"} in this checkout to end.</span>
       <Button size="sm" type="button" variant="outline" disabled={Boolean(reason)} focusableWhenDisabled aria-describedby={reason ? reasonId : undefined}
         onClick={() => act("now", update.revision)}>Update now anyway</Button>
     </div>}
@@ -143,7 +143,10 @@ function RulesCheckout({ scope, rules, retryRead, writeRules }: {
   }
 
   return <>
-    <p>These files guide your agents directly. Check for outdated rules and conflicts before updating them.</p>
+    <header className={styles.intro}>
+      <h2>Agent instructions</h2>
+      <p>Your agents read these files directly. Open a flagged file to check its instructions.</p>
+    </header>
     {(rules?.updatingSince || !rules && !retryRead) && <p className={styles.small} role="status">{rules?.files.length ? "Updating rule files…" : "Reading rule files…"}</p>}
     {retryRead ? <div className={styles.actions} role="status">
       <p>{rules ? "Couldn’t refresh the rule files. You may be seeing an older version." : "Couldn’t read the rule files."}</p>
@@ -154,8 +157,8 @@ function RulesCheckout({ scope, rules, retryRead, writeRules }: {
     {rules?.conflicts.map(conflict => <ConflictCard key={conflict.id} conflict={conflict}
       busy={write.pending || update?.state === "waiting"} save={(choice, done) =>
         act({ ...scope, action: "answer", id: conflict.id, revision: conflict.revision, choice }, done)} />)}
-    {rules?.generated.length ? <section className={styles.card} aria-label="Generated by MEX">
-      <h2>Generated by MEX</h2>
+    {rules?.generated.length ? <section className={styles.card} aria-label="Generated by mex">
+      <h2><FileText aria-hidden />Generated by mex</h2>
       <ul className={styles.generated}>{rules.generated.map(({ path, sharing }) =>
         <li key={sharing + path}><code>{path}</code><span>{sharing === "local" ? "Personal" : "Team"}</span></li>)}</ul>
     </section> : null}

@@ -12,7 +12,7 @@ import type { BrowserAgentRepair, HubJob, JobAction, MachineAgent } from "./type
 
 const JOBS_KEY = ["jobs"];
 const POLL_MS = 10_000;
-/** MEX sends a heartbeat every 25 seconds. A minute without one means something holds the stream back. */
+/** mex sends a heartbeat every 25 seconds. A minute without one means something holds the stream back. */
 const SILENCE_MS = 60_000;
 export type HubEventState = "connecting" | "open" | "reconnecting" | "polling";
 
@@ -175,7 +175,7 @@ export function useHookAnswer(live?: ControlConnection) {
   return useMutation({
     networkMode: "always", retry: false,
     mutationFn: ({ agent, answer, onRetry }: { agent: MachineAgent["id"]; answer: HookAnswer; need?: MachineHookGuardNeed; onRetry: () => void }) => {
-      if (!live) throw new Error("Answer from your MEX dashboard, or run mex doctor hooks.");
+      if (!live) throw new Error("Answer from your mex dashboard, or run mex doctor hooks.");
       const credentials = { csrfToken: live.csrfToken, idempotencyKey: crypto.randomUUID() };
       return retryKnowledgeBusy(() => answerHookQuestion(agent, answer, credentials), onRetry);
     },

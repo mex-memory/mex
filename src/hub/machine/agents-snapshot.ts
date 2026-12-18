@@ -230,19 +230,19 @@ export function readAgent(agent: AgentId, options: MachineAgentOptions, evidence
         // to the installer in the terminal.
         repair = hooks.terminal || complete || !shimReady ? "terminal" : "browser";
         if (complete) {
-          statusNote = shimReady ? "These hooks use MEX’s fallback runner, which delivers no knowledge. Run mex install to switch them to the native hook."
-            : "The installed MEX hook or launcher couldn’t be verified.";
+          statusNote = shimReady ? "These hooks use mex’s fallback runner, which delivers no knowledge. Run mex install to switch them to the native hook."
+            : "The installed mex hook or launcher couldn’t be verified.";
         }
       }
     } else if (agent === "codex" && !firedSinceInstall && !otherCodexHome && !hooksUnavailable) {
       state = "needsApproval";
       trust = "needsApproval";
-      statusNote = "MEX hasn’t observed these hooks fire since installation.";
+      statusNote = "mex hasn’t observed these hooks fire since installation.";
     } else {
       state = "working";
       if (agent === "codex") {
         trust = firedSinceInstall ? "approved" : "unknown";
-        statusNote = firedSinceInstall ? "MEX observed a hook fire after installation." : "Codex trust couldn’t be verified.";
+        statusNote = firedSinceInstall ? "mex observed a hook fire after installation." : "Codex trust couldn’t be verified.";
       }
     }
   }
@@ -292,7 +292,7 @@ const REPO_SWITCHES: Record<AgentId, { files: string[]; off: (file: string) => b
   "claude-code": {
     files: [".claude/settings.local.json", ".claude/settings.json"],
     off: file => policyFile(file, "json").disableAllHooks === true,
-    message: file => `This repo’s ${file} turns all hooks off, so Claude Code skips MEX here. To undo it, remove "disableAllHooks": true from that file.`,
+    message: file => `This repo’s ${file} turns all hooks off, so Claude Code skips mex here. To undo it, remove "disableAllHooks": true from that file.`,
   },
   codex: {
     files: [".codex/config.toml"],
@@ -300,7 +300,7 @@ const REPO_SWITCHES: Record<AgentId, { files: string[]; off: (file: string) => b
       const features = policyFile(file, "toml").features;
       return object(features) && (features.hooks === false || features.codex_hooks === false);
     },
-    message: file => `This repo’s ${file} turns Codex hooks off, so Codex skips MEX here. To undo it, remove hooks = false under [features] in that file.`,
+    message: file => `This repo’s ${file} turns Codex hooks off, so Codex skips mex here. To undo it, remove hooks = false under [features] in that file.`,
   },
 };
 

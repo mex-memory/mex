@@ -15,11 +15,11 @@ import { createServer, type ViteDevServer } from "vite";
 const webRoot = fileURLToPath(new URL("../../packages/hub-web/", import.meta.url));
 const screenshots = fileURLToPath(new URL("../../test-results/step3/", import.meta.url));
 const choose = "/setup/choose";
-const title = "Choose your repos";
+const title = "Choose repositories";
 const pathBox = (page: Page) => page.getByRole("textbox", { name: "Folder path" });
 const browser = (page: Page) => page.getByRole("region", { name: "Folder browser" });
 const browse = (page: Page) => page.getByRole("button", { name: "Browse…" });
-const primary = (page: Page) => page.getByRole("button", { name: /^(?:Set up \d+ repos?|Pick at least one repo|Starting setup…)$/u });
+const primary = (page: Page) => page.getByRole("button", { name: /^(?:Continue|Starting…)$/u });
 const work = "D:\\work";
 const drive = "D:\\";
 const noGit = "Needs a git repo for Deep analysis. You can still add this folder.";
@@ -159,6 +159,7 @@ for (const width of [1440, 360]) {
   for (const color of ["light", "dark"] as const) {
     test(`K1 K3 D7 renders ${color} at ${width}px with accessible rows, focus and no horizontal scroll`, async ({ page }) => {
       await page.setViewportSize({ width, height: 900 });
+      await page.addInitScript(value => localStorage.setItem("mex-hub-theme", value), color);
       await page.emulateMedia({ colorScheme: color, reducedMotion: "reduce" });
       const { out } = await fixtures(page);
       await open(page);
@@ -166,16 +167,15 @@ for (const width of [1440, 360]) {
       await checkRepo(page, "acme/web");
       await expect(page.getByText("Already set up")).toBeVisible();
       await expect(page.getByRole("checkbox", { name: /home folder can't be set up/ })).toBeDisabled();
-      await expect(page.getByText("From your recent Claude Code and Codex sessions on this computer.")).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Recent repositories" })).toBeVisible();
       await expect(page.getByText(/used with Claude Code today/)).toBeVisible();
       await expect(page.getByText(/used with Codex 2 days ago/)).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", color);
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
       await scan(page);
       await screenshot(page, `${width}-${color}`);
-      await page.getByRole("button", { name: /Theme: System/ }).click();
-      await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-      await page.getByRole("button", { name: /Theme: Light/ }).click();
+      if (color === "light") await page.getByRole("button", { name: /Theme: Light/ }).click();
+      if (color === "light") await page.getByRole("button", { name: /Theme: System/ }).click();
       await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
       await page.setViewportSize({ width: 720, height: 500 });
       await page.evaluate(() => { document.body.style.zoom = "2"; });
@@ -190,14 +190,14 @@ test("D7 first install starts at the intro and opens a usable empty browser", as
   await fixtures(page, { fresh: true });
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(origin);
-  const start = page.getByRole("link", { name: "Start setup" });
+  const start = page.getByRole("link", { name: "Choose repositories" });
   await start.focus();
   await page.keyboard.press("Enter");
   await expect(page).toHaveURL(origin + choose);
   await expect(page.getByText(/No repos from recent sessions yet/)).toBeVisible();
   await expect(browser(page).getByRole("button", { name: "Open D:\\" })).toBeVisible();
   await expect(primary(page)).toBeDisabled();
-  await expect(primary(page)).toHaveAccessibleDescription("Tick a repo above or add a folder to continue.");
+  await expect(primary(page)).toHaveAccessibleDescription("Select a repository or add a local folder.");
   await scan(page);
   await screenshot(page, "first-install");
 });
@@ -322,6 +322,6 @@ test("shows refused rows, keeps the same intent across a double click and lost r
   await expect(pathBox(page)).toHaveAccessibleDescription(/folder wasn't found/);
   await scan(page);
   await screenshot(page, "error-rows");
-  await page.getByRole("link", { name: "Continue to Quick setup" }).click();
+  await page.getByRole("link", { name: "Continue to Local scan" }).click();
   await expect(page).toHaveURL(origin + "/setup/quick");
 });

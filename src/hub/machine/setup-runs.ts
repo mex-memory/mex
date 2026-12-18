@@ -25,8 +25,8 @@ type Read = Pick<RecordReader, "all" | "get">;
 type RunStep = MachineSetupRun["steps"][number];
 type Selection = MachineSetupStart["repos"][number];
 const REQUESTS = "repo-setup-request";
-const OFF_EVERYWHERE = "MEX is off everywhere. Run `mex on --all` in a terminal, then try again.";
-const OFF_BY_ENV = "MEX_OFF=1 is turning MEX off. Remove it, open MEX again, then try again.";
+const OFF_EVERYWHERE = "mex is off everywhere. Run `mex on --all` in a terminal, then try again.";
+const OFF_BY_ENV = "MEX_OFF=1 is turning mex off. Remove it, open mex again, then try again.";
 const JOBS = "SELECT * FROM jobs WHERE kind='repo-setup' AND state!='cancelled'";
 const norm = (value: number) => value.toLocaleString("en-US");
 
@@ -50,15 +50,15 @@ function stepState(row: JobRow | undefined, missing: RunStep["state"] = "pending
 function safeFailure(row: JobRow): string {
   if (row.reason === DISK_FULL || row.reason === BUSY_RETRYING || row.reason === BUSY_FAILED) return row.reason;
   if (row.state === "paused") return "Setup is paused. Try again to continue.";
-  if (row.kind === REPO_SETUP) return row.reason && safeSetupLine(row.reason) || "MEX couldn't finish setup. Try again.";
+  if (row.kind === REPO_SETUP) return row.reason && safeSetupLine(row.reason) || "mex couldn't finish setup. Try again.";
   if (row.kind === "file-index" && skippedFolderFromError(row.reason ?? "")) {
     const message = safeSetupLine(row.reason!);
     if (message) return message;
   }
   switch (row.kind) {
-    case "file-index": return "MEX couldn't read the repo’s files. Check that you can open the folder, then try again.";
-    case "code-facts": return "MEX couldn't read the repo’s Git history. Check that Git can open the repo, then try again.";
-    default: return "MEX couldn't finish the code map. Try again.";
+    case "file-index": return "mex couldn't read the repo’s files. Check that you can open the folder, then try again.";
+    case "code-facts": return "mex couldn't read the repo’s Git history. Check that Git can open the repo, then try again.";
+    default: return "mex couldn't finish the code map. Try again.";
   }
 }
 
@@ -112,7 +112,7 @@ function projectRun(read: Read, row: JobRow) {
   const steps: RunStep[] = [
     { kind: "agents", state: checkpoint.hooks ? checkpoint.hooks.off || checkpoint.hooks.slow ? "gaps" : checkpoint.hooks.names?.length ? "done" : "skipped"
       : checkpoint.next === "hooks" ? localState : checkpoint.next === "children" ? "skipped" : "pending",
-      text: checkpoint.hooks?.off ? "MEX couldn't connect your agents" : checkpoint.hooks?.slow ? "The agent connection is still starting"
+      text: checkpoint.hooks?.off ? "mex couldn't connect your agents" : checkpoint.hooks?.slow ? "The agent connection is still starting"
         : hookNames?.length ? `Set up hooks for ${hookNames.join(" and ")}`
         : checkpoint.hooks?.absent ? "No supported agents found" : checkpoint.hooks || params.source === "terminal" && checkpoint.next === "children" ? "Agent connection wasn’t verified for this run" : "Checking your agents" },
     { kind: "files", state: skipped && index?.state === "done" ? "gaps" : stepState(index),
@@ -150,7 +150,7 @@ function projectRun(read: Read, row: JobRow) {
     ...(state === "queued" ? { ahead: ahead(read, row) } : {}),
     ...(problem ? { problem: { message: safeFailure(problem), ...(visibleFolder ? { folder: visibleFolder } : {}),
       actions: problem.reason === BUSY_RETRYING ? [] : canSkip ? ["retry", "skipFolder"] : ["retry"] } } : {}),
-    ...(checkpoint.changed ? { note: "The repo changed during setup. MEX read the changed files again." } : {}),
+    ...(checkpoint.changed ? { note: "The repo changed during setup. mex read the changed files again." } : {}),
     revision: setupRevision([row.id, row.state, row.batch, row.reason, row.failures, row.params, row.checkpoint,
       children.map(child => [child.id, child.state, child.batch, child.reason, child.failures, child.params, child.updated_at])]),
     startedAt: row.created_at, updatedAt: [row.updated_at, ...children.map(child => child.updated_at)].sort().at(-1)!,

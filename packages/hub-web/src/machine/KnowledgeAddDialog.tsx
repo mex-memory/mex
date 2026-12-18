@@ -51,7 +51,7 @@ export function KnowledgeAddDialog({ open, project, projects, preferredRepo, fin
         <form className={styles.form} onSubmit={(event) => { event.preventDefault(); save(); }}>
           <fieldset className={styles.form} disabled={write.pending}>
             <div className={styles.field}>
-              <label htmlFor={textLabel}>What should MEX remember?</label>
+              <label htmlFor={textLabel}>What should mex remember?</label>
               <Textarea id={textLabel} maxLength={8192} onChange={(event) => setText(event.target.value)} ref={bodyInput} required rows={4} value={text} />
             </div>
             <div className={styles.fieldRow}>

@@ -123,7 +123,7 @@ function setRun(repo: Repo, fields: Partial<SetupRun> = {}) {
   } satisfies SetupRun);
 }
 
-function project(name = "repo") {
+function project(name = "repo", scanned = true) {
   const path = join(base, name);
   mkdirSync(path);
   git(path, "init", "-q");
@@ -135,7 +135,7 @@ function project(name = "repo") {
   git(path, "remote", "add", "origin", "https://github.com/example/setup-docs.git");
   const { id } = writer.register(projectIdentity(path));
   const repo = { id, path: checkoutKey(path) };
-  setRun(repo);
+  if (scanned) setRun(repo);
   return repo;
 }
 
@@ -403,6 +403,26 @@ async function setupAfterChange(repo: Repo, state: JobRow["state"]) {
 }
 
 describe("learning approval", () => {
+  it("reports a preparing offer only while the checkout is waiting for its local scan to start", async () => {
+    const repo = project("registering", false);
+    offerAccess();
+    expect((await offer(repo)).preparing).toBeUndefined();
+    const job = seedJob(repo, "repo-setup", { state: "running", params: JSON.stringify({ path: repo.path }) });
+    const pending = await offer(repo);
+    expect(pending).toMatchObject({ preparing: true, blocked: "Waiting for the local scan…" });
+    const response = await post(setupPath(repo, "quote"), { expectedRevision: pending.revision, agent: "codex" });
+    expect(await response.json()).toMatchObject({ state: "unavailable", reason: pending.blocked });
+    writer.db.prepare("UPDATE jobs SET state='paused' WHERE id=?").run(job);
+    expect((await offer(repo)).preparing).toBeUndefined();
+    writer.db.prepare("UPDATE jobs SET state='running' WHERE id=?").run(job);
+    seedJob(repo, "graph-build");
+    expect((await offer(repo)).preparing).toBe(true);
+    setRun(repo);
+    const ready = await offer(repo);
+    expect(ready.preparing).toBeUndefined();
+    expect(ready.blocked).toBeUndefined();
+  });
+
   it("B6 binds the terminal plan, records consent, queues one job and waits for the earlier map", async () => {
     const repo = project();
     const graph = seedJob(repo, "graph-build");

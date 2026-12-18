@@ -1,6 +1,8 @@
 .frame {
   min-height: 100dvh;
-  background: var(--sidebar-token);
+  background: var(--canvas-raised);
+  display: flex;
+  flex-direction: column;
   color: var(--foreground);
   font-size: 15px;
   line-height: 1.5;
@@ -23,66 +25,25 @@
   clip-path: inset(50%);
   white-space: nowrap;
 }
-.header, .layout { max-width: 1160px; margin-inline: auto; padding-inline: 32px; }
-.header {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 66px;
-  color: var(--muted-foreground);
-  font-size: 14px;
-}
+.header { display: flex; justify-content: space-between; align-items: center; padding: 21px 34px; }
 .header a { text-decoration: none; }
-.slash { color: var(--muted-foreground); }
-.theme { margin-inline-start: auto; }
-.layout {
+.header button { border: none; }
+.main {
   display: grid;
-  grid-template-columns: 220px minmax(0, 760px);
-  gap: 48px;
-  align-items: start;
-  padding-block: 24px 56px;
-}
-.steps { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
-.steps li {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 8px 12px;
-  margin-inline: -12px;
-  border: 1px solid transparent;
-  color: var(--muted-foreground);
+  width: min(calc(100% - 44px), 556px);
+  margin: auto;
+  min-width: 0;
+  padding-block: 22px 120px;
+  gap: 24px;
   font-size: 14px;
+  letter-spacing: -.012em;
+  overflow-wrap: anywhere;
 }
-.steps li[aria-current] {
-  background: var(--card);
-  border-color: var(--border);
-  border-radius: 8px;
-  color: var(--foreground);
-  font-weight: 600;
-}
-.marker {
-  display: grid;
-  place-items: center;
-  flex: 0 0 22px;
-  height: 22px;
-  border: 2px solid var(--border-strong);
-  border-radius: 50%;
-}
-.marker svg { width: 14px; height: 14px; }
-.steps li[data-complete] .marker { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
-.steps a { color: var(--foreground); font-weight: 500; }
-.steps small { display: block; color: var(--muted-foreground); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
-.steps li[aria-current] .marker { border-color: var(--brand); }
-.steps li[aria-current] .marker::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
-
-.main { display: grid; gap: 24px; min-width: 0; }
 .main:focus-visible { outline: none; }
 .main > :empty, .addSection > p:empty { display: none; }
-.heading p:first-child { margin: 0; color: var(--muted-foreground); font-size: 13px; }
-.heading h1 { margin: 6px 0 10px; font-size: 34px; letter-spacing: -.02em; font-weight: 600; line-height: 1.15; }
-.heading p:last-child:not(:first-child) { margin: 0; color: var(--text-secondary); font-size: 16px; }
-.main h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
-.suggestionSource { margin: -6px 0 10px; color: var(--muted-foreground); font-size: 13px; }
+.heading h1 { margin: 0; font-size: 28px; letter-spacing: -.04em; font-weight: 590; line-height: 1.25; }
+.heading p { margin: 8px 0 0; font-size: 14px; color: var(--text-secondary); line-height: 1.6; text-wrap: pretty; }
+.main h2 { margin: 0 0 9px; font-size: 14px; font-weight: 550; }
 .addSection { display: grid; gap: 10px; }
 .addSection h2 { margin: 0; }
 .panel {
@@ -112,10 +73,15 @@
 }
 .repoLabel:has(input:enabled) { cursor: pointer; }
 .repoLabel input, .done { width: 18px; height: 18px; flex: none; }
-.repoLabel input { margin: 0; accent-color: var(--brand); }
+.repoLabel input, .done { order: 1; margin: 0; accent-color: var(--primary); margin-inline-start: auto; }
+.repoIcon { flex: none; width: 17px; height: 17px; color: var(--muted-foreground); }
+.repoRow:has(input:enabled):hover { background: var(--surface-subtle); }
+.repoRow:first-child { border-radius: 10px 10px 0 0; }
+.repoRow:only-child { border-radius: 10px; }
+.repoRow .copy { margin-inline-start: 4px; }
 .done { color: var(--success); }
 .rowText, .repoName, .rowDetail { display: block; min-width: 0; overflow-wrap: anywhere; }
-.repoName { font: 600 14px/1.5 var(--font-mono, "IBM Plex Mono", monospace); }
+.repoName { font-weight: 560; }
 .rowDetail { margin: 0; color: var(--muted-foreground); font-size: 13px; }
 .rowDetail code { font-family: var(--font-mono, "IBM Plex Mono", monospace); font-size: .9em; }
 .copy { flex: none; }
@@ -139,11 +105,14 @@
 .secondary:hover:enabled { background: var(--muted); }
 .primary, .smallAction { color: var(--primary-foreground); background: var(--primary); border-color: var(--primary); font-weight: 500; }
 .primary:hover:enabled, .smallAction:hover:enabled { background: var(--primary-hover); }
-.primary { min-height: 46px; padding: 0 22px; }
+.primary { min-height: 40px; padding: 0 16px; text-decoration: none; }
 .primary:disabled { background: var(--muted); border-color: var(--border); color: var(--muted-foreground); }
 .smallAction { min-height: 30px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
-.footer a { color: var(--link); }
-.footer { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; border-top: 1px solid var(--border); padding-top: 8px; }
+.footer a:not(.back) { color: var(--link); }
+.back { display: inline-flex; gap: 7px; align-items: center; min-height: 40px; margin-inline-end: auto; text-decoration: none; color: var(--text-secondary); }
+.back:hover { color: var(--foreground); }
+.back svg { width: 15px; height: 15px; }
+.footer { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; justify-content: flex-end; }
 
 .browserHeader {
   display: flex;
@@ -189,15 +158,9 @@ span.openFolder { color: var(--muted-foreground); }
 .crumbs:empty { display: none; }
 
 @media (max-width: 760px) {
-  .header, .layout { padding-inline: 16px; }
-  .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-top: 12px; }
-  .steps { display: flex; flex-wrap: wrap; gap: 4px 10px; }
-  .steps li { margin: 0; padding: 5px 4px; gap: 5px; font-size: 12px; line-height: 1.2; }
-  .steps small { font-size: 11px; }
-  .marker { flex-basis: 14px; height: 14px; }
-  .marker svg { width: 10px; height: 10px; }
-  .steps li[aria-current] .marker::after { width: 5px; height: 5px; }
-  .heading h1 { font-size: 30px; }
+  .header { padding: 14px 20px; }
+  .main { padding-block: 18px 56px; }
+  .heading h1 { font-size: 26px; }
   .pathLabel { flex-basis: 180px; }
   .pathLabel input { font-size: 13px; }
   .repoLabel { padding-inline-start: 12px; gap: 10px; }

@@ -12,7 +12,7 @@ const categories = {
   age: "This rule hasn’t been checked recently",
   report: "A rule needs a look",
   question: "Skipped setup question",
-  dataConflict: "Two MEX data folders",
+  dataConflict: "Two mex data folders",
   rulePreview: "A rule file change needs your approval",
 };
 

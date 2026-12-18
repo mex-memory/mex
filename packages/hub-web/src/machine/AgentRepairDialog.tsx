@@ -34,7 +34,7 @@ export function AgentRepairDialog({ preview, name, pending, progress, error, fin
         <AlertDialogContent className={forms.dialog + " " + forms.wideDialog} finalFocus={finalFocus} initialFocus={cancel}>
           <AlertDialogHeader>
             <AlertDialogTitle>Repair {name}</AlertDialogTitle>
-            <AlertDialogDescription>MEX only changes its own hook entries. Cost: free.</AlertDialogDescription>
+            <AlertDialogDescription>mex only changes its own hook entries. This repair is free.</AlertDialogDescription>
           </AlertDialogHeader>
           {preview?.type === "browser" && (
             <ul aria-label="Proposed changes" className={styles.repairFiles} role="list">

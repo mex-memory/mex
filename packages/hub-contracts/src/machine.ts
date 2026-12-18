@@ -470,6 +470,7 @@ export const MachineDeepOfferSchema = z.object({
     id: MachineDeepAgentIdSchema, name: deepAgentName, reason: z.string().optional(),
   })).max(2),
   blocked: z.string().optional(),
+  preparing: z.boolean().optional(),
   run: z.string().optional(),
 });
 

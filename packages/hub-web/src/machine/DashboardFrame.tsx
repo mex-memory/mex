@@ -1,7 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { MachineProject } from "@mex/hub-contracts/machine";
-import { Activity, BookOpen, Check, ChevronsUpDown, Folder, House, ListChecks, Menu, Plus, Settings, X } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Activity, ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, House, ListChecks, Menu, Plus, Settings, X } from "lucide-react";
+import { Link, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import shell from "../styles/shell.module.css";
 import type { DashboardSession } from "./api";
@@ -13,8 +13,8 @@ const sections = [
   { section: "home", label: "Home", icon: House },
   { section: "knowledge", label: "Knowledge", icon: BookOpen },
   { section: "activity", label: "Activity", icon: Activity },
-  { section: "settings", label: "Settings", icon: Settings },
   { section: "setup", label: "Setup", icon: ListChecks },
+  { section: "settings", label: "Settings", icon: Settings },
 ] as const;
 
 function repoFolder(project: MachineProject) {
@@ -130,7 +130,7 @@ function RepoSwitcher({ project, projects, setup, switchRepo, addRepo }: {
     <div className={styles.repoSwitcher} ref={wrapper}
       onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
       <button aria-controls={open ? menuId : undefined} aria-expanded={open} aria-haspopup="menu"
-        aria-label={`Repo switcher: ${project?.name ?? "All repos"}${folder ? ", " + folder : ""}`} className={styles.switcher}
+        aria-label={`Repo switcher: ${project?.name ?? "Workspace"}${folder ? ", " + folder : ""}`} className={styles.switcher}
         title={folder ?? project?.name}
         onClick={event => open ? close() : openMenu(event.detail ? 0 : undefined)} onKeyDown={event => {
           if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
@@ -138,11 +138,10 @@ function RepoSwitcher({ project, projects, setup, switchRepo, addRepo }: {
           event.preventDefault();
           openMenu(event.key === "ArrowDown" ? 0 : -1);
         }} ref={trigger} type="button">
-        <Folder aria-hidden="true" />
-        <span><strong>{project?.name ?? "All repos"}</strong>
+        <span><strong>{project?.name ?? "Workspace"}</strong>
           {folder && <small dir="rtl"><bdi>{folder}</bdi></small>}
         </span>
-        <ChevronsUpDown aria-hidden="true" />
+        <ChevronDown aria-hidden="true" />
       </button>
       {open && (
         <div className={styles.repoMenu} onKeyDown={moveFocus}>
@@ -152,7 +151,7 @@ function RepoSwitcher({ project, projects, setup, switchRepo, addRepo }: {
           <div aria-label="Repos" id={menuId} role="menu">
             {!filter && <button aria-current={!project ? "true" : undefined} onClick={() => { close(); switchRepo(); }}
               role="menuitem" tabIndex={searchable ? 0 : -1} type="button">
-              <span>All repos</span>
+              <span>Workspace</span>
               <span className={styles.repoMeta}>{projects?.length}</span>
               {!project && <Check aria-hidden="true" />}
             </button>}
@@ -174,6 +173,39 @@ function RepoSwitcher({ project, projects, setup, switchRepo, addRepo }: {
       )}
     </div>
   );
+}
+
+/** Only step back through dashboard entries seen in this tab. Filters on a page
+ * stay with that page, and a direct link never takes someone off the dashboard. */
+function Back({ home }: { home: string }) {
+  const { pathname, key } = useLocation();
+  const action = useNavigationType();
+  const navigate = useNavigate();
+  const history = useRef<{ key: string; pathname: string }[]>([]);
+  const cursor = useRef(-1);
+  const [distance, setDistance] = useState(0);
+  useLayoutEffect(() => {
+    const entries = history.current;
+    if (entries[cursor.current]?.key === key) return;
+    if (action === "POP") {
+      cursor.current = entries.findIndex(entry => entry.key === key);
+      if (cursor.current < 0) entries.length = 0;
+    }
+    if (action === "PUSH" || cursor.current < 0) {
+      entries.length = ++cursor.current;
+      if (entries.length >= 100) { entries.shift(); cursor.current--; }
+    }
+    entries[cursor.current] = { key, pathname };
+    let previous = cursor.current - 1;
+    while (previous >= 0 && entries[previous].pathname === pathname) previous--;
+    setDistance(previous < 0 ? 0 : cursor.current - previous);
+  }, [key, pathname, action]);
+  if (!distance && pathname === "/") return null;
+  const fallback = pathname === home.split("?")[0] ? home.replace(/^[^?]+/u, "/") : home;
+  return <button type="button" className={styles.back} aria-label="Back"
+    onClick={() => distance ? navigate(-distance) : navigate(fallback, { replace: true })}>
+    <ArrowLeft aria-hidden="true" /><span>Back</span>
+  </button>;
 }
 
 export function DashboardFrame({ active, children, main, project, projects, setup, session, sectionHref, switchRepo, addRepo }: {
@@ -214,8 +246,8 @@ export function DashboardFrame({ active, children, main, project, projects, setu
           {open ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
         </Button>
       </header>
-      <aside aria-label="MEX" className={styles.sidebar} data-open={open} id="mex-sidebar">
-        <div className={styles.desktopBrand}><HubBrand /><ThemeToggle /></div>
+      <aside aria-label="mex" className={styles.sidebar} data-open={open} id="mex-sidebar">
+        <div className={styles.desktopBrand}><HubBrand /></div>
         <RepoSwitcher addRepo={() => { closeMenu(); addRepo(); }} project={project} projects={projects} setup={setup}
           switchRepo={id => { closeMenu(); switchRepo(id); }} />
         <nav aria-label="Primary">
@@ -231,11 +263,20 @@ export function DashboardFrame({ active, children, main, project, projects, setu
         </nav>
         {session.home && !session.home.isDefault && (
           <footer className={styles.footer}>
-            <p className={styles.homePath}>MEX home <code>{session.home.path}</code></p>
+            <p className={styles.homePath}>mex data folder <code>{session.home.path}</code></p>
           </footer>
         )}
       </aside>
       <main className={styles.main} id="main-content" ref={main} tabIndex={-1}>
+        <div className={styles.toolbar}>
+          <Back home={sectionHref("home")} />
+          <div className={styles.trail} aria-hidden="true">
+            <span>{project?.name ?? "Workspace"}</span>
+            <ChevronRight />
+            {sections.find(item => item.section === active)?.label}
+          </div>
+          <div className={styles.desktopTheme}><ThemeToggle /></div>
+        </div>
         <div className={styles.content}>{children}</div>
       </main>
     </div>

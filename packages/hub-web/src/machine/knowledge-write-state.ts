@@ -35,5 +35,5 @@ export function useKnowledgeWrite() {
     }
   }
 
-  return { run, pending: state !== "idle", status: state === "retrying" ? "MEX is busy, retrying…" : undefined };
+  return { run, pending: state !== "idle", status: state === "retrying" ? "mex is busy, retrying…" : undefined };
 }

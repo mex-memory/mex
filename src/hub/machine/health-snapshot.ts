@@ -26,39 +26,39 @@ const LOW_DISK_BYTES = 1_000_000_000;
 
 /** Codes that come from the database health check, in the words `mex doctor` prints. */
 const RECORD_CODES: ReadonlyArray<readonly [string, string, string]> = [
-  ["RECORD_DB_MISSING", "MEX’s database is missing", "Restore a daily copy, or run mex to start a new one"],
-  ["RECORD_DB_BUSY", "MEX’s database was busy", "Nothing. Try again shortly"],
-  ["RECORD_DB_NEWER", "A newer MEX wrote the database", "Update MEX: npm i -g mex-agent"],
-  ["RECORD_DB_UNREADABLE", "MEX can’t read its database, or it failed its check", "Restore the latest daily copy"],
+  ["RECORD_DB_MISSING", "mex’s database is missing", "Restore a daily copy, or run mex to start a new one"],
+  ["RECORD_DB_BUSY", "mex’s database was busy", "Nothing. Try again shortly"],
+  ["RECORD_DB_NEWER", "A newer mex wrote the database", "Update mex: npm i -g mex-agent"],
+  ["RECORD_DB_UNREADABLE", "mex can’t read its database, or it failed its check", "Restore the latest daily copy"],
   ["RECORD_RESTORE_PENDING", "A database restore was interrupted", "Restore the same copy again to finish it"],
 ];
 /** Codes the agent hook checks give. */
 const HOOK_CAUSES: ReadonlyArray<readonly [string, string, string]> = [
-  ["not-installed", "MEX’s hooks aren’t in this agent’s settings", "Open Agents and press Repair, or run mex install"],
-  ["settings-rewritten", "The agent’s settings were rewritten and MEX’s hooks went with them", "MEX puts them back by itself. If asked, choose Put back"],
-  ["settings-syntax", "The agent’s settings file has a mistake on one line", "Fix that line; MEX never overwrites a broken file"],
+  ["not-installed", "mex’s hooks aren’t in this agent’s settings", "Open Agents and press Repair, or run mex install"],
+  ["settings-rewritten", "The agent’s settings were rewritten and mex’s hooks went with them", "mex puts them back by itself. If asked, choose Put back"],
+  ["settings-syntax", "The agent’s settings file has a mistake on one line", "Fix that line; mex never overwrites a broken file"],
   ["settings-home-moved", "The agent’s settings folder moved", "Open Agents and press Repair"],
   ["command-unavailable", "The mex command the hooks call is gone or moved", "Open Agents and press Repair"],
-  ["settings-permission", "MEX isn’t allowed to write the agent’s settings", "Check the file’s permissions, then Repair"],
+  ["settings-permission", "mex isn’t allowed to write the agent’s settings", "Check the file’s permissions, then Repair"],
   ["powershell-blocked", "Windows PowerShell blocks Codex’s hook script", "Follow the policy fix on the Agents page"],
-  ["settings-protected", "MEX couldn’t safely check the agent’s settings", "Review the file, then Repair"],
-  ["hooks-edited", "MEX’s hook lines were edited by hand", "Open Agents and press Repair to put them back"],
-  ["managed-hooks-only", "Your organization allows only its own hooks", "MEX can’t change this. Ask your admin"],
-  ["repo-hooks-disabled", "This repo’s own settings turn all hooks off", "Undo that setting in the repo to use MEX there"],
+  ["settings-protected", "mex couldn’t safely check the agent’s settings", "Review the file, then Repair"],
+  ["hooks-edited", "mex’s hook lines were edited by hand", "Open Agents and press Repair to put them back"],
+  ["managed-hooks-only", "Your organization allows only its own hooks", "mex can’t change this. Ask your admin"],
+  ["repo-hooks-disabled", "This repo’s own settings turn all hooks off", "Undo that setting in the repo to use mex there"],
   ["agent-hooks-disabled", "The agent’s hooks switch is off", "Turn hooks back on in the agent"],
-  ["codex-approval-required", "Codex waits for you to approve MEX’s hooks", "In Codex, run /hooks, or open Review hooks in the app"],
+  ["codex-approval-required", "Codex waits for you to approve mex’s hooks", "In Codex, run /hooks, or open Review hooks in the app"],
 ];
 /** Codes the dashboard's own actions return. */
 const PAGE_CODES: ReadonlyArray<readonly [string, string, string]> = [
   ["INVALID_VALUE", "That value can’t be saved", "Choose one of the values offered"],
   ["REVISION_CONFLICT", "The setting changed somewhere else first", "Look at the new value and change it again"],
   ["JOB_STILL_RUNNING", "Work for this repo is still stopping", "Try again in a minute"],
-  ["UNSAFE_PATH", "MEX kept a folder it couldn’t safely delete", "Remove it by hand"],
-  ["RECORD_BUSY", "MEX was busy and couldn’t save", "Try again"],
-  ["MEX_REMOVED", "MEX was removed from this computer", "Type mex in a terminal to bring it back"],
-  ["UNINSTALL_CONFLICT", "Some files changed since MEX wrote them, so uninstall left them", "Run mex uninstall in a terminal to finish"],
+  ["UNSAFE_PATH", "mex kept a folder it couldn’t safely delete", "Remove it by hand"],
+  ["RECORD_BUSY", "mex was busy and couldn’t save", "Try again"],
+  ["MEX_REMOVED", "mex was removed from this computer", "Type mex in a terminal to bring it back"],
+  ["UNINSTALL_CONFLICT", "Some files changed since mex wrote them, so uninstall left them", "Run mex uninstall in a terminal to finish"],
   ["RESTORE_FAILED", "A daily copy of the database couldn’t be restored", "Run mex doctor backups in a terminal"],
-  ["REPO_NOT_FOUND", "That repo isn’t set up with MEX any more", "Reload the page"],
+  ["REPO_NOT_FOUND", "That repo isn’t set up with mex any more", "Reload the page"],
 ];
 
 export function healthCodes(): MachineHealth["codes"] {
@@ -87,7 +87,7 @@ export function readHealthProblems(options: LocationOptions & { env?: NodeJS.Pro
     const key = need.code + "\n" + need.agent;
     if (problems.has(key)) continue;
     const words = causeWords.get(need.code);
-    problems.set(key, { code: need.errorCode ?? need.code, agent: agentName(need.agent), meaning: (need.message || words?.meaning || "MEX’s hooks need a look").slice(0, 512),
+    problems.set(key, { code: need.errorCode ?? need.code, agent: agentName(need.agent), meaning: (need.message || words?.meaning || "mex’s hooks need a look").slice(0, 512),
       action: words?.action ?? (need.actions.includes("put-back") ? "Choose Put back or Leave off on Home" : "Open Agents and press Repair"), times: 1, last: need.at });
   }
   return [...problems.values()].sort((a, b) => (b.last ?? "").localeCompare(a.last ?? "")).slice(0, 32);
@@ -119,13 +119,13 @@ export function readHealth(options: HealthOptions): MachineHealth {
     try { background = reader && !reader.diagnostic ? backgroundStatus(reader, now) : undefined; } catch { background = undefined; } finally { reader?.close(); }
   }
   checks.push(background?.running
-    ? { id: "background", state: "ok", text: "MEX is running in the background" }
+    ? { id: "background", state: "ok", text: "mex is running in the background" }
     : background && !background.enabled
       ? { id: "background", state: "warn", text: "Background work is off, so only what you start runs", action: { label: "Turn it on", href: "/settings/general" } }
-      : { id: "background", state: "warn", text: "MEX isn’t running in the background", action: { label: "Start it", command: "mex" } });
+      : { id: "background", state: "warn", text: "mex isn’t running in the background", action: { label: "Start it", command: "mex" } });
   checks.push(database.readable
     ? { id: "database", state: "ok", text: "Its database reads and writes fine" }
-    : { id: "database", state: "fail", text: "MEX can’t read its database", action: { label: "Restore a copy", href: "/settings/health" } });
+    : { id: "database", state: "fail", text: "mex can’t read its database", action: { label: "Restore a copy", href: "/settings/health" } });
   let installed: Set<string>;
   try { installed = new Set(detectAgents({ env, includeSessions: false }).filter(agent => agent.installed).map(agent => agent.id)); }
   catch { installed = new Set(); }

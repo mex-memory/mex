@@ -49,11 +49,11 @@ test("fixture tool routes handle missing and empty checkout results without API 
   await expect(page.getByText("No rule files found.")).toBeVisible();
   await scan(page);
   await page.getByRole("link", { name: "Brief preview" }).click();
-  await expect(page.getByLabel("Where each item goes")).toContainText("In the briefNo items yet");
+  await expect(page.getByLabel("Where each item goes")).toContainText("At session startNo items yet");
   await expect(page.getByRole("region", { name: "What the agent gets" })).toContainText("[mex start-preview]");
   await scan(page);
   await page.goto(`${origin}${storefront}/brief?fixture=brief-failed`);
-  await expect(page.getByRole("alert")).toContainText("A brief needs MEX's native check evaluator");
+  await expect(page.getByRole("alert")).toContainText("The native check evaluator is missing.");
   await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
   await scan(page);
   expect(requests).toEqual([]);

@@ -26,7 +26,7 @@ const REFUSED = {
   "above-home": "This folder contains your home folder. Pick a project folder instead.",
   "drive-root": "A drive root can't be set up. Pick a project folder inside it.",
 } as const;
-const MEX_HOME_REASON = "This is where MEX keeps its data. Pick a project folder instead.";
+const MEX_HOME_REASON = "This is where mex keeps its data. Pick a project folder instead.";
 
 const slowListing: MachineSetupFolders = { current: null, crumbs: [], folders: [], next: null, problem: { message: SLOW, retry: true } };
 

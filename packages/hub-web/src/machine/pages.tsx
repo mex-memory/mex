@@ -16,7 +16,7 @@ const DatabaseProblemPage = lazy(() => import("./HealthPage").then(module => ({ 
 
 export function RelinkPage({ rejectedLink }: { rejectedLink: boolean }) {
   return (
-    <CommandCard command={OPEN_MEX_COMMAND} title="Open MEX from the terminal">
+    <CommandCard command={OPEN_MEX_COMMAND} title="Open mex from the terminal">
       <p>Type <code>{OPEN_MEX_COMMAND}</code> and open the link it prints. Your sign-in then lasts 30 days on this browser.</p>
       {rejectedLink && <p className={styles.signInNotice}>That sign-in link was already used or has expired.</p>}
     </CommandCard>
@@ -36,15 +36,15 @@ export function ConnectionProblemPage({ problem, csrfToken, recover }: { problem
   if (problem.kind === "needsNewer") {
     return (
       <Card>
-        <CardHeader><h1 className={styles.pageTitle}>This page needs a newer MEX</h1></CardHeader>
-        <CardContent><p className={styles.muted}>{problem.message || "Update MEX and open it again from your terminal."}</p></CardContent>
+        <CardHeader><h1 className={styles.pageTitle}>This page needs a newer mex</h1></CardHeader>
+        <CardContent><p className={styles.muted}>{problem.message || "Update mex and open it again from your terminal."}</p></CardContent>
       </Card>
     );
   }
   return (
-    <CommandCard command={OPEN_MEX_COMMAND} title={problem.kind === "removed" ? "MEX was removed" : "MEX stopped running"}>
-      {problem.kind === "missingHome" && <p>MEX’s data folder is missing.</p>}
-      <p>Type <code>{OPEN_MEX_COMMAND}</code> in a terminal to open MEX again.</p>
+    <CommandCard command={OPEN_MEX_COMMAND} title={problem.kind === "removed" ? "mex was removed" : "mex stopped running"}>
+      {problem.kind === "missingHome" && <p>mex’s data folder is missing.</p>}
+      <p>Type <code>{OPEN_MEX_COMMAND}</code> in a terminal to open mex again.</p>
     </CommandCard>
   );
 }
@@ -62,13 +62,13 @@ export function FolderNotice({ path, setupHref, dismiss }: { path: string; setup
   );
 }
 
-/** D4: shown on the setup screens when the MEX home would be lost with the dev container. */
+/** D4: shown on the setup screens when the mex home would be lost with the dev container. */
 export function HomeAtRiskNotice({ path }: { path: string }) {
   return (
-    <aside aria-label="MEX data at risk" className={styles.folderNotice}>
+    <aside aria-label="mex data at risk" className={styles.folderNotice}>
       <TriangleAlert aria-hidden="true" />
       <div>
-        <p>Your MEX data is lost when this container is rebuilt. Mount a volume at <code>~/.mex</code> to keep it.</p>
+        <p>Your mex data is lost when this container is rebuilt. Mount a volume at <code>~/.mex</code> to keep it.</p>
         <code>{path}</code>
       </div>
     </aside>
@@ -77,7 +77,7 @@ export function HomeAtRiskNotice({ path }: { path: string }) {
 
 function CheckoutStatus({ checkout }: { checkout: MachineCheckout }) {
   if (checkout.state === "on") {
-    return <Badge variant="outline" className={styles.onBadge}><Check aria-hidden="true" />MEX is on</Badge>;
+    return <Badge variant="outline" className={styles.onBadge}><Check aria-hidden="true" />mex is on</Badge>;
   }
 
   const offUntil = checkout.offUntil;
@@ -85,7 +85,7 @@ function CheckoutStatus({ checkout }: { checkout: MachineCheckout }) {
     const localTime = localDateTime.format(new Date(offUntil));
     return <Badge variant="outline"><Clock3 aria-hidden="true" />Off until <time dateTime={offUntil}>{localTime}</time></Badge>;
   }
-  return <Badge variant="outline"><Power aria-hidden="true" />MEX is off</Badge>;
+  return <Badge variant="outline"><Power aria-hidden="true" />mex is off</Badge>;
 }
 
 export function RepoCheckouts({ checkouts }: { checkouts: MachineCheckout[] }) {
@@ -112,8 +112,8 @@ export function RepoCheckouts({ checkouts }: { checkouts: MachineCheckout[] }) {
 export function UnknownRepoPage({ homeHref }: { homeHref: string }) {
   return (
     <Card>
-      <CardHeader><h1 className={styles.pageTitle}>This repo isn't known to MEX on this machine</h1></CardHeader>
-      <CardContent><Link className={styles.textLink} to={homeHref}>All repos</Link></CardContent>
+      <CardHeader><h1 className={styles.pageTitle}>This repo isn't known to mex on this machine</h1></CardHeader>
+      <CardContent><Link className={styles.textLink} to={homeHref}>Workspace</Link></CardContent>
     </Card>
   );
 }

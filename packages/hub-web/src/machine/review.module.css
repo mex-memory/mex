@@ -120,6 +120,7 @@
   text-align: center;
 }
 .empty h2, .empty p { margin: 0; }
+.caughtUp { width: 44px; height: 44px; padding: 10px; border-radius: 50%; background: var(--success-soft); color: var(--success); margin-bottom: 6px; }
 .empty h2 { font-size: 18px; font-weight: 600; }
 .empty p { color: var(--muted-foreground); font-size: 14px; }
 

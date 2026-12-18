@@ -46,7 +46,7 @@ export function knowledgeWriteProblem(error: unknown): unknown {
   const sqlite = error as { errcode?: number; code?: string } | undefined;
   if (sqlite?.errcode !== undefined && [5, 6].includes(sqlite.errcode & 0xff)
       || sqlite?.code === "SQLITE_BUSY" || sqlite?.code === "STORE_BUSY") {
-    return new HubRequestError(503, "MEX_BUSY", "MEX is busy", "MEX is busy. Try again in a moment.");
+    return new HubRequestError(503, "MEX_BUSY", "mex is busy", "mex is busy. Try again in a moment.");
   }
   if (error instanceof KnowledgeError) {
     if (error.code === "NOT_FOUND") return knowledgeMissing();
@@ -92,7 +92,7 @@ export class KnowledgeReplays {
       this.#replies.set(id, replay);
     } else {
       this.#trim(KEYS - 1);
-      if (this.#replies.size >= KEYS) throw new HubRequestError(503, "MEX_BUSY", "MEX is busy", "MEX is busy. Try again in a moment.");
+      if (this.#replies.size >= KEYS) throw new HubRequestError(503, "MEX_BUSY", "mex is busy", "mex is busy. Try again in a moment.");
       replay = { signature, expires: Infinity, bytes: 0, result: Promise.resolve().then(async () => {
         const response = await action();
         return { status: response.status, body: await response.text(), type: response.headers.get("content-type") };
@@ -153,7 +153,7 @@ export class KnowledgeWrites {
     // Source tests exercise the same services directly. The packaged server
     // runs SQLite waits, git, scans and evaluator calls off its request thread.
     if (this.local || import.meta.url.endsWith(".ts")) return inline();
-    if (this.#inFlight >= 2) throw new HubRequestError(503, "MEX_BUSY", "MEX is busy", "Try again in a moment.");
+    if (this.#inFlight >= 2) throw new HubRequestError(503, "MEX_BUSY", "mex is busy", "Try again in a moment.");
     this.#inFlight++;
     try {
       const { runKnowledgeWrite } = await import("./knowledge-write-worker.js");
@@ -164,7 +164,7 @@ export class KnowledgeWrites {
   #options(repoId: string, checkout?: string): KnowledgeOptions {
     return readStore(openRecordReadOnly, this.location, (reader) => {
       const target = knowledgeTarget(reader, this.location, repoId, this.now(), this.env, checkout);
-      if (!target.checkout) throw knowledgeMissing("This repo needs an existing checkout with MEX on.");
+      if (!target.checkout) throw knowledgeMissing("This repo needs an existing checkout with mex on.");
       if (projectIdentity(target.checkout).rootPath !== target.checkout) throw knowledgeMissing("Register the repo’s current root before making changes.");
       return { ...target, projectPath: target.checkout };
     });
@@ -277,7 +277,7 @@ export class KnowledgeWrites {
         try { await recordWrong(id, "allAlong" in request && request.allAlong, options, audience === "hint"); }
         catch {
           await this.#finish(repoId, options, audience === "team");
-          throw new HubRequestError(500, "RECORD_UNAVAILABLE", "The item was marked wrong", "MEX couldn’t flag its earlier uses.");
+          throw new HubRequestError(500, "RECORD_UNAVAILABLE", "The item was marked wrong", "mex couldn’t flag its earlier uses.");
         }
       }
       const published = await this.#finish(repoId, options, audience === "team");
@@ -317,7 +317,7 @@ export class KnowledgeWrites {
       catch (error) {
         if (error instanceof KnowledgeError && ["NOT_FOUND", "INVALID_STATE", "STALE_ENTRY", "INVALID_ENTRY"].includes(error.code)) {
           throw new HubRequestError(409, "REVISION_CONFLICT", "This item can’t be restored",
-            "It was restored already, or MEX no longer has its kept copy. Refresh the list.");
+            "It was restored already, or mex no longer has its kept copy. Refresh the list.");
         }
         throw error;
       }
@@ -336,7 +336,7 @@ export class KnowledgeWrites {
         if (current.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
         if (!current.checks.length) throw badKnowledgeRequest("This item has no recorded checks.");
         const binary = nativeBinary(options.env);
-        if (!binary) throw new HubRequestError(503, "CHECKS_UNAVAILABLE", "Checks are unavailable", "Reinstall MEX to restore the check tool.");
+        if (!binary) throw new HubRequestError(503, "CHECKS_UNAVAILABLE", "Checks are unavailable", "Reinstall mex to restore the check tool.");
         const project = knowledgeProject(options);
         // Same native evaluation and persistence boundary as mex check.
         const started = this.now();

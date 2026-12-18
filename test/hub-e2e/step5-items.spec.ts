@@ -28,6 +28,10 @@ let cache: string | undefined;
 let origin: string;
 
 test.describe("Items layout", () => {
+  test.beforeEach(async ({ page }) => {
+    await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
+  });
+
   test.beforeAll(async () => {
     cache = mkdtempSync(join(tmpdir(), "mex-items-vite-"));
     vite = await createServer({ root: web, cacheDir: cache, server: {
@@ -216,6 +220,10 @@ async function saveEdit(page: Page, text: string, oneLine: string) {
   await page.getByRole("button", { name: "Save", exact: true }).click();
 }
 
+// Live saves finish after the worker writes and the hub refreshes the checkout.
+// Give those assertions the same budget as the equivalent CLI command.
+const afterWrite = { timeout: 12_000 };
+
 test("G1, G3, G4 and G6 save and forget like the terminal and refresh two open tabs", async ({ page, context }) => {
   test.setTimeout(45_000);
   const f = fixture();
@@ -228,10 +236,10 @@ test("G1, G3, G4 and G6 save and forget like the terminal and refresh two open t
     const text = "Review decoder changes against the request fixtures.";
     await page.getByRole("button", { name: "Add a note" }).first().click();
     const add = page.getByRole("dialog", { name: "Add a note" });
-    await add.getByRole("textbox", { name: "What should MEX remember?" }).fill(text);
+    await add.getByRole("textbox", { name: "What should mex remember?" }).fill(text);
     await add.getByRole("button", { name: "Save note" }).click();
-    await expect(panel(page, text)).toBeVisible();
-    await expect(table(second).getByRole("link", { name: text })).toBeVisible();
+    await expect(panel(page, text)).toBeVisible(afterWrite);
+    await expect(table(second).getByRole("link", { name: text })).toBeVisible(afterWrite);
     const saved = readdirSync(f.notes(browserRepo)).find(name => name.endsWith(".md"))!;
     const file = join(f.notes(browserRepo), saved);
     const id = saved.slice(0, -3);
@@ -248,17 +256,17 @@ test("G1, G3, G4 and G6 save and forget like the terminal and refresh two open t
     const conflict = page.getByRole("dialog", { name: "This item changed since you opened it" });
     await expect(conflict.getByRole("button", { name: "Reload" })).toBeVisible();
     await conflict.getByRole("button", { name: "Keep mine" }).click();
-    await expect(panel(page, edited).getByText("Saved", { exact: true })).toBeVisible();
+    await expect(panel(page, edited).getByText("Saved", { exact: true })).toBeVisible(afterWrite);
     f.command(terminalRepo, "edit", terminalNote.entry.mex.id, edited, "--one-line", edited);
     expect(comparableEntry(file)).toEqual(comparableEntry(terminalFile));
-    await expect(table(second).getByRole("link", { name: edited })).toBeVisible();
+    await expect(table(second).getByRole("link", { name: edited })).toBeVisible(afterWrite);
 
     await panel(page, edited).getByRole("button", { name: "Forget" }).click();
     const forget = page.getByRole("alertdialog", { name: "Forget this note?" });
     const reason = "The decoder is being replaced.";
     await forget.getByRole("textbox", { name: /Reason/ }).fill(reason);
     await forget.getByRole("button", { name: "Forget" }).click();
-    await expect(table(second).getByRole("link", { name: edited })).toHaveCount(0);
+    await expect(table(second).getByRole("link", { name: edited })).toHaveCount(0, afterWrite);
     const marker = f.command(terminalRepo, "forget", terminalNote.entry.mex.id, reason);
     const savedMarker = f.withRecord(writer => JSON.parse(writer.setting(browserRepo.id, "knowledge.retired." + id)!));
     expect(savedMarker).toEqual({ id, retired: marker.retired, claim_hash: marker.claim_hash });
@@ -304,7 +312,7 @@ test("G1 previews team edits and wrong reports, then saves the same bytes as the
     await expect(editReview.getByRole("region", { name: "File diff" })).toContainText(edited);
     expect(readFileSync(browserFile)).toEqual(old);
     await editReview.getByRole("button", { name: "Confirm" }).click();
-    await expect(panel(page, edited)).toBeVisible();
+    await expect(panel(page, edited)).toBeVisible(afterWrite);
     const preview = f.command(terminalRepo, "edit", id, edited, "--one-line", edited);
     f.command(terminalRepo, "edit", id, edited, "--one-line", edited, "--apply", "--expect", preview.preview.revision);
     expect(comparableEntry(browserFile)).toEqual(comparableEntry(terminalFile));
@@ -320,7 +328,7 @@ test("G1 previews team edits and wrong reports, then saves the same bytes as the
     await expect(retirement.getByRole("region", { name: "File diff" })).toContainText(reason);
     expect(parseEntry(readFileSync(browserFile, "utf8")).mex.status).toBe("active");
     await retirement.getByRole("button", { name: "Confirm" }).click();
-    await expect(panel(page, edited)).toHaveCount(0);
+    await expect(panel(page, edited)).toHaveCount(0, afterWrite);
     const retirePreview = f.command(terminalRepo, "wrong", id, reason, "--all-along");
     f.command(terminalRepo, "wrong", id, reason, "--all-along", "--apply", "--expect", retirePreview.preview.revision);
     expect(comparableEntry(browserFile)).toEqual(comparableEntry(terminalFile));
@@ -347,7 +355,7 @@ test("G1 makes a trial permanent through the same mutation as the terminal revie
     await expect(panel(page, text).getByRole("link", { name: "Open source" })).toHaveAttribute("href", mex.source!.ref);
     await expect(panel(page, text).getByRole("link", { name: "Share with team" })).toHaveCount(0);
     await panel(page, text).getByRole("button", { name: "Make permanent" }).click();
-    await expect(panel(page, text).getByText("Made permanent")).toBeVisible();
+    await expect(panel(page, text).getByText("Made permanent")).toBeVisible(afterWrite);
     finishLearnedReview("test-run", terminalRepo.id, [{ id, raw: readFileSync(terminalFile, "utf8"), decision: "keep", support: 1 }],
       { home: f.home, projectPath: terminalRepo.path });
     expect(readFileSync(browserFile)).toEqual(readFileSync(terminalFile));

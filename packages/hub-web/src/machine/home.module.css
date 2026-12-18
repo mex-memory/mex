@@ -1,8 +1,8 @@
 .page {
   display: grid;
-  gap: 24px;
+  gap: 30px;
   width: 100%;
-  max-width: 1080px;
+  max-width: 940px;
   margin-inline: auto;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -21,11 +21,27 @@
 
 .header { align-items: center; }
 .header code { font: inherit; font-family: var(--font-mono); }
-.header h1 { margin: 0; font-size: clamp(1.65rem, 6vw, 2rem); line-height: 1.15; letter-spacing: -.025em; }
+.header h1 { margin: 0; font-size: clamp(1.5rem, 5vw, 1.75rem); line-height: 1.2; letter-spacing: -.035em; }
 .header p { margin: 6px 0 0; color: var(--muted-foreground); }
 .header .checkStamp { margin: 0; font-size: .82rem; }
-.agentStatus { display: inline-flex; gap: 4px 16px; flex-wrap: wrap; margin-top: 6px; font-size: .875rem; color: var(--muted-foreground); text-underline-offset: 3px; }
-.agentStatus:hover { color: var(--link); text-decoration: underline; }
+.add, .questions { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; background: var(--card); color: var(--foreground); border-radius: 8px; border: 1px solid var(--border); font-size: .875rem; font-weight: 550; text-decoration: none; }
+.add:hover, .questions:hover { background: var(--accent); }
+.questions svg { margin-left: auto; }
+.repositories { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .9rem; }
+.repositories tr { border-bottom: 1px solid var(--border); }
+.repositories :is(th, td) { text-align: left; padding: 12px 14px 12px 0; }
+.repositories :is(th, td):last-child { padding-right: 0; }
+.repositories thead th, .repositories small { color: var(--muted-foreground); font-size: .8rem; font-weight: 450; }
+.repositories small { display: block; }
+.repositories tbody th { font-weight: 600; }
+.page .repositories a { display: flex; align-items: center; gap: 8px; min-height: 36px; text-decoration: none; color: inherit; }
+.page .repositories a:hover { color: var(--link); text-decoration: underline; }
+.repositories svg { flex: none; color: var(--muted-foreground); }
+.repositories td svg { margin-inline-start: auto; }
+.repositories [data-phase]::before { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted-foreground); }
+.repositories [data-phase="running"]::before { background: var(--brand); }
+.repositories [data-phase="done"]::before { background: var(--success); }
+.repositories [data-phase="failed"]::before { background: var(--destructive); }
 .header .provisional { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .86rem; }
 .cardHeading { align-items: center; margin-bottom: 12px; }
 .cardHeading > a { font-size: .875rem; }
@@ -43,10 +59,10 @@
 }
 .columns { grid-template-columns: minmax(0, 1.52fr) minmax(0, 1fr); }
 .secondaryColumns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-.needs { grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); }
-.needs > article[data-compact] { align-content: space-between; }
-.needs > article[data-compact]:only-child { align-items: center; column-gap: 22px; }
-.needs > article[data-compact]:only-child > :first-child { flex-basis: 380px; }
+.needs { gap: 0; border-top: 1px solid var(--border); }
+.page .needs > article[data-compact] { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 22px; background: none; border-radius: 0; border: 0; border-bottom: 1px solid var(--border); padding: 16px 0; }
+.needs > article[data-compact] > div > p:last-child { margin: 0; color: var(--muted-foreground); font-size: .85rem; }
+.needs > article[data-compact] > :first-child { flex-basis: 380px; }
 
 .panel, .needs > article, .deep, .jobsStrip, .sessions {
   min-width: 0;
@@ -252,6 +268,13 @@ meter.usageMeter::-moz-meter-bar { background: var(--foreground); }
 
 @media (max-width: 520px) {
   .page { gap: 22px; }
+  .add { padding: 8px; font-size: .8125rem; }
+  .repositories, .repositories tbody { display: block; }
+  .repositories thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .repositories tr { display: grid; padding-block: 8px; }
+  .repositories :is(th, td) { padding: 0; }
+  .repositories td { display: grid; grid-template-columns: 7.5rem 1fr; align-items: center; }
+  .repositories td::before { content: attr(data-label); font-size: .8rem; color: var(--muted-foreground); }
   .panel, .needs > article { padding-inline: 14px; }
   .panel .cardHeading { gap: 6px 10px; }
   .panel .cardHeading button, .needs article > [role="group"] button, .statusTotals li > * { min-height: 40px; }

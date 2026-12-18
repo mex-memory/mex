@@ -27,7 +27,7 @@ function fixtureItems(fixture: KnowledgeFixture): KnowledgeFixture {
         : item.source.type === "note" ? "notes" : item.source.type === "team" ? "reviews" : "code"),
     })),
     forgotten: fixture.forgotten.map(item => ({ ...item, disposition: item.audience === "team" ? "dropped" : "forgotten",
-      reason: item.audience === "team" ? "Dropped during review." : "Removed from what MEX gives your agents." })),
+      reason: item.audience === "team" ? "Dropped during review." : "Removed from what mex gives your agents." })),
   };
 }
 
@@ -116,7 +116,7 @@ export function teamFile(item: KnowledgeDetail, retiredAt?: string, reason?: str
     `  id: ${item.id}`,
     `  kind: ${item.kind}`,
     `  status: ${retiredAt ? "retired" : "active"}`,
-    ...(retiredAt ? ["  retired:", `    at: ${retiredAt.slice(0, 10)}`, `    reason: ${JSON.stringify(reason ?? "Forgotten in MEX")}`] : []),
+    ...(retiredAt ? ["  retired:", `    at: ${retiredAt.slice(0, 10)}`, `    reason: ${JSON.stringify(reason ?? "Forgotten in mex")}`] : []),
     `  one_line: ${JSON.stringify(item.oneLine)}`,
     "  scope:",
     ...item.scope.map((pattern) => `    - ${JSON.stringify(pattern)}`),
@@ -257,7 +257,7 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
 
   function restoreItem({ key }: { key: string }): KnowledgeEditResult {
     const item = dropped.current.get(key);
-    if (!item) throw new Error("It was restored already, or MEX no longer has its kept copy. Refresh the list.");
+    if (!item) throw new Error("It was restored already, or mex no longer has its kept copy. Refresh the list.");
     dropped.current.delete(key);
     const at = new Date().toISOString();
     publish({ ...current.current, generatedAt: at, items: [item, ...current.current.items],

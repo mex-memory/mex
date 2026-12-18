@@ -3,7 +3,7 @@ import {
   MachineAgentSessionsSchema, type MachineAgentSession, type MachineDeepRun,
   type MachineProject, type MachineRepoSetup,
 } from "@mex/hub-contracts/machine";
-import { ArrowRight, Check } from "lucide-react";
+import { ArrowRight, BookOpen, Check, ChevronRight, Plus } from "lucide-react";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
@@ -14,9 +14,8 @@ import { queryOptions, type ControlConnection } from "./data";
 import { useDeepRun } from "./useDeepRun";
 import { analysisResultDetail, analysisResultTitle, deepOfferHref } from "./deep-analysis-links";
 import { ActivityChart, KnowledgeChart } from "./HomeCharts";
-import { hasVerifiedHooks } from "./hook-cards";
 import { jobHash, runHref } from "./job-links";
-import { jobIsActive, jobLabel, jobProgressPercent, JobStatus } from "./JobStatus";
+import { jobIsActive, jobLabel, jobProgressPercent, JobStatus, statusLabel } from "./JobStatus";
 import { localShortDate, relativeTime } from "./local-time";
 import { ReviewFocus } from "./ReviewFocus";
 import { ReviewAttention } from "./ReviewAttention";
@@ -25,7 +24,7 @@ import { getReviewCard } from "./review-api";
 import { useReviewActions, useReviewQueue, useReviewRefresh } from "./review-data";
 import { reviewHref } from "./review-model";
 import { dashboardPath } from "./routes";
-import type { HomeOverview, HubJob, MachineAgent, ReviewPreview } from "./types";
+import type { HomeOverview, HubJob, ReviewPreview } from "./types";
 import { CommandCard, PageRequestState, type PageLoad } from "./ui";
 import { ChartData } from "./ChartData";
 import { UsageMeter } from "./UsageMeter";
@@ -33,14 +32,13 @@ import styles from "./home.module.css";
 import shared from "./machine.module.css";
 
 const number = new Intl.NumberFormat();
-const list = new Intl.ListFormat();
 const limit = 3;
 type Knowledge = HomeOverview["knowledge"][string];
 
 /** C6: a repo without history yet, or with only part of it, still works; history-based results wait or are partial. */
 const PROVISIONAL = {
   unborn: "No commits yet. Checks that use the repo’s history start after the first commit.",
-  shallow: "Shallow clone. MEX reads only the commits in this clone, so history-based results are partial.",
+  shallow: "Shallow clone. mex reads only the commits in this clone, so history-based results are partial.",
 } as const;
 
 const LiveRun = lazy(() => import("./DeepAnalysis").then(module => ({ default: module.LiveRun })));
@@ -55,9 +53,9 @@ function HomeCard({ title, action, children, className = "", href }: {
   </section>;
 }
 
-function NeedsYou({ overview, project, projects, live, fixture, attention = [] }: {
+function NeedsYou({ overview, project, projects, live, fixture, attention = [], hasQuestions }: {
   overview?: HomeOverview; project?: MachineProject; projects: readonly MachineProject[];
-  live?: ControlConnection; fixture?: ReviewPreview; attention?: readonly AttentionCard[];
+  live?: ControlConnection; fixture?: ReviewPreview; attention?: readonly AttentionCard[]; hasQuestions: boolean;
 }) {
   const { search } = useLocation();
   const queue = useReviewQueue(project?.id, live?.events ?? "connecting", !!live);
@@ -87,10 +85,11 @@ function NeedsYou({ overview, project, projects, live, fixture, attention = [] }
     fixture?.removeCompleted(key);
     refresh();
   };
-  return <div ref={heading} tabIndex={-1} aria-label="Needs you"
+  if (hasQuestions && !pending && !queue.isError && !rows.length && !legacy.length && !count) return null;
+  return <div ref={heading} tabIndex={-1} aria-label="Needs your attention"
     onFocusCapture={event => { focused.current = event.target; }}
     onBlurCapture={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null; }}>
-    <HomeCard title="Needs you" className={!rows.length && !legacy.length ? styles.quiet : undefined}
+    <HomeCard title="Needs your attention" className={!rows.length && !legacy.length ? styles.quiet : undefined}
       action={count > 0 && <Link to={href}>{count > limit ? `See all ${number.format(count)} in Review` : "Open Review"}</Link>}>
       {notice && <p role="status" className={shared.srOnly}>{notice}</p>}
       {(rows.length > 0 || legacy.length > 0) ? <div className={styles.needs}>
@@ -120,7 +119,7 @@ export function Activity({ days, updating }: { days?: HomeOverview["activity"]; 
     sessions: sum.sessions + day.sessions, gave: sum.gave + day.gave, heldBack: sum.heldBack + day.heldBack,
   }), { sessions: 0, gave: 0, heldBack: 0 });
   const hasData = totals && totals.gave + totals.heldBack > 0;
-  return <HomeCard title="What MEX gave your agents, last 7 days" className={styles.panel}
+  return <HomeCard title="What mex gave your agents, last 7 days" className={styles.panel}
     action={hasData && <Button size="sm" onClick={() => setTable(!table)} type="button" variant="outline">
       {table ? "Show chart" : "Show as table"}
     </Button>}>
@@ -151,7 +150,7 @@ function sumKnowledge(repos: readonly Knowledge[]): Knowledge {
 }
 
 function KnowledgePanel({ summary, updating, href }: { summary?: Knowledge; updating: boolean; href: string }) {
-  return <HomeCard title="What MEX knows" className={styles.panel}
+  return <HomeCard title="What mex knows" className={styles.panel}
     action={<Link to={href} aria-label="Open Knowledge">Open Knowledge <ArrowRight aria-hidden="true" /></Link>}>
     {(updating || summary?.updatingSince) && <p className={styles.refresh} role="status">Knowledge updating…</p>}
     {summary && (summary.total ? <>
@@ -227,29 +226,64 @@ interface HomePageProps {
   load?: PageLoad;
   live?: ControlConnection;
   fixtureReview?: ReviewPreview;
-  agents?: readonly MachineAgent[];
   attention?: readonly AttentionCard[];
   setup?: MachineRepoSetup | null;
 }
 
-function AgentStatus({ agents, project, attention, search }: Pick<HomePageProps, "agents" | "project" | "attention"> & { search: string }) {
-  if (!agents?.length) return null;
-  const connected: string[] = [], installed: string[] = [];
-  for (const agent of agents) {
-    if (agent.state !== "working" || agent.problem || !agent.hooks.canVerify ||
-      agent.repoSwitches?.some(item => item.repo === project?.name)) continue;
-    if (attention?.some(row => row.type === "codex" && agent.id === "codex" ||
-      row.type === "hook" && row.need.agent === agent.id && row.answered !== "put-back")) continue;
-    (hasVerifiedHooks(agent) ? connected : installed).push(agent.name);
+// The Jobs snapshot is bounded and ordered by urgency, not by completion time.
+// Missing history is a reason to link to the detailed view, never to claim a scan didn't run.
+function currentJob(jobs: readonly HubJob[], kind: string) {
+  let latest: HubJob | undefined;
+  for (const job of jobs) {
+    if (job.kind !== kind) continue;
+    if (jobIsActive(job) || job.state.phase === "queued") return job;
+    if (!latest || (job.finished ?? job.started ?? "") > (latest.finished ?? latest.started ?? "")) latest = job;
   }
-  return <Link className={styles.agentStatus} to={dashboardPath("agents") + search}>
-    {connected.length > 0 && <span>{list.format(connected)} connected</span>}
-    {installed.length > 0 && <span>Hooks installed for {list.format(installed)}</span>}
-    {!connected.length && !installed.length && "Check agents"}
-  </Link>;
+  return latest;
 }
 
-export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, agents, attention, setup }: HomePageProps) {
+function Workspace({ projects, jobs }: Pick<HomePageProps, "projects" | "jobs">) {
+  const { search } = useLocation();
+  const [expanded, setExpanded] = useState(false);
+  const rows = (expanded ? projects : projects.slice(0, 5)).map(repo => {
+    const related = jobs?.filter(job => job.repoId === repo.id) ?? [];
+    const files = currentJob(related, "file-index");
+    const scan = currentJob(related, "repo-setup");
+    const deep = currentJob(related, "learn-deeper");
+    const local = scan && scan.state.phase !== "done" ? scan : files ?? scan ?? currentJob(related, "graph-build");
+    const count = local?.state.phase === "done" && local.result?.unit === "file" ? local.result.count : undefined;
+    const missing = !repo.checkouts.some(checkout => checkout.exists);
+    const scanText = missing ? "Folder missing" : count !== undefined
+      ? `${number.format(count)} ${count === 1 ? "file" : "files"} ${local === files ? "indexed" : "mapped"}` : local ? statusLabel(local) : "View setup";
+    const deepText = !deep ? "View details" : statusLabel(deep) === "Running" && deep.progressUnit === "pull requests"
+      ? "Reading reviews" : statusLabel(deep);
+    return <tr key={repo.id}>
+      <th scope="row"><Link to={dashboardPath("home", repo.id) + search}><BookOpen aria-hidden="true" />{repo.name}</Link>
+        {projects.some(item => item.id !== repo.id && item.name === repo.name) &&
+          <small>{repo.checkouts.find(checkout => checkout.exists)?.path ?? repo.checkouts[0]?.path ?? repo.id}</small>}
+      </th>
+      <td data-label="Local scan"><Link to={dashboardPath("setup", repo.id) + search} data-phase={missing ? "failed" : local?.state.phase}
+        aria-label={`${scanText} · Local scan for ${repo.name}`}>
+        {scanText}
+      </Link></td>
+      <td data-label="Deep analysis"><Link to={runHref(repo.id, search, deep?.id)} data-phase={deep?.state.phase}
+        aria-label={`${deepText} · Deep analysis for ${repo.name}`}>
+        {deepText}<ChevronRight aria-hidden="true" />
+      </Link></td>
+    </tr>;
+  });
+  return <div>
+    <table className={styles.repositories} aria-label="Repositories">
+      <thead><tr><th scope="col">Repository</th><th scope="col">Local scan</th><th scope="col">Deep analysis</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>
+    {projects.length > 5 && <Button size="sm" variant="ghost" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? "Show fewer" : `Show all ${projects.length} repositories`}
+    </Button>}
+  </div>;
+}
+
+export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, attention, setup }: HomePageProps) {
   const { search } = useLocation();
   const repoId = project?.id;
   const activity = useQuery({
@@ -287,6 +321,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   const checkedAt = summaries.reduce((last, item) => item.checkedAt && item.checkedAt > last ? item.checkedAt : last, "");
   const sessionsHref = dashboardPath("sessions", repoId) + search;
   const knowledgeHref = dashboardPath("knowledge", repoId) + search;
+  const questions = setup?.questions.filter(question => !question.outcome).length ?? 0;
 
   useEffect(() => {
     for (const error of [activity.error, usage.error, deep.error, completion.error]) {
@@ -296,17 +331,20 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
 
   return <div className={styles.page}>
     <header className={styles.header}>
-      <div><h1>{project ? <code>{project.name}</code> : "All repos"}</h1>
+      <div><h1>{project ? <code>{project.name}</code> : "Workspace"}</h1>
         {project?.provisional && <p className={styles.provisional}>
           <Badge variant="outline">Provisional</Badge> {PROVISIONAL[project.provisional]}
         </p>}
-        <AgentStatus agents={agents} project={project} attention={attention} search={search} />
       </div>
-      {checkedAt && <p className={styles.checkStamp}>Last code check <time dateTime={checkedAt}>{relativeTime(new Date(checkedAt), new Date())}</time></p>}
+      {project ? checkedAt && <p className={styles.checkStamp}>Last code check <time dateTime={checkedAt}>{relativeTime(new Date(checkedAt), new Date())}</time></p>
+        : <Link className={styles.add} to={dashboardPath("setup") + "/choose" + search}><Plus aria-hidden="true" />Add repository</Link>}
     </header>
-
+    {!project && projects.length > 0 && <Workspace projects={projects} jobs={jobs} />}
+    {project && questions > 0 && <Link className={styles.questions} to={dashboardPath("setup", project.id) + search}>
+      {questions === 1 ? "1 setup question" : `${questions} setup questions`} for {project.name} <ArrowRight aria-hidden="true" />
+    </Link>}
     <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} attention={attention}
-      live={live} fixture={fixtureReview} />
+      live={live} fixture={fixtureReview} hasQuestions={questions > 0} />
     {live && deepProject && deep.data?.run && ["queued", "running", "waiting", "paused", "failed"].includes(deep.data.run.state) &&
       <div className={styles.deep}>
         <Suspense fallback={<Link to={runHref(deepProject.id, search)}>View Deep analysis</Link>}>
@@ -318,7 +356,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     {finishedRepo && finishedRun?.outcome &&
       <FinishedRun run={finishedRun} repo={project ? undefined : names.get(finishedRepo)} href={runHref(finishedRepo, search, finishedRun.id)} />}
     {project?.checkouts.filter(checkout => checkout.legacy).map(checkout =>
-      <HomeCard key={checkout.path} title="This repo uses MEX 0.8" className={styles.panel}>
+      <HomeCard key={checkout.path} title="This repo uses mex 0.8" className={styles.panel}>
         <p>Preview the upgrade to this version from a terminal in <code>{checkout.path}</code>. It shows every change before it makes one.</p>
         <CommandCard compact command="mex upgrade" />
       </HomeCard>)}
@@ -332,12 +370,12 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
       <SessionRows sessions={activity.data?.sessions} repos={project ? undefined : names} href={sessionsHref} setUpAt={activity.data?.setUpAt ?? selected?.setUpAt} />
     </HomeCard>}
     {project && setup && !setup.missingCheckout && !active && deep.data?.run === null &&
-      <HomeCard title="Quick setup findings" className={styles.findings}
+      <HomeCard title="Local scan findings" className={styles.findings}
         action={<Link to={deepOfferHref(project.id, search)}>Run Deep analysis <ArrowRight aria-hidden="true" /></Link>}>
         {!!setup.summary.findings.length && <ul>{setup.summary.findings.map(({ label, text }) => <li key={label}><strong>{label}</strong> {text}</li>)}</ul>}
       </HomeCard>}
     {(usage.data && (usage.data.percent !== null || usage.data.speed) || usage.isError) && <div className={styles.secondaryColumns}>
-      {(usage.data?.percent != null || usage.isError) && <HomeCard title="MEX’s AI use, last 4 weeks" className={styles.smallPanel}
+      {(usage.data?.percent != null || usage.isError) && <HomeCard title="mex’s AI use, last 4 weeks" className={styles.smallPanel}
         href={dashboardPath("usage", repoId) + search}>
         {usage.data?.percent != null ? <UsageMeter percent={usage.data.percent} limitPercent={usage.data.limitPercent} scoped={!!project} /> :
           <PageRequestState name="usage" error retry={() => void usage.refetch()} />}

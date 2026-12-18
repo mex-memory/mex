@@ -31,15 +31,15 @@ export interface RepoActionOptions {
 const projectPattern = /^[gf]-[a-f0-9]{24}$/u;
 
 function missing(): HubRequestError {
-  return new HubRequestError(404, "REPO_NOT_FOUND", "This repo isn’t set up with MEX", "Reload Settings; it may have been removed in another tab or the terminal.");
+  return new HubRequestError(404, "REPO_NOT_FOUND", "This repo isn’t set up with mex", "Reload Settings; it may have been removed in another tab or the terminal.");
 }
 
 /** Never follow a link or junction out of MEX's own folders. */
 function assertPlainTree(path: string, budget = { left: 200_000 }): void {
   const stat = lstatSync(path, { throwIfNoEntry: false });
   if (!stat) return;
-  if (stat.isSymbolicLink()) throw new HubRequestError(409, "UNSAFE_PATH", "MEX kept this folder", "It contains a link to somewhere else, so MEX didn’t delete anything. Remove it by hand.");
-  if (--budget.left < 0) throw new HubRequestError(409, "UNSAFE_PATH", "MEX kept this folder", "It holds too many files to check. Remove it by hand.");
+  if (stat.isSymbolicLink()) throw new HubRequestError(409, "UNSAFE_PATH", "mex kept this folder", "It contains a link to somewhere else, so mex didn’t delete anything. Remove it by hand.");
+  if (--budget.left < 0) throw new HubRequestError(409, "UNSAFE_PATH", "mex kept this folder", "It holds too many files to check. Remove it by hand.");
   if (stat.isDirectory()) for (const name of readdirSync(path)) assertPlainTree(join(path, name), budget);
 }
 
@@ -49,7 +49,7 @@ function inside(base: string, path: string): boolean {
 }
 
 function removeTree(base: string, path: string): void {
-  if (!inside(base, path) || resolve(base) === resolve(path)) throw new HubRequestError(409, "UNSAFE_PATH", "MEX kept this folder", "It is outside MEX’s own folder.");
+  if (!inside(base, path) || resolve(base) === resolve(path)) throw new HubRequestError(409, "UNSAFE_PATH", "mex kept this folder", "It is outside mex’s own folder.");
   assertPlainTree(path);
   rmSync(path, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
 }
@@ -85,7 +85,7 @@ export async function stopRepoJobs(location: LocationOptions, repoId: string, ki
     if (!running.length) return stopped;
     if (performance.now() >= deadline) {
       throw new HubRequestError(409, "JOB_STILL_RUNNING", "This repo’s work is still stopping",
-        "MEX asked it to stop and it hasn’t yet. Try again in a minute; nothing was deleted.");
+        "mex asked it to stop and it hasn’t yet. Try again in a minute; nothing was deleted.");
     }
     await sleep(250);
   }
@@ -132,8 +132,8 @@ async function clearCache(location: LocationOptions, repoId: string, options: Re
     }
     if (checkouts.length) ensureBackground({ home: writer.location.home, env: options.env });
     return checkouts.length
-      ? `Cleared ${megabytes(bytes)}. MEX is rebuilding the code map and file index; this takes a few minutes.`
-      : `Cleared ${megabytes(bytes)}. MEX rebuilds it when this repo’s folder is back.`;
+      ? `Cleared ${megabytes(bytes)}. mex is rebuilding the code map and file index.`
+      : `Cleared ${megabytes(bytes)}. mex rebuilds it when this repo’s folder is back.`;
   } finally { writer.close(); }
 }
 
@@ -203,10 +203,10 @@ async function removeRepo(location: LocationOptions, repoId: string, keepData: b
     } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
     writer.writeHookCheckouts();
     if (!keepData) for (const folder of folders) removeTree(folder.startsWith(resolve(directory)) ? directory : home, folder);
-    const edited = conflicts.size ? ` ${conflicts.size} ${conflicts.size === 1 ? "file was" : "files were"} edited since MEX wrote ${conflicts.size === 1 ? "it" : "them"}, so MEX left ${conflicts.size === 1 ? "it" : "them"} as ${conflicts.size === 1 ? "it is" : "they are"}.` : "";
+    const edited = conflicts.size ? ` ${conflicts.size} ${conflicts.size === 1 ? "file was" : "files were"} edited since mex wrote ${conflicts.size === 1 ? "it" : "them"}, so mex left ${conflicts.size === 1 ? "it" : "them"} as ${conflicts.size === 1 ? "it is" : "they are"}.` : "";
     return (keepData
-      ? "MEX stopped in this repo. Its data is kept; run mex there to bring it back."
-      : `MEX stopped in this repo and deleted its data (${megabytes(bytes)}).`) + edited;
+      ? "mex stopped in this repo. Its data is kept; run mex there to bring it back."
+      : `mex stopped in this repo and deleted its data (${megabytes(bytes)}).`) + edited;
   } finally { writer.close(); }
 }
 

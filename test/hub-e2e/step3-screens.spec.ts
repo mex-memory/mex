@@ -186,6 +186,17 @@ async function tabTo(page: Page, target: Locator) {
   await expect(target).toBeFocused();
 }
 
+test("explains why Git history was skipped for the matching checkout", async ({ page }) => {
+  const scan = run(web, "done");
+  scan.steps = scan.steps.map(step => step.kind === "facts"
+    ? { kind: "facts", state: "skipped", text: "Git history wasn’t read for this setup." } : step);
+  const data = await fixture(page, [scan]);
+  const reason = "Git history skipped. This is a shallow clone.";
+  data.repos.set(web.id, { ...setup(web, []), unavailableSteps: [{ kind: "code-facts", reason }] });
+  await open(page, quick);
+  await expect(card(page, web.name)).toContainText(reason);
+});
+
 test("S1 S2 S3 S5 R4 keeps the same terminal run after closing, catches up and shows the queue and repo change", async ({ page, context }) => {
   const data = await fixture(page, [{ ...run(api, "running"), groupId: null }, run(web, "queued")]);
   await open(page, quick);
@@ -193,14 +204,14 @@ test("S1 S2 S3 S5 R4 keeps the same terminal run after closing, catches up and s
   await expect(card(page, web.name)).toContainText("1 repo ahead of it");
   await page.close();
   const reopened = await context.newPage();
-  const resumed = await fixture(reopened, data.runs.map(row => row.repoId === api.id ? { ...row, note: "The repo changed during setup. MEX read the changed files again." } : row));
+  const resumed = await fixture(reopened, data.runs.map(row => row.repoId === api.id ? { ...row, note: "The repo changed during setup. mex read the changed files again." } : row));
   await open(reopened, quick);
-  await expect(card(reopened, api.name)).toContainText("MEX read the changed files again.");
+  await expect(card(reopened, api.name)).toContainText("mex read the changed files again.");
   await event(reopened, "setup-disconnected");
-  await expect(reopened.getByText(/Reconnecting to MEX/)).toBeVisible();
+  await expect(reopened.getByText(/Reconnecting to mex/)).toBeVisible();
   await expect(card(reopened, api.name)).toBeVisible();
   resumed.runs = [run(api, "done"), run(web, "running")];
-  await expect(reopened.getByText(/Reconnecting to MEX/)).toBeHidden();
+  await expect(reopened.getByText(/Reconnecting to mex/)).toBeHidden();
   await expect(card(reopened, api.name).getByRole("status").filter({ hasText: /^Done$/u })).toBeVisible();
 });
 
@@ -231,23 +242,23 @@ test("S8 S9 L5 K1 shows independent failures and keeps focus when retrying or sk
   await expect(webCard.getByRole("button", { name: "Try again" })).toBeVisible();
 });
 
-test("Quick setup distinguishes a blocked repo from work in progress and a finished setup", async ({ page }) => {
+test("Local scan distinguishes a blocked repo from work in progress and a finished setup", async ({ page }) => {
   const data = await fixture(page, [run(web, "failed")]);
   await open(page, quick);
-  await expect(page.getByRole("heading", { name: "Setup needs your attention" })).toBeVisible();
-  await expect(page.getByRole("link", { name: "Choose another repo" })).toHaveAttribute("href", "/setup/choose");
+  await expect(page.getByRole("heading", { name: "Local scan needs attention" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Open dashboard" })).toHaveAttribute("href", "/");
   await expect(page.getByRole("link", { name: "Continue", exact: true })).toHaveCount(0);
-  await expect(page.getByText(/runs in the background/)).toHaveCount(0);
+  await expect(page.getByText(/while the scan runs/)).toHaveCount(0);
   await page.getByRole("button", { name: "Try again" }).click();
-  await expect(page.getByRole("heading", { name: "Setting up 1 repo" })).toBeVisible();
-  await expect(page.getByText(/runs in the background/)).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Scanning repositories" })).toBeVisible();
+  await expect(page.getByText(/while the scan runs/)).toBeVisible();
   data.runs = [run(web, "waiting")];
   await event(page);
-  await expect(page.getByRole("navigation", { name: "Setup steps" })).toContainText("1 repo needs your attention");
+  await expect(page.getByRole("heading", { name: "Local scan needs attention" })).toBeVisible();
   data.runs = [run(web, "done")];
   await event(page);
-  await expect(page.getByRole("heading", { name: "Quick setup complete" })).toBeVisible();
-  await expect(page.getByText(/runs in the background/)).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Local scan complete" })).toBeVisible();
+  await expect(page.getByText(/while the scan runs/)).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Continue", exact: true })).toBeVisible();
 });
 
@@ -255,47 +266,60 @@ test("K1 continues without waiting, keeps keyboard focus through a late question
   await page.setViewportSize({ width: 1440, height: 900 });
   const data = await fixture(page, [run(api, "running"), run(web, "running")]);
   await open(page, quick);
-  await expect(page.getByRole("navigation", { name: "Setup steps" })).toContainText("1 for acme/api");
+  await expect(page.getByRole("navigation", { name: "Setup steps" })).toHaveCount(0);
   const liveTicks = await card(page, api.name).locator('[role="status"]').allTextContents();
   expect(liveTicks.join(" ")).not.toContain("62");
   const continueLink = page.getByRole("link", { name: "Continue", exact: true });
   await tabTo(page, continueLink);
   await page.keyboard.press("Enter");
-  await expect(page).toHaveURL(origin + questions);
-  await expect(page.getByRole("main")).toBeFocused();
-  await expect(page.getByText("acme/web has none.")).toBeVisible();
+  await expect(page).toHaveURL(origin + "/setup/deep-analysis");
+  await expect(page.getByRole("link", { name: "Back", exact: true })).toHaveAttribute("href", quick);
+  await page.getByRole("link", { name: "Back", exact: true }).click();
+  await expect(page).toHaveURL(origin + quick);
+  await expect(continueLink).toHaveAttribute("href", "/setup/deep-analysis");
+  await expect(page.locator('a[href="/setup/choose"]')).toHaveCount(0);
+  expect(data.answers).toEqual([]);
+
+  await open(page, repoPath(api));
   const radio = page.getByRole("radio", { name: "pnpm test:unit" });
+  await expect(radio).toBeVisible();
   await tabTo(page, radio);
   await expect(radio).toHaveAccessibleDescription("From AGENTS.md");
   await page.keyboard.press("Space");
-  data.repos.set(web.id, setup(web, [late], "queued"));
+  data.repos.set(api.id, setup(api, [first, late], "running"));
   await event(page);
   await expect(page.getByRole("group", { name: late.question })).toBeVisible();
   await expect(radio).toBeFocused();
   await expect(radio).toBeChecked();
-  await page.keyboard.press("Tab");
-  await page.keyboard.press("Space");
-  await expect(page.getByRole("radio", { name: /Yes, it is/ })).toBeChecked();
-  data.fail = web.id;
-  const save = page.getByRole("button", { name: "Save and continue" });
+  const save = page.getByRole("button", { name: "Save answers" });
   await tabTo(page, save);
   await page.keyboard.press("Enter");
-  await expect(page.getByText(/acme\/web · Check its current answer/)).toBeVisible();
-  await expect(page.getByRole("region", { name: "Setup questions", exact: true })).toBeFocused();
   await expect(page.getByText("acme/api · Saved.")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Setup questions", exact: true })).toBeFocused();
+
+  await open(page, repoPath(web));
+  await expect(card(page, web.name)).toBeVisible();
+  await expect(page.getByRole("region", { name: "Setup questions" })).toHaveCount(0);
+  data.repos.set(web.id, setup(web, [late], "queued"));
+  await event(page);
+  await page.getByRole("radio", { name: /Yes, it is/ }).check();
+  data.fail = web.id;
+  await save.click();
+  await expect(page.getByText(/acme\/web · Check its current answer/)).toBeVisible();
   expect(data.answers.map(request => request.repoId)).toEqual([api.id, web.id]);
-  await shot(page, "questions-partial-save-1440-light");
   data.fail = "";
   await save.click();
-  await expect(page).toHaveURL(origin + "/setup/deep-analysis");
+  await expect(page.getByText("acme/web · Saved.")).toBeVisible();
   expect(data.answers.map(request => request.repoId)).toEqual([api.id, web.id, web.id]);
 });
 
-test("Questions skip uses the shared service and Quick setup without questions opens the offer", async ({ page }) => {
+test("old question links return to dashboard setup and skipping is explicit", async ({ page }) => {
   const data = await fixture(page);
   await open(page, questions);
+  await expect(page).toHaveURL(origin + "/setup");
+  await open(page, repoPath(api));
   await page.getByRole("button", { name: "Skip for now" }).click();
-  await expect(page).toHaveURL(origin + "/setup/deep-analysis");
+  await expect(page.getByText("acme/api · Skipped.")).toBeVisible();
   expect(data.answers).toEqual([{ repoId: api.id, request: { action: "skipAll", questions: [{ id: first.id, revision }] } }]);
   await open(page, quick);
   await expect(page.getByRole("link", { name: "Continue", exact: true })).toHaveAttribute("href", "/setup/deep-analysis");
@@ -304,7 +328,7 @@ test("Questions skip uses the shared service and Quick setup without questions o
 test("M4 Done shows approval only when Codex is detected and needs it, and never calls a failed repo set up", async ({ page }) => {
   const data = await fixture(page, [run(api, "done"), run(web, "doneWithGaps")]);
   await open(page, ready);
-  await expect(heading(page)).toHaveText("You’re set up");
+  await expect(heading(page)).toHaveText("Your workspace is ready");
   await expect(page.getByText("Deep analysis · running")).toBeVisible();
   await expect(page.getByText("Deep analysis · next in line")).toBeVisible();
   await expect(page.getByRole("note")).toContainText("Review hooks");
@@ -315,9 +339,9 @@ test("M4 Done shows approval only when Codex is detected and needs it, and never
   data.codex = "approved";
   data.runs = [run(api, "done"), run(web, "failed")];
   await event(page);
-  await expect(heading(page)).toHaveText("Some setup needs your attention");
+  await expect(heading(page)).toHaveText("Some repositories need attention");
   await expect(page.getByRole("note")).toBeHidden();
-  await page.getByRole("link", { name: "Go to MEX" }).click();
+  await page.getByRole("link", { name: "Open dashboard" }).click();
   await expect(page).toHaveURL(origin + "/");
 });
 
@@ -342,16 +366,17 @@ test("Q2 opens a live repo Setup page, links to a preselected folder, and explai
 for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"]] as const) {
   test(`E1 K1 K3 D7 renders every setup screen locally in ${theme} at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
+    await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
     const data = await fixture(page, [run(api, "running"), run(web, "running")]);
     await page.context().route(url => url.origin !== origin, route => route.abort("internetdisconnected"));
-    for (const path of [quick, questions, ready, repoPath(api)]) {
+    for (const path of [quick, ready, repoPath(api)]) {
       data.runs = [run(api, path === ready ? "done" : "running"), run(web, "running")];
       await open(page, path);
       if (path === quick || path === repoPath(api)) await expect(card(page, api.name)).toBeVisible();
-      if (path === questions) {
+      if (path === repoPath(api)) {
         await page.getByRole("radio", { name: "pnpm test:unit" }).check();
-        await expect(page.getByRole("button", { name: "Save and continue" })).toBeEnabled();
+        await expect(page.getByRole("button", { name: "Save answers" })).toBeEnabled();
       }
       if (path === ready) await expect(page.getByRole("note")).toBeVisible();
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -364,28 +389,28 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"]] a
     const toggle = page.getByRole("button", { name: /Theme: System/ });
     await toggle.focus();
     await page.keyboard.press("Enter");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await page.keyboard.press("Enter");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
     await page.setViewportSize({ width: 720, height: 900 });
     await page.evaluate(() => { document.body.style.zoom = "2"; });
     await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(720);
   });
 }
 
-test("shows repo names in the bundled code font", async ({ page }) => {
+test("shows repo names in the bundled interface font", async ({ page }) => {
   await fixture(page, [run(api, "running")]);
   await open(page, quick);
-  await expect(card(page, api.name).getByRole("heading")).toHaveCSS("font-family", /^"IBM Plex Mono"/u);
+  await expect(card(page, api.name).getByRole("heading")).toHaveCSS("font-family", /^"?Inter"?/u);
 });
 
-test("captures the quick setup states and the completion and repo recovery screens", async ({ page }) => {
+test("captures the local scan states and the completion and repo recovery screens", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const data = await fixture(page);
   await open(page, quick);
   for (const [state, label] of [
     ["queued", "Queued"], ["running", "Running"], ["waiting", "Waiting"],
-    ["needsYou", "Needs you"], ["done", "Done"], ["doneWithGaps", "Done with gaps"], ["failed", "Failed"],
+    ["needsYou", "Needs attention"], ["done", "Done"], ["doneWithGaps", "Done with gaps"], ["failed", "Failed"],
   ] as const) {
     data.runs = [run(api, "running"), run(web, state)];
     await event(page);
@@ -393,13 +418,13 @@ test("captures the quick setup states and the completion and repo recovery scree
     await shot(page, "quick-" + state + "-1440-light");
   }
   data.runs = [run(api, "done"), run(web, "waiting")];
-  data.runs[1]!.problem = { message: "MEX is busy, retrying…", actions: [] };
+  data.runs[1]!.problem = { message: "mex is busy, retrying…", actions: [] };
   await event(page);
-  await expect(card(page, web.name)).toContainText("MEX is busy, retrying…");
+  await expect(card(page, web.name)).toContainText("mex is busy, retrying…");
   await shot(page, "quick-busy-1440-light");
   data.runs = [run(api, "done"), run(web, "failed")];
   await open(page, ready);
-  await expect(heading(page)).toHaveText("Some setup needs your attention");
+  await expect(heading(page)).toHaveText("Some repositories need attention");
   await shot(page, "ready-failed-1440-light");
   data.codex = "approved";
   data.repos.set(api.id, setup(api, []));
@@ -415,7 +440,7 @@ test("captures the quick setup states and the completion and repo recovery scree
     await shot(page, "setup-page-" + suffix + "-1440-light");
   }
   data.runs = [];
-  for (const path of [quick, questions, ready]) {
+  for (const path of [quick, ready]) {
     await open(page, path);
     await expect(page.getByText("No setup is in progress.")).toBeVisible();
     await shot(page, screenName[path] + "-empty-1440-light");

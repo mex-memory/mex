@@ -12,7 +12,7 @@ import { retryKnowledgeBusy } from "./knowledge-write-state";
 import type { KnowledgeDetail, ReviewDraft, ReviewHandled, ReviewPreview, ReviewWritePreview } from "./types";
 
 const busy = new HubProblemError(503, {
-  title: "MEX is busy.", code: "MEX_BUSY", status: 503, detail: "MEX is busy. Try again in a moment.", requestId: "review-fixture",
+  title: "mex is busy.", code: "MEX_BUSY", status: 503, detail: "mex is busy. Try again in a moment.", requestId: "review-fixture",
 });
 const stale = new HubProblemError(409, {
   title: "Review inputs changed.", code: "STALE_PREVIEW", status: 409,

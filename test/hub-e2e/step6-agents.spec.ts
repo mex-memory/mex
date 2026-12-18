@@ -109,6 +109,7 @@ async function mount(page: Page, state: State, path: string) {
     if (path === "sessions") return json({ sessions: [] });
     return json({ status: 404, code: "INVALID_REQUEST", title: "Not found", detail: "Not found", requestId: "agents-test" }, 404);
   });
+  await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
   await page.goto(origin + path);
 }
 

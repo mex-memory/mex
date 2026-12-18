@@ -17,7 +17,7 @@ import { Button } from "../components/primitives/button";
 import { jobHash } from "./job-links";
 import { JobStateBadge } from "./JobStatus";
 import { repoPrefix } from "./review-model";
-import { deepOfferHref, minutesText } from "./deep-analysis-links";
+import { deepOfferHref } from "./deep-analysis-links";
 import { dashboardPath } from "./routes";
 import { CodeText } from "./CodeText";
 import type { HubJob, SetupControls } from "./types";
@@ -56,7 +56,7 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
   const keep = useRef<HTMLButtonElement>(null);
   const cancelled = useRef(false);
   const statusId = useId();
-  const { kind, jobId, state, pending, progress, estimate, summary, error, scope } = step;
+  const { kind, jobId, state, pending, progress, summary, error, scope } = step;
   const label = labels[kind];
   const [phase, text] = status[state];
   const active = phase === "running" || phase === "queued" || phase === "paused" || phase === "waiting";
@@ -83,7 +83,6 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
         {progress?.done !== undefined && progress.total ? (
           <progress aria-label={`${label} progress`} aria-valuetext={progress.message} max={progress.total} value={Math.min(progress.done, progress.total)} />
         ) : null}
-        {estimate?.seconds !== undefined && <p>Estimated time is {minutesText(estimate.seconds).toLowerCase()}</p>}
       </div>
       <div className={styles.stepAside}>
         {active && (

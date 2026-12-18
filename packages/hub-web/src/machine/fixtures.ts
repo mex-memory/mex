@@ -170,7 +170,7 @@ const jobs: readonly HubJob[] = [
     started: fixtureTime(15, 8),
   },
   {
-    id: "design-kit-check", repoId: "design-kit", label: "Checking what MEX knows", kind: "Knowledge check",
+    id: "design-kit-check", repoId: "design-kit", label: "Checking what mex knows", kind: "Knowledge check",
     state: { phase: "paused" }, activity: "Read button styles",
     result: { verb: "Checked", count: 5, unit: "rule" }, started: fixtureTime(14, 54),
   },

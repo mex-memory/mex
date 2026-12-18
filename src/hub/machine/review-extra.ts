@@ -36,7 +36,7 @@ function cardFor(
   return {
     cardId, key: repoId + ":" + cardId, repoId, checkout, revision: hash(JSON.stringify([repoId, checkout, cardId, proof])),
     category, claim: line, text: line, kind: "decision", scope: ["**"], reason, actions, checkedByModel: false,
-    sources: { count: 1, producer: "MEX", checkouts: [checkout] }, createdAt: at, expiresAt: "9999-12-31T00:00:00.000Z",
+    sources: { count: 1, producer: "mex", checkouts: [checkout] }, createdAt: at, expiresAt: "9999-12-31T00:00:00.000Z",
   };
 }
 
@@ -49,8 +49,8 @@ function dataConflicts(reader: RecordReader, location: RecordLocation, repoId: s
     const dirs = moveId.exec(id);
     if (!dirs || !Number.isFinite(Date.parse(created_at)) || reader.setting(repoId, "review.move." + id)
       || !containedDirectory(location.home, ["projects", dirs[1]]) || !containedDirectory(location.home, ["projects", dirs[2]])) return [];
-    const card = cardFor(repoId, checkout, id, "dataConflict", "This repo has two MEX data folders.",
-      "MEX found data in both folders after the repo moved. Both copies are safe.", new Date(created_at).toISOString(), [id, created_at], ["keepBoth", "mergeLater"]);
+    const card = cardFor(repoId, checkout, id, "dataConflict", "This repo has two mex data folders.",
+      "mex found data in both folders after the repo moved. Both copies are safe.", new Date(created_at).toISOString(), [id, created_at], ["keepBoth", "mergeLater"]);
     return [{ card, kind: "dataConflict", notice: id }];
   });
 }
@@ -90,8 +90,8 @@ export function readExtraReview(
       const at = notice?.created_at && Date.parse(notice.created_at);
       const agent = preview.agent === "codex" ? "Codex" : "Claude Code";
       const diff = clean(preview.text);
-      const card = cardFor(repoId, path, preview.id, "rulePreview", `MEX proposed a change during a ${agent} session.`,
-        "Open the proposed changes to decide whether MEX should update the file.",
+      const card = cardFor(repoId, path, preview.id, "rulePreview", `mex proposed a change during a ${agent} session.`,
+        "Open the proposed changes to decide whether mex should update the file.",
         new Date(typeof at === "number" && Number.isFinite(at) ? at : now).toISOString(), preview.hash, ["approvePreview"]);
       if (onlyId && card.cardId !== onlyId) continue;
       card.diff = diff.slice(0, 131072);

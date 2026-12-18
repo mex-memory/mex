@@ -95,7 +95,7 @@ export function readHookProblems(options: LocationOptions & { now?: number }): M
     const known = HOOK_ERROR_CODES.find(([name]) => name === code);
     return {
       agent, code,
-      meaning: known?.[1] ?? "MEX could not finish a hook's work",
+      meaning: known?.[1] ?? "mex could not finish a hook's work",
       fix: known?.[2] ?? "If it repeats, report the details",
       count: times.size,
       lastAt: new Date(Math.max(...times)).toISOString(),

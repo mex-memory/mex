@@ -121,11 +121,11 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
       checks: current.checks.map(check => check.id === "database" ? { id: "database", state: "ok", text: "Its database reads and writes fine" } : check) })),
     repoAction: async (repoId, request) => {
       const repo = settings.storage.repos?.find(entry => entry.repoId === repoId);
-      if (!repo) throw new Error("This repo isn’t set up with MEX any more.");
+      if (!repo) throw new Error("This repo isn’t set up with mex any more.");
       setSettings(current => ({ ...current, storage: { ...current.storage, repos: current.storage.repos?.flatMap(entry => entry.repoId !== repoId ? [entry]
         : request.action === "clearCache" ? [{ ...entry, cacheBytes: 0 }] : []) } }));
-      return { notice: request.action === "clearCache" ? "Cleared the cache. MEX is rebuilding the code map and file index; this takes a few minutes."
-        : request.keepData ? "MEX stopped in this repo. Its data is kept; run mex there to bring it back." : "MEX stopped in this repo and deleted its data." };
+      return { notice: request.action === "clearCache" ? "Cleared the cache. mex is rebuilding the code map and file index."
+        : request.keepData ? "mex stopped in this repo. Its data is kept; run mex there to bring it back." : "mex stopped in this repo and deleted its data." };
     },
     uninstallMex: async ({ purge }) => {
       const result = { removed: true as const, purged: purge, dataPath: "~/.mex", dataSize: settings.storage.totalBytes, programCommand: "npm uninstall -g mex-agent" };

@@ -34,9 +34,9 @@
 }
 
 .grouping input:checked + span {
-  color: var(--foreground);
-  background: var(--card);
-  border-color: var(--border);
+  color: var(--link);
+  background: var(--primary-soft);
+  border-color: var(--primary-border);
 }
 
 .grouping label:hover > span {
@@ -49,21 +49,45 @@
 }
 
 .card {
+  --kind: var(--link);
   display: flex;
   min-width: 0;
   flex-direction: column;
   padding: 16px 18px;
   color: var(--card-foreground);
-  background: var(--card);
+  background: linear-gradient(150deg, color-mix(in oklch, var(--kind) 6%, transparent), transparent 45%), var(--card);
   border: 1px solid var(--border);
   border-radius: var(--knowledge-card-radius);
 }
 
+.card:is([data-kind="decision"], [data-kind="fact"]) { --kind: var(--chart-given); }
+.card:is([data-kind="recipe"], [data-kind="procedure"]) { --kind: var(--success); }
+.card[data-kind="pitfall"] { --kind: var(--danger); }
+.card[data-kind="hint"] { --kind: var(--warning); }
+
 .cardHeading {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
+  align-items: center;
+  gap: 10px;
+}
+
+.cardHeading > svg {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  background: color-mix(in oklch, var(--kind) 12%, transparent);
+  color: color-mix(in oklch, var(--kind) 85%, var(--foreground));
+  border-radius: 9px;
+}
+
+.card .cardHeading > span {
+  margin-inline-start: auto;
+  color: var(--foreground);
+  font-size: 20px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.035em;
 }
 
 .cardHeading h2 {
@@ -88,7 +112,7 @@
 }
 
 .description {
-  margin: 3px 0 0;
+  margin: 8px 0 0;
   line-height: 1.4;
 }
 
@@ -182,6 +206,7 @@
 }
 
 .card:only-child .groupStatus { display: none; }
+.card:only-child .groupItems { margin-top: 10px; }
 
 .groupMore {
   width: fit-content;

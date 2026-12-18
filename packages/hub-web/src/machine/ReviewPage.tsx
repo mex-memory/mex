@@ -229,6 +229,7 @@ function ReviewView({ project, projects, attention = [], review, queue, fixtureC
     {cardKey && !keys.includes(cardKey) && !loading && !detailLoad?.loading && !load?.error &&
       <p className={styles.status + " " + styles.gone} role="status">This card is no longer waiting. <Link to={href()}>Back to Review</Link></p>}
     {!loading && !load?.error && !rows.length && !cardKey && !partial && <section aria-labelledby="review-empty-title" className={styles.empty}>
+      <CircleCheck className={styles.caughtUp} aria-hidden />
       <h2 id="review-empty-title">Nothing to review.</h2>
       <p>Conflicting rules, proposed notes and agent issues appear here.</p>
       <Link className={shared.textLink} to={repoPrefix(repoId) + "/knowledge" + location.search}>Open Knowledge <ArrowRight aria-hidden="true" /></Link>

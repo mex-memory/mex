@@ -33,12 +33,12 @@ export function deepActivity(reader: Pick<RecordReader, "setting">, repoId: stri
 export function deepFailure(reason: string | null): string {
   if (!reason) return "Deep analysis couldn’t finish.";
   if (/space left|disk full|SQLITE_FULL/iu.test(reason)) return "There isn’t enough disk space to finish.";
-  if (/busy|locked/iu.test(reason)) return "MEX couldn’t save the last batch.";
+  if (/busy|locked/iu.test(reason)) return "mex couldn’t save the last batch.";
   if (/model (?:command|result|prompt)/iu.test(reason)) {
     return /time limit/iu.test(reason) ? "The selected agent took too long to answer." : "The selected agent couldn’t finish the batch.";
   }
-  if (/source host|github|gitlab/iu.test(reason)) return "MEX couldn’t finish reading the source history.";
-  return "MEX couldn’t finish checking or saving the last batch.";
+  if (/source host|github|gitlab/iu.test(reason)) return "mex couldn’t finish reading the source history.";
+  return "mex couldn’t finish checking or saving the last batch.";
 }
 
 export function deepTimeLeft(row: JobRow, activity: Partial<DeepActivity>): number | undefined {
@@ -77,15 +77,15 @@ export function deepWaiting(reader: Pick<RecordReader, "get" | "all" | "setting"
   if (limit || /limit.*reset/iu.test(why) || activity.review?.waitingUntil) {
     return { reason: limit?.reportedTime && !iso ? `Limit reached. Resets ${limit.reportedTime}.` : "Limit reached.", until: iso };
   }
-  if (/sign in.*github|sign in.*source/iu.test(why)) return { reason: "Sign in to GitHub so MEX can finish reading reviews." };
+  if (/sign in.*github|sign in.*source/iu.test(why)) return { reason: "Sign in to GitHub so mex can finish reading reviews." };
   if (/sign in/iu.test(why)) return { reason: "Sign in to the selected agent to continue." };
   if (/could not be reached|offline/iu.test(why)) return { reason: "Offline. Deep analysis continues when the connection returns." };
   if (/sessions to go idle/iu.test(why)) return { reason: "Waiting while you’re coding. Starts once you haven’t had a session for 10 minutes." };
   if (/weekly refresh is off/iu.test(why)) return { reason: "Weekly refresh is off for this repo. Turn it on to continue." };
-  if (/installed check evaluator/iu.test(why)) return { reason: "Update MEX to finish checking rules." };
-  if (/off here/iu.test(why)) return { reason: "MEX is off here. Turn it on to continue." };
-  if (row.request === "cancel") return { reason: "Couldn’t finish removing the rules. MEX will try again." };
-  return { reason: "MEX is waiting to continue.", until: iso };
+  if (/installed check evaluator/iu.test(why)) return { reason: "Update mex to finish checking rules." };
+  if (/off here/iu.test(why)) return { reason: "mex is off here. Turn it on to continue." };
+  if (row.request === "cancel") return { reason: "Couldn’t finish removing the rules. mex will try again." };
+  return { reason: "mex is waiting to continue.", until: iso };
 }
 
 function recentRules(reader: RecordReader, repoId: string, id: string): DeepRule[] {

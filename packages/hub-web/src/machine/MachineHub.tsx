@@ -35,7 +35,7 @@ function ConnectedHub() {
   useEffect(() => preloadLanding(window.location.pathname), []);
   const { session, projects, connectionLost, problem, folder, dismissFolder, checkSession, reportDataError, recover } = useMachineConnection();
   const ready = !problem && Boolean(session.data?.current);
-  useEffect(() => { if (!ready) document.title = "MEX"; }, [ready]);
+  useEffect(() => { if (!ready) document.title = "mex"; }, [ready]);
   if (!problem && session.data?.current) {
     return (
       <HubShell
@@ -61,7 +61,7 @@ function ConnectedHub() {
           <RelinkPage rejectedLink={session.data.rejectedLink} />
         ) : !connectionLost && (
           <div className={styles.pageState}>
-            <p role="status">{session.isError ? "Couldn’t connect to MEX." : "Connecting to MEX…"}</p>
+            <p role="status">{session.isError ? "Couldn’t connect to mex." : "Connecting to mex…"}</p>
             {session.isError && <Button onClick={() => void session.refetch()} type="button" variant="outline">Retry</Button>}
           </div>
         )}

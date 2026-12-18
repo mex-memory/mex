@@ -96,7 +96,7 @@ describe("Setup fixtures", () => {
     expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
 
     await chooseRepo(user, "Design kit");
-    expect(screen.getByText("Design kit has none.")).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Setup questions" })).not.toBeInTheDocument();
     await chooseRepo(user, "Storefront");
     expect(screen.getByText('Saved: your agents get it as "you said"')).toBeVisible();
     expect(screen.getByText("Skipped", { exact: true })).toBeVisible();

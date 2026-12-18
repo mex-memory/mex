@@ -102,9 +102,9 @@ export function fixtureAgents(now: number, variant: FixtureVariant) {
   ];
   const hookGuard: MachineHookGuard = {
     activity: [{ id: "claude-code:restore:1", agent: "claude-code", at: ago(broken ? 300 : 30), events: ["PreToolUse"],
-      message: "MEX put back Claude Code's hooks after its settings changed." }],
+      message: "mex put back Claude Code's hooks after its settings changed." }],
     needsYou: broken ? [{ id: "claude-code:removed-again:1", agent: "claude-code", at: ago(5), code: "removed-again", path: claudeConfig,
-      message: "Claude Code's MEX hooks disappeared again. Put them back or leave them off?", actions: ["put-back", "leave-off"], fixable: true }] : [],
+      message: "Claude Code's mex hooks disappeared again. Put them back or leave them off?", actions: ["put-back", "leave-off"], fixable: true }] : [],
   };
   return { agents, otherAgents, hookGuard, repairPreviews };
 }

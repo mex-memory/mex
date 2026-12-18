@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, BookOpen, FileText, Folder, GitBranch, Lightbulb, ListChecks, Terminal, TriangleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
 import { CodeText } from "./CodeText";
 import { knowledgeStatuses } from "./KnowledgeStatus";
@@ -9,6 +9,7 @@ import styles from "./knowledge-landing.module.css";
 import shared from "./machine.module.css";
 
 const number = new Intl.NumberFormat();
+const kindIcons = { rule: BookOpen, decision: GitBranch, recipe: Terminal, pitfall: TriangleAlert, procedure: ListChecks, fact: FileText, hint: Lightbulb };
 type AreaGroup = KnowledgeLandingData["groups"]["byArea"][number];
 type Grouping = "kind" | "area";
 
@@ -39,8 +40,9 @@ function GroupStatus({ counts }: { counts: KnowledgeStatusCounts }) {
   );
 }
 
-function GroupCard({ title, description, count, statusCounts, topItems, listHref, itemHref, showKind, repoNames }: {
+function GroupCard({ title, description, count, statusCounts, topItems, listHref, itemHref, kind, showKind, repoNames }: {
   title: string;
+  kind?: KnowledgeKind;
   description?: string;
   count: number;
   statusCounts: KnowledgeStatusCounts;
@@ -51,9 +53,11 @@ function GroupCard({ title, description, count, statusCounts, topItems, listHref
   repoNames?: ReadonlyMap<string, string>;
 }) {
   const heading = useId();
+  const Icon = kind ? kindIcons[kind] : Folder;
   return (
-    <section aria-labelledby={heading} className={styles.card}>
+    <section aria-labelledby={heading} className={styles.card} data-kind={kind}>
       <div className={styles.cardHeading}>
+        <Icon aria-hidden />
         <h2 id={heading} title={title}>{title}</h2>
         <span>{number.format(count)}<span className={shared.srOnly}> {count === 1 ? "item" : "items"}</span></span>
       </div>
@@ -105,7 +109,7 @@ export function KnowledgeAreaGrid({ groups, total, href, repoNames }: {
         })}
       </div>
       {wholeRepo && wholeRepo.count / total > 0.6 && (
-        <p className={styles.areaFootnote}>Most items apply to the whole repo. Areas fill in as MEX learns about specific parts of your code.</p>
+        <p className={styles.areaFootnote}>Most items apply to the whole repo. Areas fill in as mex learns about specific parts of your code.</p>
       )}
     </>
   );
@@ -140,7 +144,7 @@ export function KnowledgeKindGrid({ groups, href, repoNames }: {
   return (
     <div className={styles.grid}>
       {groups.map(({ kind, ...group }) => (
-        <GroupCard {...group} {...kindCopy[kind]} repoNames={repoNames} itemHref={(item) => href(kind, item)} key={kind} listHref={href(kind)} />
+        <GroupCard {...group} {...kindCopy[kind]} kind={kind} repoNames={repoNames} itemHref={(item) => href(kind, item)} key={kind} listHref={href(kind)} />
       ))}
     </div>
   );

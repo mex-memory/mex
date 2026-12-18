@@ -47,7 +47,7 @@ export class KnowledgeBriefs {
     const { agent, path, ...scope } = result.data;
     const target = registeredKnowledgeCheckout(this.location, parseKnowledgeCheckout(scope));
     if (this.#pending.has(scope.checkout)) {
-      throw new HubRequestError(503, "MEX_BUSY", "MEX is busy", "A brief preview is already running for this checkout.");
+      throw new HubRequestError(503, "MEX_BUSY", "mex is busy", "A brief preview is already running for this checkout.");
     }
     this.#pending.add(scope.checkout);
     try {

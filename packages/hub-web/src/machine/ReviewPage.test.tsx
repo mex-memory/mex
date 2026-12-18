@@ -171,7 +171,7 @@ describe("Review fixtures", () => {
     expect(screen.getByText("Checked by model.")).toBeVisible();
     await user.click(action("Retire"));
     const dialog = await screen.findByRole("alertdialog", { name: "Forget this note?" });
-    expect(dialog).toHaveTextContent("MEX stops using it. The file stays on disk, and it moves to Forgotten or dropped.");
+    expect(dialog).toHaveTextContent("mex stops using it. The file stays on disk, and it moves to Forgotten or dropped.");
     await user.click(within(dialog).getByRole("button", { name: "Forget" }));
     await movedTo(unknownRule);
     await user.click(screen.getByRole("link", { name: "View in Forgotten" }));
@@ -207,9 +207,9 @@ describe("Review fixtures", () => {
   it("retries a busy write once, surfaces the failure, and permits another attempt", async () => {
     const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=review-busy");
     await user.click(action("Keep for me"));
-    expect(await screen.findByText("MEX is busy, retrying…")).toHaveAttribute("role", "status");
+    expect(await screen.findByText("mex is busy, retrying…")).toHaveAttribute("role", "status");
     expect(action("Keep for me")).toBeDisabled();
-    expect(action("Keep for me")).toHaveAccessibleDescription("MEX is busy, retrying…");
+    expect(action("Keep for me")).toHaveAccessibleDescription("mex is busy, retrying…");
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save. Try again.");
     expect(heading(normal)).toBeVisible();
     await user.click(action("Keep for me"));
@@ -418,7 +418,7 @@ describe("Live Review", () => {
     });
     await screen.findByRole("heading", { name: normal });
     await app.user.click(action("Keep for me"));
-    expect(await screen.findByText("MEX is busy, retrying…")).toBeVisible();
+    expect(await screen.findByText("mex is busy, retrying…")).toBeVisible();
     expect(await screen.findByText("Saved this decision")).toBeVisible();
     const keys = app.write.mock.calls.map(([, init]) => new Headers(init.headers).get("idempotency-key"));
     expect(keys).toHaveLength(2);

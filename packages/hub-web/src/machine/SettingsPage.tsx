@@ -12,6 +12,7 @@ import { deepOfferHref } from "./deep-analysis-links";
 import { storageSize } from "./format-size";
 import { dashboardPath } from "./routes";
 import { useLiveSettings, useSettingsEdits, type SettingsEdits } from "./settings-source";
+import { useDeepRun } from "./useDeepRun";
 import { useThemePreference, type ThemePreference } from "./theme";
 import type { MachineSettings, SettingsPreview } from "./types";
 import { CommandCard, CopyButton, HubPageHeader, PageRequestState, TERMINAL_SETUP_COMMAND } from "./ui";
@@ -29,7 +30,7 @@ const noConnection: ControlConnection = { events: "open", csrfToken: "", reportD
 function RepoChooser({ repos, search }: { repos: Repo[]; search: string }) {
   return (
     <SettingsSection icon={FolderGit2} id="choose-repo" title="Choose a repo">
-      {repos.length === 0 && <p className={styles.sectionNote}>No repo is set up with MEX yet. Open Setup to add one.</p>}
+      {repos.length === 0 && <p className={styles.sectionNote}>No repo is set up with mex yet. Open Setup to add one.</p>}
       {repos.map(repo => (
         <SettingRow key={repo.id} title={repo.name}>
           <Link className={shared.textLink} to={dashboardPath("repo", repo.id) + search}>Open its settings</Link>
@@ -62,21 +63,21 @@ function RemoveRepo({ repo, storage, action, disabled }: {
       setOpen(false);
       navigate(dashboardPath("home") + search);
     } catch (failure) {
-      setError(failure instanceof Error && failure.message ? failure.message : "MEX couldn’t remove this repo. Try again.");
+      setError(failure instanceof Error && failure.message ? failure.message : "mex couldn’t remove this repo. Try again.");
     } finally { setBusy(false); }
   }
 
   return (
-    <SettingsSection icon={Trash2} id="remove" title="Remove this repo from MEX">
-      <SettingRow description="MEX stops in this repo only and puts back the files it added here. Your other repos keep working." stack title="Remove repo">
+    <SettingsSection icon={Trash2} id="remove" title="Remove this repo from mex">
+      <SettingRow description="mex stops in this repo only and puts back the files it added here. Your other repos keep working." stack title="Remove repo">
         <Button aria-haspopup="dialog" className={styles.dangerAction} disabled={disabled || !action} onClick={() => { setKeep(true); setError(""); setOpen(true); }}
           ref={trigger} type="button" variant="destructive">Remove repo</Button>
       </SettingRow>
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent className={forms.dialog} finalFocus={trigger} initialFocus={cancel}>
           <AlertDialogHeader>
-            <AlertDialogTitle>Remove {repo.name} from MEX?</AlertDialogTitle>
-            <AlertDialogDescription>MEX stops in this repo and puts back the files it added to its checkouts. Team rules committed to the repo stay; they belong to the team.</AlertDialogDescription>
+            <AlertDialogTitle>Remove {repo.name} from mex?</AlertDialogTitle>
+            <AlertDialogDescription>mex stops in this repo and puts back the files it added to its checkouts. Team rules committed to the repo stay with the team.</AlertDialogDescription>
           </AlertDialogHeader>
           <fieldset className={styles.choiceList}>
             <legend>What happens to its data</legend>
@@ -99,22 +100,28 @@ function RemoveRepo({ repo, storage, action, disabled }: {
   );
 }
 
-function RepoSettings({ settings, repo, edits, action }: { settings: MachineSettings; repo: Repo; edits: SettingsEdits; action?: RepoAction }) {
+function RepoSettings({ settings, repo, edits, action, live }: {
+  settings: MachineSettings; repo: Repo; edits: SettingsEdits; action?: RepoAction; live?: ControlConnection;
+}) {
   const { search } = useLocation();
+  const latest = useDeepRun(repo.id, live);
+  const run = latest.data?.run;
+  const inProgress = run ? ["queued", "running", "waiting", "paused"].includes(run.state)
+    : settings.storage.repos?.some(entry => entry.repoId === repo.id && entry.deepAnalysisRunning);
   const toggle = (type: "repoPower" | "alwaysOn" | "weeklyRefresh") => (enabled: boolean) => edits.save(type + repo.id, { type, repoId: repo.id, enabled });
   return (
     <>
       <SettingsSection icon={FolderGit2} id="repo" title="In this repo">
-        <ToggleSetting description="Off turns MEX off in every checkout of this repo. Your agents keep working without it." disabled={edits.disabled}
-          label={"MEX in " + repo.name} onChange={toggle("repoPower")} saved={edits.savedFor("repoPower" + repo.id)} setting={repo.power} title="MEX in this repo" />
-        <ToggleSetting description="MEX keeps what happened in each session here, so it can learn from it." disabled={edits.disabled}
+        <ToggleSetting description="Off turns mex off in every checkout of this repo. Your agents keep working without it." disabled={edits.disabled}
+          label={"mex in " + repo.name} onChange={toggle("repoPower")} saved={edits.savedFor("repoPower" + repo.id)} setting={repo.power} title="mex in this repo" />
+        <ToggleSetting description="mex keeps what happened in each session here, so it can learn from it." disabled={edits.disabled}
           onChange={(enabled) => edits.save("capture" + repo.id, { type: "capture", repoId: repo.id, enabled })}
           saved={edits.savedFor("capture" + repo.id)} setting={repo.capture} title="Save session details" />
-        <ToggleSetting description="Off: MEX gives a learned rule when it fits the task. On: every session starts with all of them, which uses more of your agent’s room."
+        <ToggleSetting description="Start every session with all learned rules. This uses more context. Turn off to send only rules relevant to the task."
           disabled={edits.disabled} onChange={toggle("alwaysOn")} saved={edits.savedFor("alwaysOn" + repo.id)} setting={repo.alwaysOn} title="Give learned rules at every session start" />
         <ToggleSetting description="Once a week, deep analysis reads this repo’s new pull requests while you’re not coding." disabled={edits.disabled}
           onChange={toggle("weeklyRefresh")} saved={edits.savedFor("weeklyRefresh" + repo.id)} setting={repo.weeklyRefresh} title="Weekly refresh" />
-        <ChoiceSetting description="A change applies to the next run; a run in progress keeps its agent." disabled={edits.disabled}
+        <ChoiceSetting description="A change applies to the next run. A run in progress keeps its agent." disabled={edits.disabled}
           disabledReason={repo.deepAgent.disabledReason} label={"Deep analysis agent for " + repo.name}
           onChange={(agent) => edits.save("deepAgent" + repo.id, { type: "deepAgent", repoId: repo.id, agent })}
           options={settings.deepAgents.map(agent => ({ value: agent.id, label: agent.name, disabled: Boolean(agent.reason) && repo.deepAgent.agent !== agent.id }))}
@@ -122,11 +129,13 @@ function RepoSettings({ settings, repo, edits, action }: { settings: MachineSett
         {settings.deepAgents.filter(agent => agent.reason).map(agent => <p className={styles.sectionNote} key={agent.id}>{agent.reason}</p>)}
       </SettingsSection>
       <SettingsSection icon={Sparkles} id="setup" title="Setup">
-        <SettingRow description="See the files and folders setup read, and run it again after big changes." stack title="What setup read">
-          <Link className={shared.textLink} to={dashboardPath("setup", repo.id) + search}>Run setup again</Link>
+        <SettingRow description="Review the files and folders included in the local scan." stack title="Local scan">
+          <Link className={shared.textLink} to={dashboardPath("setup", repo.id) + search}>Open local scan</Link>
         </SettingRow>
-        <SettingRow description="Deep analysis reads the repo’s pull request history. It asks before it starts." stack title="Deep analysis">
-          <Link className={shared.textLink} to={deepOfferHref(repo.id, search)}>Run deep analysis again</Link>
+        <SettingRow description={inProgress ? "Manage the current run in Activity." : "Review which sources your agent will read before you confirm."} stack title="Deep analysis">
+          <Link className={shared.textLink} to={inProgress ? dashboardPath("deep", repo.id) + search : deepOfferHref(repo.id, search)}>
+            {inProgress ? "View progress" : run ? "Run deep analysis again" : "Run deep analysis"}
+          </Link>
         </SettingRow>
       </SettingsSection>
       <RemoveRepo action={action} disabled={edits.disabled} repo={repo} storage={settings.storage} />
@@ -140,30 +149,30 @@ function GeneralSettings({ settings, edits, preview }: { settings: MachineSettin
   const [theme, chooseTheme] = useThemePreference();
   const { aiLimit, background, learnFromTyping } = settings.general;
   const used = settings.ai.percent;
-  const share = "MEX’s own AI work stays under this share of your agent use.";
+  const share = "mex’s own AI work stays under this share of your agent use.";
   return (
     <>
       <SettingsSection icon={Sparkles} id="ai-use" title="AI use">
         <ChoiceSetting description={used === null ? share : `Right now: ${percent.format(used)}% of ${aiLimit.percent}%. ${share}`}
-          disabled={edits.disabled} disabledReason={aiLimit.disabledReason} label="Limit for MEX’s own AI use"
+          disabled={edits.disabled} disabledReason={aiLimit.disabledReason} label="Limit for mex’s own AI use"
           onChange={(value) => edits.save("aiLimit", { type: "aiLimit", percent: value })}
           options={([1, 3, 5, 10] as const).map(value => ({ value, label: value === 3 ? "3% (default)" : value + "%" }))}
-          saved={edits.savedFor("aiLimit")} title="Limit for MEX’s own AI use" value={aiLimit.percent} />
-        <ToggleSetting description="MEX keeps its code map fresh and runs weekly refreshes while you’re not coding. Off: only what you start runs."
+          saved={edits.savedFor("aiLimit")} title="Limit for mex’s own AI use" value={aiLimit.percent} />
+        <ToggleSetting description="Keep the code map up to date and allow weekly refreshes. Turn off to run only work you start."
           disabled={edits.disabled} onChange={(enabled) => edits.save("background", { type: "background", enabled })}
           saved={edits.savedFor("background")} setting={background} title="Background work" />
-        <ToggleSetting description="MEX notices rules you state to your agent, like “always use pnpm”, and offers them for review."
+        <ToggleSetting description="mex notices rules you state to your agent, like “always use pnpm”, and offers them for review."
           disabled={edits.disabled} onChange={(enabled) => edits.save("learnFromTyping", { type: "learnFromTyping", enabled })}
           saved={edits.savedFor("learnFromTyping")} setting={learnFromTyping} title="Learn from what you type" />
       </SettingsSection>
-      <SettingsSection icon={Palette} id="look" title="Look">
-        <ChoiceSetting description="Saved in this browser only." label="Colors" onChange={chooseTheme}
-          options={(["system", "light", "dark"] as const).map(value => ({ value, label: themeLabels[value] }))} title="Colors" value={theme} />
+      <SettingsSection icon={Palette} id="look" title="Appearance">
+        <ChoiceSetting description="Saved in this browser only." label="Theme" onChange={chooseTheme}
+          options={(["dark", "light", "system"] as const).map(value => ({ value, label: themeLabels[value] }))} title="Theme" value={theme} />
       </SettingsSection>
       <BrowserSettings settings={settings.browser} write={preview.write} />
       <SettingsSection icon={Info} id="about" title="About">
         <SettingRow description="Installed on this computer." title="Version"><code className={styles.path}>{settings.about.version}</code></SettingRow>
-        <SettingRow description={<code className={styles.path}>{settings.about.homePath}</code>} stack title="Your data">
+        <SettingRow description={<code className={styles.path}>{settings.about.homePath}</code>} stack title="Local data folder">
           <CopyButton path text={settings.about.homePath} />
         </SettingRow>
         <SettingRow description="Run setup without opening a browser." stack title="Terminal setup">
@@ -191,7 +200,7 @@ function SentPreview({ outbound }: { outbound: MachineSettings["outbound"] }) {
               <p>The last report, {reportNames[last.event] ?? last.event}, sent these fields and nothing else:</p>
               <pre>{JSON.stringify(Object.fromEntries(last.fields.map(field => [field, "…"])), null, 2)}</pre>
             </>
-          ) : <p>No report was sent yet. Each one holds counts and your MEX version, never code, paths or names.</p>}
+          ) : <p>No report was sent yet. Each one holds counts and your mex version, never code, paths or names.</p>}
         </div>
       )}
     </div>
@@ -204,19 +213,19 @@ function PrivacySettings({ settings, edits }: { settings: MachineSettings; edits
   return (
     <>
       <p className={styles.lead}>Your personal notes are stored in <code>{settings.about.homePath}</code>. Deep analysis sends excerpts to the agent you choose.</p>
-      <SettingsSection icon={Lock} id="sharing" title="What MEX reads and shares">
-        <ToggleSetting description={settings.telemetry.explanation ?? "Counts that help improve MEX: how many sessions got help, your MEX version and system. Never code, paths, names or prompts."}
+      <SettingsSection icon={Lock} id="sharing" title="What mex reads and shares">
+        <ToggleSetting description={settings.telemetry.explanation ?? "Counts that help improve mex: how many sessions got help, your mex version and system. Never code, paths, names or prompts."}
           disabled={edits.disabled} onChange={(enabled) => edits.save("telemetry", { type: "telemetry", enabled })}
           saved={edits.savedFor("telemetry")} setting={settings.telemetry} title="Anonymous usage stats" />
         <SentPreview outbound={settings.outbound} />
-        <ToggleSetting description="MEX reads the notes Claude Code and Codex keep for themselves and offers them as hints. It never changes them."
+        <ToggleSetting description="mex can suggest hints from your agents’ saved notes. It never changes those notes."
           disabled={edits.disabled} onChange={(enabled) => edits.save("agentMemory", { type: "agentMemory", enabled })}
           saved={edits.savedFor("agentMemory")} setting={agentMemory} title="Read your agents’ own memory" />
-        <ChoiceSetting description="A hint you don’t confirm is forgotten after this long." disabled={edits.disabled}
+        <ChoiceSetting description="mex removes suggestions from agent memory after this period unless you confirm them." disabled={edits.disabled}
           disabledReason={hintExpiry.disabledReason ?? (agentMemory.enabled ? undefined : "Turn on reading your agents’ memory to keep hints.")}
-          label="Keep hints for" onChange={(value) => edits.save("hintExpiry", { type: "hintExpiry", months: value })}
+          label="Keep unconfirmed hints for" onChange={(value) => edits.save("hintExpiry", { type: "hintExpiry", months: value })}
           options={months.map(value => ({ value, label: value + (value === 1 ? " month" : " months") }))}
-          saved={edits.savedFor("hintExpiry")} title="Keep for" value={hintExpiry.months} />
+          saved={edits.savedFor("hintExpiry")} title="Keep unconfirmed hints for" value={hintExpiry.months} />
       </SettingsSection>
       <SettingsSection icon={Send} id="sent" title="What left this computer, last 7 days">
         <SettingRow description={sent.github.length ? sent.github.map(entry => entry.repo + (entry.pullRequests ? ` (${entry.pullRequests} pull requests read)` : "")).join(", ") : "Nothing."}
@@ -224,8 +233,8 @@ function PrivacySettings({ settings, edits }: { settings: MachineSettings; edits
         {sent.agents.map(entry => (
           <SettingRow description={`${entry.purposes.join(", ")}${entry.repos.length ? " · " + entry.repos.join(", ") : ""}`} key={entry.agent} stack title={"To " + entry.agent}>{null}</SettingRow>
         ))}
-        {sent.agents.length === 0 && <SettingRow description="Nothing. MEX didn’t ask an agent for anything." stack title="To your agents">{null}</SettingRow>}
-        <SettingRow description={sent.reports ? `${sent.reports} anonymous usage ${sent.reports === 1 ? "report" : "reports"}.` : "Nothing."} stack title="To MEX">{null}</SettingRow>
+        {sent.agents.length === 0 && <SettingRow description="Nothing. mex didn’t ask an agent for anything." stack title="To your agents">{null}</SettingRow>}
+        <SettingRow description={sent.reports ? `${sent.reports} anonymous usage ${sent.reports === 1 ? "report" : "reports"}.` : "Nothing."} stack title="To mex">{null}</SettingRow>
         <p className={styles.sectionNote}>This page itself sends nothing and loads nothing from the internet.</p>
       </SettingsSection>
     </>
@@ -243,8 +252,8 @@ function SettingsTabContent({ tab, preview, scope, readOnly, live }: {
   const repo = scope && settings.repos.find(entry => entry.id === scope.id);
   return (
     <div className={styles.sections}>
-      {tab === "repo" && (repo ? <RepoSettings action={repoAction} edits={edits} repo={repo} settings={settings} />
-        : scope ? <p className={styles.sectionNote} role="status">This repo isn’t set up with MEX any more.</p>
+      {tab === "repo" && (repo ? <RepoSettings action={repoAction} edits={edits} live={live} repo={repo} settings={settings} />
+        : scope ? <p className={styles.sectionNote} role="status">This repo isn’t set up with mex any more.</p>
         : <RepoChooser repos={settings.repos} search={search} />)}
       {tab === "general" && <GeneralSettings edits={edits} preview={preview} settings={settings} />}
       {tab === "privacy" && <PrivacySettings edits={edits} settings={settings} />}
@@ -255,9 +264,9 @@ function SettingsTabContent({ tab, preview, scope, readOnly, live }: {
 }
 
 const subtitles: Record<SettingsTab, string> = {
-  repo: "These apply to this repo only. Changes save at once.",
-  general: "These apply to every repo on this computer. Changes save at once.",
-  privacy: "What MEX reads, keeps and sends. Changes save at once.",
+  repo: "Changes save automatically for this repo.",
+  general: "Settings apply across your workspace and save automatically.",
+  privacy: "Choose what mex can read, keep and share. Changes save automatically.",
 };
 const titles: Record<SettingsTab, string> = { repo: "This repo", general: "General", privacy: "Privacy" };
 

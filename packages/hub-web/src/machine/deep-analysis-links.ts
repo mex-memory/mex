@@ -7,11 +7,6 @@ export function deepOfferHref(repoId: string, search = "") {
   return dashboardPath("deepOffer") + "?" + params;
 }
 
-export function minutesText(seconds: number) {
-  const minutes = Math.max(1, Math.ceil(seconds / 60));
-  return `About ${minutes.toLocaleString()} ${minutes === 1 ? "minute" : "minutes"}`;
-}
-
 export function analysisResultTitle(run: MachineDeepRun) {
   const count = run.outcome?.learned ?? 0;
   if (!count) return "Deep analysis found no new rules";

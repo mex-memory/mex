@@ -1,5 +1,5 @@
 import type { MachineSetupCandidate, MachineSetupFolder, MachineSetupStartRequest } from "@mex/hub-contracts/machine";
-import { Check, Folder } from "lucide-react";
+import { ArrowLeft, BookMarked, Check, Folder } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { HubProblemError } from "./api";
@@ -32,13 +32,16 @@ function RepoRow({ row, picked, locked, refused, toggle }: {
     <span key={agent}> · used with {agentNames[agent]} <time dateTime={lastAt}>{when(lastAt)}</time></span>
   ));
   const detail = (
-    <span className={styles.rowText}>
-      <span className={styles.repoName}>{row.name}</span>
-      <span className={styles.rowDetail}>
-        {status || <><code>{row.displayPath}</code>{activity}{!row.git && row.reason && <> · {row.reason}</>}</>}
+    <>
+      <BookMarked className={styles.repoIcon} aria-hidden="true" />
+      <span className={styles.rowText}>
+        <span className={styles.repoName}>{row.name}</span>
+        <span className={styles.rowDetail}>
+          {status || <><code>{row.displayPath}</code>{activity}{!row.git && row.reason && <> · {row.reason}</>}</>}
+        </span>
+        {refused && <span className={styles.error}>{refused}</span>}
       </span>
-      {refused && <span className={styles.error}>{refused}</span>}
-    </span>
+    </>
   );
   return (
     <li className={styles.repoRow}>
@@ -204,7 +207,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
 
   function advance() {
     onStarted?.();
-    navigate(quickHref);
+    navigate(quickHref, { replace: true });
   }
 
   async function start() {
@@ -223,7 +226,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
         advance();
         return;
       }
-      if (!response.repos.length) throw new Error("MEX did not return any setup results.");
+      if (!response.repos.length) throw new Error("mex did not return any setup results.");
       const updates = new Map<string, { status?: Row["status"]; reason?: string }>();
       const started = new Set<string>();
       for (const { path, outcome, reason } of response.repos) {
@@ -250,17 +253,16 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     }
   }
 
-  const disabledReason = starting ? "MEX is starting setup." : checking ? "MEX is checking the folder."
-    : picked.length ? undefined : "Tick a repo above or add a folder to continue.";
+  const disabledReason = starting ? "mex is starting setup." : checking ? "mex is checking the folder."
+    : picked.length ? undefined : "Select a repository or add a local folder.";
 
   return (
-    <SetupFrame stage="Choose repos" title="Choose your repos" homeHref={homeHref} main={main}
-      description="Pick the repos you work on with Claude Code or Codex. Each one gets its own page in MEX. You can add more any time.">
+    <SetupFrame title="Choose repositories" homeHref={homeHref} main={main}
+      description="mex scans files and available Git history on this computer to give your agents project context.">
       {notices}
       {rows.size > 0 && (
         <section aria-label="Repos to set up">
-          <h2>{candidates?.length ? "Found in your recent sessions" : "Repos to set up"}</h2>
-          {!!candidates?.length && <p className={styles.suggestionSource}>From your recent Claude Code and Codex sessions on this computer.</p>}
+          {Boolean(candidates?.length) && <h2>Recent repositories</h2>}
           <ul className={styles.panel} role="list">
             {[...rows].map(([key, row]) => <RepoRow key={key} row={row} refused={outcomes.get(key)?.reason}
               picked={selected.has(key) && row.canAdd} toggle={() => toggle(key)}
@@ -274,7 +276,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
         Couldn't load suggested repos. <button type="button" onClick={() => setSuggestionAttempt(attempt => attempt + 1)}>Try again</button>
       </p>}
       <section className={styles.addSection} aria-label="Add a folder">
-        <h2>{rows.size ? "Add another" : "Add a folder"}</h2>
+        <h2 className={rows.size ? styles.hiddenHeading : undefined}>Add a local folder</h2>
         {candidates?.length === 0 && !launch && <p className={styles.rowDetail}>
           No repos from recent sessions yet. Browse to a project folder or paste its path.
         </p>}
@@ -297,12 +299,14 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
         {browserOpen && <FolderBrowser id={browserId} list={actions.folders} selected={selected} add={add} busy={starting || checking} />}
       </section>
       <div className={styles.footer}>
+        <Link className={styles.back} to={homeHref}><ArrowLeft aria-hidden="true" /> Back</Link>
+        <span aria-live="polite" className={styles.rowDetail}>{picked.length} selected</span>
         <button type="button" className={styles.primary} disabled={!!disabledReason} onClick={() => void start()}
-          aria-describedby={startReasonId}>
-          {starting ? "Starting setup…" : picked.length ? `Set up ${picked.length} ${picked.length === 1 ? "repo" : "repos"}` : "Pick at least one repo"}
+          aria-describedby={disabledReason ? startReasonId : undefined}>
+          {starting ? "Starting…" : "Continue"}
         </button>
-        <p id={startReasonId} className={styles.rowDetail}>{disabledReason ?? "Free · about a minute each · runs on this computer"}</p>
-        {continueSetup && <Link to={quickHref} onClick={onStarted}>Continue to Quick setup</Link>}
+        {disabledReason && <span className={styles.visuallyHidden} id={startReasonId}>{disabledReason}</span>}
+        {continueSetup && <Link replace to={quickHref} onClick={onStarted}>Continue to Local scan</Link>}
         {startError && <p className={styles.startError} ref={startFeedback} role="status" tabIndex={-1}>{startError}</p>}
       </div>
     </SetupFrame>

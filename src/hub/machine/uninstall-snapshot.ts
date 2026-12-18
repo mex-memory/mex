@@ -25,7 +25,7 @@ interface JournalRow {
 }
 const JOURNAL_LIMIT = 512;
 const JOURNAL_BYTES = 8 << 20;
-const MARKER = "Before uninstalling, MEX checks whether the file still matches the install record.";
+const MARKER = "Before uninstalling, mex checks whether the file still matches the install record.";
 const CONFLICT = "Uninstall keeps the current file when an installed value has been edited.";
 const FILE_OMITTED = "Recorded file (contents omitted)";
 const ABSENT = "Not present";
@@ -48,7 +48,7 @@ function compactRows(reader: RecordReader | undefined): Change[] {
 
 function agentGroup(agent: string): string {
   return Object.hasOwn(AGENT_NAMES, agent) ? AGENT_NAMES[agent as keyof typeof AGENT_NAMES]
-    : agent === "legacy" ? "Older project hooks" : "MEX runtime";
+    : agent === "legacy" ? "Older project hooks" : "mex runtime";
 }
 
 function projectedSettings(
@@ -60,9 +60,9 @@ function projectedSettings(
   // long, repeats the hook path, and is already in the file itself.
   const value = (side: Record<string, unknown>, snapshot: Snapshot): string | null => {
     const events = Object.keys(side).filter(key => key !== "version" && side[key] !== undefined);
-    const parts = events.length ? [`MEX hook on ${events.length} event${events.length === 1 ? "" : "s"}: ${events.join(", ")}`] : [];
+    const parts = events.length ? [`mex hook on ${events.length} event${events.length === 1 ? "" : "s"}: ${events.join(", ")}`] : [];
     if (side.version !== undefined) parts.push(`"version": ${visibleValue(side.version, 64)}`);
-    return parts.length ? visibleValue(parts.join("; "), 4096) : snapshot.data === null ? null : "No MEX entries in this change";
+    return parts.length ? visibleValue(parts.join("; "), 4096) : snapshot.data === null ? null : "No mex entries in this change";
   };
   const prior = value(diff.before, before), written = value(diff.after, after) ?? ABSENT;
   try {
@@ -89,7 +89,7 @@ export function agentHookCounts(changes: Change[]): NonNullable<Preview["agents"
   const counts = new Map<string, number>();
   for (const change of changes) {
     if (change.group !== AGENT_NAMES["claude-code"] && change.group !== AGENT_NAMES.codex) continue;
-    const named = /MEX hook on (\d+) event/u.exec(change.mexValue)?.[1];
+    const named = /mex hook on (\d+) event/iu.exec(change.mexValue)?.[1];
     const listed = /·\s*([A-Za-z, ]+)$/u.exec(change.mexValue)?.[1]?.split(",").filter(name => name.trim()).length;
     const hooks = named ? Number(named) : listed ?? 0;
     if (hooks) counts.set(change.group, Math.max(counts.get(change.group) ?? 0, 0) + hooks);

@@ -39,7 +39,7 @@ const cards = [
   kind: "rule", scope: ["**"], createdAt: at(-100), expiresAt: at(10_000), checkedByModel: false,
   actions: cardId === "second" ? ["use", "keepCurrent"] : ["keep"],
   ...(cardId === "second" && { contradiction: { current: [{ key: api.id + ":onlyYou:mx_oldport", audience: "onlyYou", claim: "The API uses port 3000." }] } }),
-  sources: { count: 1, producer: "MEX", checkouts: [api.checkouts[0]!.path] },
+  sources: { count: 1, producer: "mex", checkouts: [api.checkouts[0]!.path] },
 }));
 
 const summary = {
@@ -63,7 +63,7 @@ function deepRun(state: JobPhase, pending?: MachineDeepRun["pending"]): MachineD
     ...(state === "signedOut" && { wait: { reason: "Sign in to the selected agent to continue." } }),
     ...(state === "offline" && { wait: { reason: "Offline. Deep analysis continues when the connection returns." } }),
     ...(state === "paused" && { wait: { reason: "Paused. Your rules are still saved." } }),
-    ...(state === "failed" && { error: "MEX couldn’t finish reading the source history." }),
+    ...(state === "failed" && { error: "mex couldn’t finish reading the source history." }),
     ...(state === "done" && { outcome: { learned: 31, trials: 30, dropped: 0, sources: 212 },
       wouldFire: [{ entryId: trial.entryId, commit: "abcdef1", path: "src/schemas/requests.ts", line: 12 }] }),
     canRetry: state === "failed", rules: state === "done" ? [trial, question] : [trial], questions: state === "done" ? [question] : [],
@@ -84,7 +84,7 @@ function job(state: JobPhase, pending?: MachineDeepRun["pending"], completionOpe
     pending, seconds: state === "running" ? run.seconds : undefined,
     progress: { completed: 128, total: 212 }, progressUnit: "pull requests",
     result: state === "stopped" ? undefined : { count: state === "done" ? 31 : 14, unit: "rule", verb: "Learned" },
-    wait: state === "queued" ? { reason: "Waiting: acme/web finishes in about 18 min (estimate).", position: 2 } : wait,
+    wait: state === "queued" ? { reason: "Waiting for acme/web to finish.", position: 2 } : wait,
     ...(state === "done" && { finished: at(), completionOpened }),
     ...(state === "failed" && { failure: { code: "JOB_FAILED", meaning: run.error! } }),
   };
@@ -100,8 +100,8 @@ const codeMap: MachineJob = {
 };
 const failedFacts: MachineJob = {
   id: "facts", kind: "code-facts", label: "Code facts", repoId: web.id,
-  state: { phase: "failed", cause: "MEX couldn’t open a folder or file because access was denied.", identicalFailures: 3 },
-  failure: { code: "JOB_FAILED", meaning: "MEX couldn’t open a folder or file because access was denied." },
+  state: { phase: "failed", cause: "mex couldn’t open a folder or file because access was denied.", identicalFailures: 3 },
+  failure: { code: "JOB_FAILED", meaning: "mex couldn’t open a folder or file because access was denied." },
 };
 
 let dev: ViteDevServer, cache: string, origin: string;
@@ -240,7 +240,7 @@ test("an interrupted page download keeps navigation usable and reload recovers",
   await open(page, jobsPath);
   await expect(page.getByRole("alert").filter({ hasText: "This page couldn’t load" })).toBeVisible();
   await page.getByRole("link", { name: "Home", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Needs you", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
   await page.goBack();
   await page.getByRole("button", { name: "Reload page" }).click();
   await expect(page.getByRole("heading", { name: "Now", exact: true })).toBeVisible();
@@ -261,16 +261,22 @@ test("Home scopes Sessions, shares Review actions, and clears resolved causes", 
   data.repos.push(moved);
   await fixture(page, data);
   await open(page, "/");
-  await expect(page.getByRole("heading", { name: "All repos", exact: true })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Workspace", exact: true })).toBeVisible();
+  const list = page.getByRole("table", { name: "Repositories" });
+  await expect(list.getByRole("link", { name: /2,431 files mapped/ })).toHaveAttribute("href", "/repos/" + web.id + "/setup");
+  await expect(page.getByRole("link", { name: "Add repository" })).toHaveAttribute("href", "/setup/choose");
+  await expect(page.getByText("Connect Codex sessions")).toBeVisible();
   await expect(page.getByText("Repo folder missing")).toBeVisible();
   await expect(page.getByRole("link", { name: "See all 7 in Review" })).toBeVisible();
   const first = page.getByRole("article", { name: cards[0].claim });
   await first.getByRole("button", { name: "Keep for me" }).click();
   await expect(first).toHaveCount(0);
   await expect(page.getByRole("link", { name: "See all 6 in Review" })).toBeVisible();
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByText(/No connection detected yet/)).toBeVisible();
   data.codexApproval = false;
   await page.getByRole("button", { name: "Check again" }).click();
-  await expect(page.getByText(/hasn’t approved/)).toHaveCount(0);
+  await expect(page.getByText("Connect Codex sessions")).toHaveCount(0);
   await open(page, home);
   await expect(page.getByRole("link", { name: "All sessions" })).toHaveAttribute("href", home + "/activity/sessions");
   await expect(page.getByText("fix/login-redirect")).toBeVisible();
@@ -336,6 +342,12 @@ test("Repo switcher finds matching folders and keeps keyboard focus visible on a
   await expect(page.locator('button[aria-controls="mex-sidebar"]')).toHaveAttribute("aria-expanded", "false");
   await page.setViewportSize({ width: 360, height: 640 });
   await expect(toggle).toBeVisible();
+  const back = page.getByRole("button", { name: "Back", exact: true });
+  await back.click();
+  await expect(page).toHaveURL(origin + home);
+  await back.click();
+  await expect(page).toHaveURL(origin + "/");
+  await expect(back).toHaveCount(0);
 });
 
 test("T11 Home never describes failing hooks or unobserved installs as connected", async ({ page }) => {
@@ -358,14 +370,15 @@ test("T11 Home never describes failing hooks or unobserved installs as connected
   await expect(card.getByText("Hooks installed", { exact: true })).toBeVisible();
   await expect(card.getByRole("button", { name: "Copy bug report" })).toHaveCount(0);
   await page.goBack();
-  await expect(page.getByText("Hooks installed for Claude Code")).toBeVisible();
-  await expect(page.getByText(/Claude Code connected/)).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: api.name, exact: true })).toBeVisible();
+  await expect(page.getByText("Hooks installed for Claude Code")).toHaveCount(0);
+  await expect(page.getByText("Connect Codex sessions")).toBeVisible();
   data.firstSession = false;
   data.codexApproval = false;
   data.trustUnknown = true;
   await refresh(page, "agents");
-  await expect(page.getByText("Claude Code connected")).toBeVisible();
-  await expect(page.getByText("Hooks installed for Codex")).toBeVisible();
+  await expect(page.getByText("Connect Codex sessions")).toHaveCount(0);
+  await expect(page.getByText("Hooks installed for Codex")).toHaveCount(0);
   await expect(page.getByText(/Codex connected/)).toHaveCount(0);
 });
 
@@ -378,7 +391,7 @@ test("F4 M2 M3 M5 keeps the numbers during refresh and exposes quick findings an
   await expect(page.getByRole("link", { name: "Run Deep analysis" })).toHaveAttribute("href", "/setup/deep-analysis?repo=" + api.id);
   await expect(page.getByText(/No sessions since setup/)).toBeVisible();
   await expect(page.getByRole("heading", { name: "Speed", exact: true })).toHaveCount(0);
-  const total = page.getByRole("region", { name: "What MEX knows" }).getByText("184 items", { exact: true });
+  const total = page.getByRole("region", { name: "What mex knows" }).getByText("184 items", { exact: true });
   await expect(total).toBeVisible();
   data.updating = true;
   await refresh(page, "home");
@@ -396,8 +409,8 @@ test("M1 first use shows the intro and opens Choose repos", async ({ page }) => 
   const data = await fixture(page);
   data.repos = [];
   await open(page, "/");
-  await page.getByRole("link", { name: "Start" }).click();
-  await expect(page.getByRole("heading", { name: "Choose your repos" })).toBeVisible();
+  await page.getByRole("link", { name: "Choose repositories" }).click();
+  await expect(page.getByRole("heading", { name: "Choose repositories" })).toBeVisible();
 });
 
 test("Home links to progress until the first rule arrives", async ({ page }) => {
@@ -451,7 +464,7 @@ test("G5 G6 L1 L6 M7 shares live action reasons, Stop confirmation and finished-
   await expect(second.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toHaveCount(0);
 });
 
-test("L2–L7 uses plain job descriptions, safe copy details, time estimates and an idle schedule", async ({ page, context }) => {
+test("L2–L7 uses plain job descriptions, safe copy details, progress counts and an idle schedule", async ({ page, context }) => {
   const data = await fixture(page);
   await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   data.state = "running";
@@ -459,10 +472,11 @@ test("L2–L7 uses plain job descriptions, safe copy details, time estimates and
   const row = jobsRow(page);
   await expect(row.getByText("Resumed after sleep · 1 batch redone")).toBeVisible();
   await expect(row.getByText(/Started by you 12 min ago · runs with Claude Code/)).toBeVisible();
-  await expect(row.getByText(/128 of 212 pull requests · about 9 min left \(estimate\) · 14 rules so far/)).toBeVisible();
+  await expect(row.getByText(/128 of 212 pull requests · 14 rules so far/)).toBeVisible();
+  await expect(row).not.toContainText(/min left|estimate/iu);
   await expect(page.getByText(/Due by.*10 minutes/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Run now" })).toHaveCount(0);
-  for (const [state, text] of [["queued", "Waiting: acme/web finishes in about 18 min (estimate)."], ["limit", "Limit reached."],
+  for (const [state, text] of [["queued", "Waiting for acme/web to finish."], ["limit", "Limit reached."],
     ["signedOut", "Sign in to the selected agent"], ["offline", "continues when the connection returns"], ["paused", "Your rules are still saved"]] as const) {
     data.state = state;
     await refresh(page, "jobs");
@@ -472,9 +486,9 @@ test("L2–L7 uses plain job descriptions, safe copy details, time estimates and
   await refresh(page, "jobs");
   await expect(row).toContainText("Stopped after 3 tries");
   await row.getByRole("button", { name: "Copy details" }).click();
-  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("JOB_FAILED: MEX couldn’t finish reading the source history.");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("JOB_FAILED: mex couldn’t finish reading the source history.");
   await row.getByRole("button", { name: "Try again" }).click();
-  await expect(row).toContainText("Waiting: acme/web");
+  await expect(row).toContainText("Waiting for acme/web to finish. Place 2 in line.");
   await expect(page.getByText(/tokens|\b(?:verdict|receipt|daemon|lease|lane)\b|\$\d/)).toHaveCount(0);
 });
 
@@ -484,6 +498,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     const data = await fixture(page);
     await page.setViewportSize({ width, height: 900 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
     await page.context().route(url => url.origin !== origin, route => route.abort("internetdisconnected"));
     const checkWidth = async (expected: number = width) => {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
@@ -497,7 +512,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
       data.sessions = variant !== "just-set-up";
       data.firstSession = !data.sessions;
       await open(page, variant === "all-repos" ? "/" : home);
-      await expect(page.getByRole("heading", { name: variant === "all-repos" ? "All repos" : api.name, exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { name: variant === "all-repos" ? "Workspace" : api.name, exact: true })).toBeVisible();
       await expect(page.getByText("Up to date", { exact: true })).toBeVisible();
       if (variant === "live") await expect(deepCard(page)).toBeVisible();
       if (variant === "finished") await expect(page.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
@@ -509,7 +524,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
       await expect(page.getByRole("heading", { name: "Speed", exact: true })).toBeVisible();
       await checkWidth();
       if (variant === "one-repo") {
-        const chart = page.getByRole("region", { name: "What MEX gave your agents, last 7 days" });
+        const chart = page.getByRole("region", { name: "What mex gave your agents, last 7 days" });
         const bar = chart.getByRole("button", { name: /given 47, held back 0/i });
         await bar.focus();
         await expect(page.getByRole("tooltip")).toContainText("47");
@@ -518,7 +533,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
         await chart.getByRole("button", { name: "Show as table" }).click();
         await expect(chart.getByRole("table", { name: "Daily agent activity" })).toBeVisible();
         await chart.getByRole("button", { name: "Show chart" }).click();
-        await expect(page.getByRole("region", { name: "What MEX knows" })).toContainText("Out of date, held back");
+        await expect(page.getByRole("region", { name: "What mex knows" })).toContainText("Out of date, held back");
         expect((await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze()).violations).toEqual([]);
       }
       await shot(page, `home-${variant}-${width}-${theme}`);
@@ -537,15 +552,15 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await page.evaluate(() => { document.body.style.zoom = "2"; });
     await checkWidth(720);
     await open(page, home);
-    await expect(page.getByRole("heading", { name: "Needs you", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Needs your attention", exact: true })).toBeVisible();
     await page.evaluate(() => { document.body.style.zoom = "2"; });
     await checkWidth(720);
     await page.getByRole("button", { name: "Open menu" }).click();
     const toggle = page.getByRole("button", { name: /Theme: System/ });
     await toggle.focus();
     await page.keyboard.press("Enter");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await page.keyboard.press("Enter");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   });
 }

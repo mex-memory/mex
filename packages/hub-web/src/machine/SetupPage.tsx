@@ -142,7 +142,7 @@ function RepoSetup({ project, repo, run, search, controls, disabled, live, refre
       {!run && <FreeFindings repo={repo} />}
       <SetupSteps deepOnly={!!run} disabled={disabled} repo={repo} search={search} setup={controls} />
       <SetupQuestions disabled={disabled} live={live} refresh={refresh} preview={controls}
-        groups={[{ id: repo.repoId, name: project.name, questions: repo.questions, waiting: run && setupInProgress(run) }]} />
+        groups={[{ id: repo.repoId, name: project.name, questions: repo.questions }]} />
       {!run && <SetupSummary project={project} repo={repo} />}
     </Fragment>
   );
@@ -168,7 +168,7 @@ function ConnectedSetup({ project, projects, search, live }: Scope & { live: Con
       {(feedback || issue || loaded && updatingSince) && (
         <p className={shared.muted} role="status">{feedback || issue || "Updating setup…"}</p>
       )}
-      {run && !repo?.missingCheckout && <SetupRunCard key={run.runId} run={run} live={live} />}
+      {run && !repo?.missingCheckout && <SetupRunCard key={run.runId} run={run} repo={repo ?? undefined} live={live} />}
       {canRepeat && project && repo && !repo.missingCheckout && <section className={styles.summary}>
         <div>
           <h2>Refresh this checkout</h2>
@@ -177,7 +177,7 @@ function ConnectedSetup({ project, projects, search, live }: Scope & { live: Con
         <Button type="button" variant="outline" disabled={pending || !!issue || live.events === "reconnecting"}
           onClick={() => rerun(project.kind === "folder")}>Run free setup again</Button>
       </section>}
-      {active && active.length > 0 && <Link className={shared.textLink} to={"/setup/quick" + search}>Open Quick setup <ArrowRight aria-hidden="true" /></Link>}
+      {active && active.length > 0 && <Link className={shared.textLink} to={"/setup/quick" + search}>Open Local scan <ArrowRight aria-hidden="true" /></Link>}
       {!loaded ? <PageRequestState name="Setup" error={query.isError} loading={!query.isError && !issue} retry={() => void query.refetch()} />
         : !project ? <SetupRepos projects={projects} repos={repos} search={search} />
         : repo ? <RepoSetup controls={controls} disabled={pending || !!issue} project={project} repo={repo} run={run || undefined} search={search} live={live}
@@ -198,7 +198,7 @@ export default function SetupPage({ project, projects, setup, live }: {
         action={project
           ? <Link className={shared.textLink} to={"/setup" + search}>Show every repo <ArrowRight aria-hidden="true" /></Link>
           : <Link className={frame.secondary} to={chooseHref(search)}>Add repo</Link>}
-        subtitle={project?.name ?? "All repos"}
+        subtitle={project?.name ?? "Workspace"}
         title="Setup"
       />
       {live ? <ConnectedSetup key={project?.id ?? "all"} live={live} project={project} projects={projects} search={search} />

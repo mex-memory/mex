@@ -57,7 +57,7 @@ for (const ui of ["terminal", "browser"] as const) {
       await expect(steps.getByRole("link", { name: "Run Deep analysis" })).toBeVisible();
 
       await page.goto(origin + repoPath);
-      const card = page.getByRole("region", { name: "Quick setup findings" });
+      const card = page.getByRole("region", { name: "Local scan findings" });
       await expect(card.getByRole("link", { name: "Run Deep analysis" })).toBeVisible();
       await card.getByRole("link", { name: "Run Deep analysis" }).click();
       await expect(page).toHaveURL(/deep/u);

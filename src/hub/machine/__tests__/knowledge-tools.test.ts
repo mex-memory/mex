@@ -28,7 +28,7 @@ const ORIGIN = "http://127.0.0.1:41923";
 const host = new URL(ORIGIN).host;
 const now = () => Date.parse("2026-11-25T12:00:00.000Z");
 const RULE = "# Testing\n\nRun `npm run test:legacy` before committing.\n";
-const MISSING_EVALUATOR = "A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.";
+const MISSING_EVALUATOR = "The native check evaluator is missing. Reinstall mex or set MEX_HOOK_BINARY.";
 const realHook = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && children.spawnSync("go", ["version"], { encoding: "utf8", windowsHide: true }).status === 0;
 let hookFolder: string | undefined, builtHook: Promise<string> | undefined;
 // The first test to need it pays for the Go build.

@@ -42,30 +42,30 @@ function uninstallPreview(dataSize: number): MachineUninstallPreview {
       },
       {
         id: "claude-tools", group: "Claude Code", path: claude, entry: "Tool hooks",
-        before: null, mexValue: "mex-hook claude-code · PreToolUse, PostToolUse, PostToolUseFailure, PostToolBatch", restores: "Remove 4 MEX entries",
+        before: null, mexValue: "mex-hook claude-code · PreToolUse, PostToolUse, PostToolUseFailure, PostToolBatch", restores: "Remove 4 mex entries",
       },
       {
         id: "claude-context", group: "Claude Code", path: claude, entry: "Prompt and context hooks",
-        before: null, mexValue: "mex-hook claude-code · UserPromptSubmit, PreCompact, PostCompact, SubagentStart, InstructionsLoaded", restores: "Remove 5 MEX entries",
+        before: null, mexValue: "mex-hook claude-code · UserPromptSubmit, PreCompact, PostCompact, SubagentStart, InstructionsLoaded", restores: "Remove 5 mex entries",
       },
       {
         id: "codex-session", group: "Codex", path: codex, entry: "Session hooks",
-        before: null, mexValue: "mex-hook codex · SessionStart, SessionEnd, Stop, SubagentStart", restores: "Remove 4 MEX entries",
+        before: null, mexValue: "mex-hook codex · SessionStart, SessionEnd, Stop, SubagentStart", restores: "Remove 4 mex entries",
       },
       {
         id: "codex-context", group: "Codex", path: codex, entry: "Prompt, tool and context hooks",
-        before: null, mexValue: "mex-hook codex · UserPromptSubmit, PreToolUse, PostToolUse, PreCompact, PostCompact", restores: "Remove 5 MEX entries",
+        before: null, mexValue: "mex-hook codex · UserPromptSubmit, PreToolUse, PostToolUse, PreCompact, PostCompact", restores: "Remove 5 mex entries",
       },
       {
         id: "codex-compaction", group: "Codex", path: "/work/storefront/.codex/config.toml", entry: "model_auto_compact_token_limit",
         before: "96000", mexValue: "128000", restores: "96000",
       },
       ...[
-        ["mex-hook", "Hook executable", "MEX 0.9.0 executable · 7.4 MB"],
-        ["mex-hook.cjs", "Fallback hook", "MEX 0.9.0 script · 18 KB"],
+        ["mex-hook", "Hook executable", "mex 0.9.0 executable · 7.4 MB"],
+        ["mex-hook.cjs", "Fallback hook", "mex 0.9.0 script · 18 KB"],
         ["launcher.json", "Launch configuration", "entry: /opt/homebrew/lib/node_modules/mex-agent/dist/cli.js"],
       ].map(([file, entry, mexValue]) => ({
-        id: file, group: "MEX runtime", path: bin + "/" + file, entry,
+        id: file, group: "mex runtime", path: bin + "/" + file, entry,
         before: null, mexValue, restores: "Remove file",
       })),
       ...[
@@ -73,7 +73,7 @@ function uninstallPreview(dataSize: number): MachineUninstallPreview {
         ["storefront-checkout", "/work/storefront-checkout/.git/info/exclude"],
         ["design-kit", "/work/design-kit/.git/info/exclude"],
       ].map(([id, path]) => ({
-        id, group: "Git exclude entries", path, entry: "MEX repo-start block",
+        id, group: "Git exclude entries", path, entry: "mex repo-start block",
         before: null, mexValue: "/.mex/*\n!/.mex/learned/\n!/.mex/handoffs/\n!/.mex/config.json\n!/.mex/sources.json\n!/.mex/native.json",
         restores: "Remove the repo-start block",
       })),
@@ -129,7 +129,7 @@ export function fixtureSettings(now: number, variant: FixtureVariant, projects: 
       },
       sharing: {
         mode: id === "storefront" ? "automatic" : "manual", source: shared ? "repo" : "policy",
-        disabledReason: shared ? undefined : "This repo hasn’t been shared with MEX.",
+        disabledReason: shared ? undefined : "This repo hasn’t been shared with mex.",
       },
       weekly: shared ? { nextRunAt: relative(id === "storefront" ? 7 : 9) } : null,
       power: { enabled: checkouts.some(({ state }) => state !== "off"), source: "checkout",
@@ -192,8 +192,8 @@ export function fixtureHealth(now: number, variant: FixtureVariant): MachineHeal
       ? { readable: false, code: "RECORD_DB_UNREADABLE", message: "The database file is damaged.", path: "/Users/sam/.mex/record.db", copies: [day(0), day(1), day(2)] }
       : { readable: true, copies: [day(0), day(1)] },
     checks: [
-      { id: "background", state: "ok", text: "MEX is running in the background" },
-      broken ? { id: "database", state: "fail", text: "MEX can’t read its database", action: { label: "Restore a copy", href: "/settings/health" } }
+      { id: "background", state: "ok", text: "mex is running in the background" },
+      broken ? { id: "database", state: "fail", text: "mex can’t read its database", action: { label: "Restore a copy", href: "/settings/health" } }
         : { id: "database", state: "ok", text: "Its database reads and writes fine" },
       { id: "claude-code", state: "ok", text: "Claude Code’s hooks are in place" },
       { id: "codex", state: "warn", text: "Codex’s hooks wait for your approval", action: { label: "How to approve", href: "/settings/agents/codex" } },
@@ -201,13 +201,13 @@ export function fixtureHealth(now: number, variant: FixtureVariant): MachineHeal
       { id: "disk", state: "ok", text: "Enough disk space (84 GB free)" },
     ],
     problems: [
-      { code: "deadline", agent: "Claude Code", meaning: "A hook ran out of time, so MEX skipped it", action: "If this keeps happening, run mex doctor", times: 3, last: at(2) },
-      { code: "locked", agent: "Codex", meaning: "The local record was locked, so MEX skipped the hook", action: "Your agent kept working. It usually clears on its own", times: 1, last: at(26) },
+      { code: "deadline", agent: "Claude Code", meaning: "A hook ran out of time, so mex skipped it", action: "If this keeps happening, run mex doctor", times: 3, last: at(2) },
+      { code: "locked", agent: "Codex", meaning: "The local record was locked, so mex skipped the hook", action: "Your agent kept working. It usually clears on its own", times: 1, last: at(26) },
     ],
     codes: [
-      { code: "deadline", meaning: "A hook ran out of time, so MEX skipped it", action: "If this keeps happening, run mex doctor" },
-      { code: "locked", meaning: "The local record was locked, so MEX skipped the hook", action: "Your agent kept working. It usually clears on its own" },
-      { code: "RECORD_DB_UNREADABLE", meaning: "MEX can’t read its database, or it failed its check", action: "Restore the latest daily copy" },
+      { code: "deadline", meaning: "A hook ran out of time, so mex skipped it", action: "If this keeps happening, run mex doctor" },
+      { code: "locked", meaning: "The local record was locked, so mex skipped the hook", action: "Your agent kept working. It usually clears on its own" },
+      { code: "RECORD_DB_UNREADABLE", meaning: "mex can’t read its database, or it failed its check", action: "Restore the latest daily copy" },
       { code: "INVALID_VALUE", meaning: "That value can’t be saved", action: "Choose one of the values offered" },
     ],
   };

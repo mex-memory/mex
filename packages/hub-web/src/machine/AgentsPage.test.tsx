@@ -30,8 +30,8 @@ describe("Agents fixtures", () => {
     expect(card("Claude Code").getByText("Found · version 2.6.1")).toBeVisible();
     expect(card("Claude Code").getByText("2 of 12 missing", { exact: false })).toBeVisible();
     const others = within(screen.getByRole("region", { name: "Other agents" }));
-    expect(others.getByRole("listitem", { name: "Cursor" })).toHaveTextContent("Found · support coming soon");
-    expect(others.getByRole("listitem", { name: "Kiro" })).toHaveTextContent("Not installed · support coming soon");
+    expect(others.getByRole("listitem", { name: "Cursor" })).toHaveTextContent("Found");
+    expect(others.getByRole("listitem", { name: "Kiro" })).toHaveTextContent("Not installed");
     expect(others.queryByRole("button")).not.toBeInTheDocument();
     expect(others.queryByRole("link")).not.toBeInTheDocument();
   });
@@ -45,17 +45,17 @@ describe("Agents fixtures", () => {
     expect(claude.getAllByText(/mex doctor hooks/)[0]).toBeVisible();
   });
 
-  it("T14/M4: shows where the settings live, a calm problems line linking to Health, and what MEX changed", async () => {
+  it("T14/M4: shows where the settings live, a calm problems line linking to Health, and what mex changed", async () => {
     const user = await openAgents();
     const claude = card("Claude Code");
     expect(claude.getByText("/Users/sam/.claude/settings.json")).toBeVisible();
     expect(claude.getByRole("link", { name: "1 problem" })).toHaveAttribute("href", "/settings/health?fixture=home");
     expect(claude.getByText(/your agent kept working/)).toBeVisible();
     expect(claude.getByText(/All in place · put back/)).toBeVisible();
-    await user.click(claude.getByText("What MEX changed in its settings"));
+    await user.click(claude.getByText("What mex changed in its settings"));
     expect(claude.getByText(/Nothing else in the file was touched/)).toBeVisible();
     await user.click(claude.getByText("Show the exact lines"));
-    expect(claude.getByLabelText("Exact lines MEX added for Claude Code")).toHaveTextContent("SessionStart");
+    expect(claude.getByLabelText("Exact lines mex added for Claude Code")).toHaveTextContent("SessionStart");
   });
 
   it("O6: an agent that isn't installed says so, links to how to install it, and offers Check again", async () => {
@@ -73,7 +73,7 @@ describe("Agents fixtures", () => {
     const claude = card("Claude Code");
     await user.click(claude.getByRole("button", { name: "Repair" }));
     const confirm = within(await screen.findByRole("alertdialog", { name: "Repair Claude Code" }));
-    expect(confirm.getByText(/MEX only changes its own hook entries/)).toBeVisible();
+    expect(confirm.getByText(/mex only changes its own hook entries/)).toBeVisible();
     const diff = confirm.getByRole("region", { name: "Diff for ~/.claude/settings.json" });
     expect(diff).toHaveTextContent("PreToolUse");
     expect(diff).toHaveTextContent("PostToolUse");
@@ -86,7 +86,7 @@ describe("Agents fixtures", () => {
     const hooks = within(screen.getByRole("region", { name: "Hooks" }));
     expect(hooks.getByText("12 of 12 installed")).toBeVisible();
     expect(hooks.getAllByText("Installed", { exact: true })).toHaveLength(12);
-    expect(within(screen.getByRole("region", { name: "Hooks put back" })).getByText(/dropped MEX’s hooks; put back/)).toBeVisible();
+    expect(within(screen.getByRole("region", { name: "Hooks put back" })).getByText(/dropped mex’s hooks; put back/)).toBeVisible();
   });
 
   it("sends a shell-dependent repair to the actual installer command", async () => {
@@ -104,7 +104,7 @@ describe("Agents fixtures", () => {
   it("O4: shows the Codex approval steps and never approves for the person", async () => {
     await openAgents();
     const codex = card("Codex");
-    expect(codex.getByText(/Codex runs them only after you approve them once/)).toBeVisible();
+    expect(codex.getByText(/Codex skips mex hooks until you approve them. Only you can grant approval/)).toBeVisible();
     expect(codex.getByText("Review hooks")).toBeVisible();
     expect(codex.getAllByText("/hooks")[0]).toBeVisible();
     expect(codex.getByRole("button", { name: "I approved them, check again" })).toBeDisabled();
@@ -114,7 +114,7 @@ describe("Agents fixtures", () => {
   it("groups written files and copies the chosen path", async () => {
     const user = await openAgents("/agents/claude-code?fixture=home");
     const clipboard = vi.spyOn(navigator.clipboard, "writeText");
-    const files = within(screen.getByRole("region", { name: "Files MEX wrote" }));
+    const files = within(screen.getByRole("region", { name: "Files mex wrote" }));
     expect(files.getByRole("heading", { name: "On this machine" })).toBeVisible();
     expect(files.getByRole("heading", { name: "In Storefront" })).toBeVisible();
     expect(files.getByText("Hidden from git")).toBeVisible();

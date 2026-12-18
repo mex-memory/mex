@@ -300,7 +300,7 @@ it("S5 rereads a changed branch and adds a note to the run", async () => {
   commit(path);
   await drain();
   const [run] = await list();
-  expect(run?.note).toBe("The repo changed during setup. MEX read the changed files again.");
+  expect(run?.note).toBe("The repo changed during setup. mex read the changed files again.");
   expect(run?.steps.find(step => step.kind === "rules")?.text).toContain("Found 1 command");
   expect(indexPaths(path, run!.repoId!)).toContain("new.ts");
   expect(readFactFile<CodeFactsFile>(writer.location, run!.repoId!, "code-facts.json")?.head).toBe(git(path, "rev-parse", "HEAD"));
@@ -508,7 +508,7 @@ it("M4 reports agent setup gaps when the native hooks cannot run", async () => {
   await start([{ path }]);
   await drain();
   expect((await list())[0]).toMatchObject({ state: "doneWithGaps", steps: [
-    { kind: "agents", state: "gaps", text: "MEX couldn't connect your agents" },
+    { kind: "agents", state: "gaps", text: "mex couldn't connect your agents" },
     expect.any(Object), expect.any(Object), expect.any(Object), expect.any(Object),
   ] });
 });
@@ -658,5 +658,5 @@ it("C4 locates a moved repo: checks it's the same repo, sets the new folder up a
 
   fs.mkdirSync(old);
   writer.db.prepare("INSERT INTO checkouts(project_id,path) VALUES(?,?)").run(repoId, from);
-  expect(await problem(await locate({ path: moved }))).toMatchObject({ status: 409, detail: "MEX can see this folder again. Reload the page." });
+  expect(await problem(await locate({ path: moved }))).toMatchObject({ status: 409, detail: "mex can see this folder again. Reload the page." });
 });

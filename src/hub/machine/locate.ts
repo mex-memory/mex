@@ -19,12 +19,12 @@ export function locateCheckout(writer: RecordWriter, repoId: string, body: unkno
   const { requestId, from, path } = parsed.data;
   const old = writer.db.prepare("SELECT path FROM checkouts WHERE project_id=? AND path=?").get(repoId, from);
   if (!old) throw locateProblem(404, "Folder already updated", "Reload the page to see this repo’s folders.");
-  if (existsSync(from)) throw locateProblem(409, "The folder is back", "MEX can see this folder again. Reload the page.");
+  if (existsSync(from)) throw locateProblem(409, "The folder is back", "mex can see this folder again. Reload the page.");
   const place = setupPlace(path, false);
   if (typeof place === "string") throw locateProblem(400, "Can’t use this folder", place);
   const project = writer.project(repoId);
   if (place.kind !== "git" || project?.kind !== "git") {
-    throw locateProblem(409, "Can’t match this folder", "Without Git, MEX can’t tell that it’s the same repo. Remove the repo, then add the new folder.");
+    throw locateProblem(409, "Can’t match this folder", "Without Git, mex can’t tell that it’s the same repo. Remove the repo, then add the new folder.");
   }
   if (projectIdentity(place.root).id !== repoId) {
     throw locateProblem(409, "A different repo", "That folder holds a different repo. Use Add repo to set it up.");

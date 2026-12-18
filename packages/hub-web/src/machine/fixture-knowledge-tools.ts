@@ -78,7 +78,7 @@ export function useFixtureKnowledgeTools(variant: FixtureVariant): KnowledgeTool
           : current.name === "packages" ? ["api", "billing", "ui"].map(name => row(current.path + "/" + name)) : [] };
     },
     async previewBrief(request) {
-      if (variant === "brief-failed") throw new Error("A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.");
+      if (variant === "brief-failed") throw new Error("The native check evaluator is missing. Reinstall mex or set MEX_HOOK_BINARY.");
       if (!isStorefront(request)) return brief([], undefined, { later: 0, heldBack: 0 });
       if (request.path) return brief([sample[0]!]);
       return request.agent === "claude-code" ? brief(sample, lane) : brief(sample.slice(0, 2));

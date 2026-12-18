@@ -47,10 +47,10 @@ function ConfirmAction({ pending, run, onClose, finalFocus }: {
         {repo && (
           <>
             <AlertDialogHeader>
-              <AlertDialogTitle>{clear ? `Clear the cache for ${repo.repo}?` : `Delete everything MEX keeps for ${repo.repo}?`}</AlertDialogTitle>
+              <AlertDialogTitle>{clear ? `Clear the cache for ${repo.repo}?` : `Delete everything mex keeps for ${repo.repo}?`}</AlertDialogTitle>
               <AlertDialogDescription>
                 {clear
-                  ? `This frees ${storageSize(repo.cacheBytes)}. MEX rebuilds the code map and file index, which takes a few minutes. Your knowledge stays.`
+                  ? `This frees ${storageSize(repo.cacheBytes)}. mex rebuilds the code map and file index. Your knowledge stays.`
                   : `${storageSize(repo.knowledgeBytes + repo.cacheBytes)}: ${repo.personalItems} personal ${repo.personalItems === 1 ? "item" : "items"}, session details, and its cache. This can’t be undone.`}
               </AlertDialogDescription>
             </AlertDialogHeader>
@@ -58,7 +58,7 @@ function ConfirmAction({ pending, run, onClose, finalFocus }: {
               <ul className={styles.consequences}>
                 {repo.deepAnalysisRunning && <li className={styles.warningNote}>Deep analysis is running for this repo. It stops first.</li>}
                 <li>Team rules committed to the repo stay. They belong to the team.</li>
-                <li>MEX stops working in this repo until you set it up again.</li>
+                <li>mex stops working in this repo until you set it up again.</li>
               </ul>
             )}
             {error && <p className={forms.error} role="alert">{error}</p>}
@@ -76,6 +76,33 @@ function ConfirmAction({ pending, run, onClose, finalFocus }: {
   );
 }
 
+function StorageBreakdown({ storage }: { storage: MachineStorage }) {
+  if (!storage.repos || !storage.totalBytes) return null;
+  const categories = [
+    { key: "knowledge", label: "Knowledge", bytes: storage.repos.reduce((sum, repo) => sum + repo.knowledgeBytes, 0) },
+    { key: "cache", label: "Cache", bytes: storage.repos.reduce((sum, repo) => sum + repo.cacheBytes, 0) },
+  ];
+  if (storage.mexBytes !== undefined) categories.push({ key: "shared", label: "mex files", bytes: storage.mexBytes });
+  const accounted = categories.reduce((sum, item) => sum + item.bytes, 0);
+  if (accounted > storage.totalBytes) return null;
+  if (accounted < storage.totalBytes) categories.push({ key: "other", label: "Other", bytes: storage.totalBytes - accounted });
+  return (
+    <div className={styles.breakdown}>
+      <div aria-hidden="true" className={styles.usageBar}>
+        {categories.map(item => <span data-part={item.key} key={item.key} style={{ flexGrow: item.bytes }} />)}
+      </div>
+      <dl>
+        {categories.map(item => (
+          <div key={item.key}>
+            <dt><span aria-hidden="true" data-part={item.key} />{item.label}</dt>
+            <dd>{storageSize(item.bytes)}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 function StorageTable({ storage, homePath, run }: { storage: MachineStorage; homePath: string; run?: RepoAction }) {
   const [pending, setPending] = useState<Pending | null>(null);
   const [notice, setNotice] = useState("");
@@ -87,19 +114,21 @@ function StorageTable({ storage, homePath, run }: { storage: MachineStorage; hom
     setPending({ repo, action });
   };
   return (
-    <SettingsSection icon={Archive} id="storage" title={`${storage.partial ? "At least " : ""}${storageSize(total)} used by MEX`}>
-      <p className={styles.sectionLead}>In <code>{homePath}</code></p>
+    <SettingsSection icon={Archive} id="storage" title={`${storage.partial ? "At least " : ""}${storageSize(total)} used by mex`}>
+      <p className={styles.storagePath}>Local data folder <code>{homePath}</code></p>
+      {storage.partial && <p className={styles.sectionNote}>Some files couldn’t be measured. Totals include only the files mex could read.</p>}
+      <StorageBreakdown storage={storage} />
       <div aria-label="Space used per repo" className={styles.tableScroll} role="region" tabIndex={0}>
-        <table className={styles.storageTable}>
+        <table className={styles.storageTable + " " + styles.repoStorage}>
           <caption className={shared.srOnly}>Space used per repo</caption>
           <thead><tr><th scope="col">Repo</th><th scope="col">Knowledge</th><th scope="col">Cache</th><th scope="col">Total</th><th scope="col"><span className={shared.srOnly}>Actions</span></th></tr></thead>
           <tbody>
             {repos.map(repo => (
               <tr key={repo.repoId}>
                 <th scope="row">{repo.repo}</th>
-                <td>{storageSize(repo.knowledgeBytes)}</td>
-                <td>{storageSize(repo.cacheBytes)}</td>
-                <td>{storageSize(repo.knowledgeBytes + repo.cacheBytes)}</td>
+                <td data-label="Knowledge">{storageSize(repo.knowledgeBytes)}</td>
+                <td data-label="Cache">{storageSize(repo.cacheBytes)}</td>
+                <td data-label="Total">{storageSize(repo.knowledgeBytes + repo.cacheBytes)}</td>
                 <td className={styles.tableActions}>
                   <Button aria-haspopup="dialog" aria-label={`Clear cache for ${repo.repo}`} disabled={!run || repo.cacheBytes === 0}
                     onClick={(event) => open(repo, "clearCache", event.currentTarget)} size="sm" type="button" variant="outline">Clear cache</Button>
@@ -108,15 +137,15 @@ function StorageTable({ storage, homePath, run }: { storage: MachineStorage; hom
                 </td>
               </tr>
             ))}
-            {repos.length === 0 && <tr><td colSpan={5}>No repo has data yet.</td></tr>}
-            {storage.mexBytes !== undefined && <tr><th scope="row">MEX itself</th><td colSpan={2}>Database, hook records and settings</td><td>{storageSize(storage.mexBytes)}</td><td /></tr>}
+            {repos.length === 0 && <tr><td colSpan={5}>{storage.partial || !storage.repos ? "Per-repo storage is unavailable." : "No repo has data yet."}</td></tr>}
+            {storage.mexBytes !== undefined && <tr><th scope="row">mex files</th><td colSpan={2}>Database, settings and hook records</td><td data-label="Total">{storageSize(storage.mexBytes)}</td><td /></tr>}
           </tbody>
-          <tfoot><tr><th scope="row">Total</th><td colSpan={2} /><td>{storageSize(total)}</td><td /></tr></tfoot>
+          <tfoot><tr><th scope="row">Total</th><td colSpan={2} /><td>{storage.partial && "At least "}{storageSize(total)}</td><td /></tr></tfoot>
         </table>
       </div>
       <dl className={styles.storageTerms}>
-        <div><dt>Cache</dt><dd>The code map and file index. Clearing it is safe; MEX rebuilds it in a few minutes.</dd></div>
-        <div><dt>Knowledge</dt><dd>Personal items, session details and MEX’s records for the repo. Deleting it can’t be undone.</dd></div>
+        <div><dt>Cache</dt><dd>The code map and file index. Clearing it is safe. mex rebuilds it automatically.</dd></div>
+        <div><dt>Knowledge</dt><dd>Personal items, session details and mex’s records for the repo. Deleting it can’t be undone.</dd></div>
       </dl>
       <p className={styles.sectionNote}>Session details are kept for {storage.retention.captureDays} days, up to {storage.retention.captureMegabytes} MB.</p>
       <ConfirmAction finalFocus={() => trigger.current ?? false} onClose={(message) => { setPending(null); if (message) setNotice(message); }}
@@ -133,8 +162,8 @@ export default function StoragePage({ preview, live }: { preview?: SettingsPrevi
   const run = preview ? preview.repoAction : live ? actions.repoAction : undefined;
   return (
     <div className={styles.page}>
-      <HubPageHeader level={2} subtitle="How much space MEX uses, and what you can free." title="Storage" />
-      {source ? <StorageTable homePath={source.settings.about.homePath} run={run} storage={source.settings.storage} />
+      <HubPageHeader level={2} subtitle="Manage local files and clear caches by repo." title="Storage" />
+      {source ? <StorageTable homePath={source.settings.about.homePath} run={!preview && connected.readOnly ? undefined : run} storage={source.settings.storage} />
         : <PageRequestState name="Settings" {...connected.load} />}
     </div>
   );

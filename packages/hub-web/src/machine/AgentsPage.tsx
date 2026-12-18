@@ -1,6 +1,6 @@
 import type { MachineHookGuard, MachineHookGuardActivity, MachineHookGuardNeed, MachineOtherAgent } from "@mex/hub-contracts/machine";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRight, CircleCheck, CircleMinus, Plug, ShieldAlert, TriangleAlert } from "lucide-react";
+import { ArrowRight, Bot, CircleCheck, CircleMinus, Plug, ShieldAlert, TriangleAlert } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button } from "../components/primitives/button";
@@ -24,7 +24,7 @@ const INSTALL_LINKS: Record<MachineAgent["id"], string> = {
   "claude-code": "https://docs.anthropic.com/en/docs/claude-code/setup",
   codex: "https://developers.openai.com/codex/cli",
 };
-const intro = "MEX works through your coding agents’ hooks. It watches them and puts them back if something removes them.";
+const intro = "Hooks connect your coding agents to mex. If a hook is removed, mex checks whether it can restore it.";
 const DAY_MS = 86_400_000;
 
 type Pill = { label: string; tone: "good" | "warn" | "off"; icon: typeof CircleCheck };
@@ -81,22 +81,22 @@ function hooksLine(agent: MachineAgent, restored?: MachineHookGuardActivity) {
   return restored ? <>{base} · put back {formatLocalClock(new Date(restored.at))}</> : base;
 }
 
-/** "What MEX changed": a plain summary, then the exact lines MEX added and nothing else from the file. */
+/** "What mex changed": a plain summary, then the exact lines mex added and nothing else from the file. */
 function WhatMexChanged({ agent }: { agent: MachineAgent }) {
   const installed = agent.hooks.events.filter(({ status }) => status === "installed").map(({ name }) => name);
   if (!agent.mexLines?.length && !installed.length) return null;
   return (
     <details className={styles.changes}>
-      <summary>What MEX changed in its settings</summary>
+      <summary>What mex changed in its settings</summary>
       <pre className={styles.changeSummary}>
         <span className={styles.added}>{`+ ${installed.length} hook${installed.length === 1 ? "" : "s"}: ${installed.join(", ")}\n`}
-          {"+ Each runs MEX’s hook program, gives up after 10 s, and never stops your agent.\n"}</span>
+          {"+ Each runs mex’s hook program, gives up after 10 s, and never stops your agent.\n"}</span>
         <span className={styles.unchanged}>{"  Nothing else in the file was touched. A copy from before is kept."}</span>
       </pre>
       {agent.mexLines?.length ? (
         <details className={styles.exactLines}>
           <summary>Show the exact lines</summary>
-          <pre aria-label={"Exact lines MEX added for " + agent.name} tabIndex={0}>{agent.mexLines.map(line => "+ " + line).join("\n")}</pre>
+          <pre aria-label={"Exact lines mex added for " + agent.name} tabIndex={0}>{agent.mexLines.map(line => "+ " + line).join("\n")}</pre>
         </details>
       ) : null}
     </details>
@@ -122,7 +122,7 @@ function CheckAgain({ live, label, name }: { live?: ControlConnection; label: st
       onClick={() => { if (!check.isPending) check.mutate(); }}>{label}</Button>
     {check.isPending && <p className={shared.muted} role="status">Checking {name}…</p>}
     {check.isError && <p role="status" className={styles.errorNote}>Couldn’t check. Try again, or run <code>mex doctor</code>.</p>}
-    {!live && <p className={shared.muted}>Check again from your MEX dashboard.</p>}
+    {!live && <p className={shared.muted}>Check again in the live dashboard.</p>}
   </>;
 }
 
@@ -153,7 +153,7 @@ export function AgentCard({ agent, question, answered, restored, live, onRepair,
     <article aria-labelledby={"agent-" + agent.id} className={styles.card} data-agent-state={agent.state} data-tone={pill.tone} ref={card}>
       <header className={styles.cardHeader}>
         <div>
-          <h2 id={"agent-" + agent.id}>{agent.name}</h2>
+          <h2 id={"agent-" + agent.id}><Bot aria-hidden="true" />{agent.name}</h2>
           <p className={styles.sub}>{subtitle(agent)}</p>
         </div>
         <StatePill pill={pill} />
@@ -168,14 +168,14 @@ export function AgentCard({ agent, question, answered, restored, live, onRepair,
         <HookAnswerNote action={answered.action} className={styles.actionsRow} />
       </>}
       {agent.state === "notFound" ? <>
-        <p className={styles.body}>{agent.name} isn’t installed on this computer. Install it, then check again. MEX connects it right away.</p>
+        <p className={styles.body}>{agent.name} isn’t installed on this computer. Install it, then check again. mex connects it right away.</p>
         <div className={styles.actionsRow}>
           <a className={styles.primaryLink} href={INSTALL_LINKS[agent.id]} rel="noreferrer" target="_blank">How to install {agent.name}</a>
           <CheckAgain live={live} label="Check again" name={agent.name} />
         </div>
       </> : <>
         {agent.state === "needsApproval" && <>
-          <p className={styles.body}>MEX added its hooks, but Codex runs them only after you approve them once. Until then Codex skips them. MEX can’t approve for you.</p>
+          <p className={styles.body}>Codex skips mex hooks until you approve them. Only you can grant approval.</p>
           <ol className={styles.steps}>
             <li>In the Codex terminal, type <code>/hooks</code>. In the Codex app, click <strong>Review hooks</strong> beside the message box.</li>
             <li>Approve the hooks named <code>mex-hook</code>.</li>
@@ -192,14 +192,14 @@ export function AgentCard({ agent, question, answered, restored, live, onRepair,
         <dl className={styles.facts}>
           <div><dt>Hooks</dt><dd>{question?.code === "hooks-stopped" ? "No recent signal" : hooksLine(agent, restored)}</dd></div>
           <div><dt>Last session</dt><dd>{agent.lastFiredAt ? <AgentTime at={agent.lastFiredAt} /> : "None yet"}</dd></div>
-          <div><dt>Its settings</dt><dd>{agent.settingsPath ? <code>{agent.settingsPath}</code> : "Couldn’t find its settings folder"}</dd></div>
+          <div><dt>Settings file</dt><dd>{agent.settingsPath ? <code>{agent.settingsPath}</code> : "Couldn’t find its settings folder"}</dd></div>
           <div><dt>Problems this week</dt><dd>{question && !problems ? asked?.category : problems
             ? <><Link to={HEALTH_PATH + search}>{problems} {problems === 1 ? "problem" : "problems"}</Link> · your agent kept working</> : "None"}</dd></div>
         </dl>
         {agent.homes && agent.homes.length > 1 && (
           <div className={styles.homes}>
             <h3>Settings folders</h3>
-            <p className={shared.muted}>Each terminal can point {agent.name} at its own folder. MEX checks every one it installed into.</p>
+            <p className={shared.muted}>Each terminal can point {agent.name} at its own folder. mex checks every one it installed into.</p>
             <ul>{agent.homes.map(item => (
               <li key={item.path}><code>{item.path}</code>
                 <span>{item.installed === item.total ? "All in place" : `${item.total - item.installed} of ${item.total} missing`}{item.current ? " · this dashboard’s" : ""}</span>
@@ -225,12 +225,12 @@ function OtherAgents({ agents }: { agents: readonly MachineOtherAgent[] }) {
   return (
     <section aria-labelledby="other-agents" className={styles.others}>
       <h2 id="other-agents">Other agents</h2>
-      <p className={shared.muted}>Support for these is coming. MEX already looks for them so you’ll know when one is ready.</p>
+      <p className={shared.muted}>mex checks whether these agents are installed. It can’t connect to them yet.</p>
       <ul className={styles.otherGrid}>
         {agents.map(agent => (
           <li key={agent.id} aria-label={agent.name}>
-            <span className={styles.otherName}>{agent.name}</span>
-            <span className={shared.muted}>{agent.found ? "Found" : "Not installed"} · support coming soon</span>
+            <span className={styles.otherName}>{agent.found && <CircleCheck aria-hidden="true" />}{agent.name}</span>
+            <span className={shared.muted}>{agent.found ? "Found" : "Not installed"}</span>
           </li>
         ))}
       </ul>
@@ -369,11 +369,11 @@ function AgentsView({ preview, load, issue, pathWarning, updating, live }: {
         {updating && <p className={shared.muted} role="status">Updating agent status…</p>}
         {issue && <p className={shared.muted} role="status">{issue}</p>}
         {pathWarning && (
-          <aside aria-label="MEX on PATH" className={styles.approval}>
+          <aside aria-label="mex on PATH" className={styles.approval}>
             <TriangleAlert aria-hidden="true" />
             <div>
               <h2>Another mex is first on PATH</h2>
-              <p>Your agents’ hooks run MEX from <code>{pathWarning.hubEntry}</code>, but typing <code>mex</code> runs the first one below. Remove the others, or run <code>mex install</code> from the one you want.</p>
+              <p>Your agents’ hooks run mex from <code>{pathWarning.hubEntry}</code>, but typing <code>mex</code> runs the first one below. Remove the others, or run <code>mex install</code> from the one you want.</p>
               <ol>{pathWarning.paths.map(path => <li key={path}><code>{path}</code></li>)}</ol>
             </div>
           </aside>

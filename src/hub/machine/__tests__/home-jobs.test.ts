@@ -435,7 +435,7 @@ describe("machine Hub Jobs", () => {
     const jobs = async () => Object.fromEntries(MachineJobsSchema.parse(await (await request("/jobs")).json()).map(job => [job.id, job]));
     const first = await jobs();
     expect(first.running).toMatchObject({ agent: "Claude Code", startedByYou: true, resumed: true, progress: { completed: 128, total: 212 }, progressUnit: "pull requests", result: { count: 14 } });
-    expect(first.queued.wait).toMatchObject({ reason: expect.stringMatching(/acme\/web finishes in about \d+ min \(estimate\)/u), position: 2 });
+    expect(first.queued.wait).toMatchObject({ reason: "Waiting for acme/web to finish.", position: 2 });
     seedJob("weekly", "waiting", { kind: "learn-deeper-weekly", projectId: web.id, reason: "Waiting for agent sessions to go idle" });
     for (const [reason, visible] of [
       ["Sign in to the selected agent", /Sign in to the selected agent/u],
@@ -532,21 +532,21 @@ describe("machine Hub Jobs", () => {
     expect(byId.gaps).toMatchObject({ state: { phase: "doneWithGaps" }, result: { verb: "Checked", count: 5 } });
     expect(byId.cancelled.state).toEqual({ phase: "stopped" });
     expect(byId.cancelled.result).toBeUndefined();
-    expect(byId.failed.state).toEqual({ phase: "failed", cause: "MEX couldn’t finish the last step.", identicalFailures: 3 });
+    expect(byId.failed.state).toEqual({ phase: "failed", cause: "mex couldn’t finish the last step.", identicalFailures: 3 });
   });
 
   it("names small background jobs plainly and says why one waits or failed", async () => {
     const repo = project("repo");
     const reasons: [string, string][] = [
-      [new ModelWaitError("fallback").message, "MEX can’t see how much you use Codex, so it does only a little background work each week. This continues by itself."],
-      [new ModelWaitError("cap").message, "MEX reached the limit for its own AI use. This continues by itself."],
+      [new ModelWaitError("fallback").message, "mex can’t see how much you use Codex, so it does only a little background work each week. This continues by itself."],
+      [new ModelWaitError("cap").message, "mex reached the limit for its own AI use. This continues by itself."],
       [new ModelWaitError("usage-window").message, "Waiting for Codex’s usage limit to reset."],
-      [new ModelWaitError("queue").message, "Waiting for other MEX work to finish."],
-      [new ModelRunError("authentication").message, "Sign in to Codex so MEX can continue."],
+      [new ModelWaitError("queue").message, "Waiting for other mex work to finish."],
+      [new ModelRunError("authentication").message, "Sign in to Codex so mex can continue."],
       [new ModelRunError("usage_limit").message, "Waiting for Codex’s usage limit to reset."],
-      [new ModelRunError("launch").message, "MEX couldn’t start Codex. It will try again."],
+      [new ModelRunError("launch").message, "mex couldn’t start Codex. It will try again."],
       [new BackgroundAgentsDisabledError("codex").message, "Background AI work is off."],
-      ["Waiting: private detail /tmp/secret", "MEX will try again when work can continue."],
+      ["Waiting: private detail /tmp/secret", "mex will try again when work can continue."],
     ];
     reasons.forEach(([reason], index) => seedJob(`wait${index}`, "waiting", { kind: "filter", reason }));
     seedJob("failed", "failed", { kind: "judge", reason: new ModelRunError("failed").message, failures: 3 });

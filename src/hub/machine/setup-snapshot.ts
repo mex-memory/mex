@@ -182,7 +182,7 @@ export function readRepoSetup(
   if (learningDismissed(reader, repoId)) repo.learnDeeper = { state: "skipped" };
   else if (target.run && target.run.caller !== "script") {
     if (!target.enabled || env.MEX_OFF === "1") {
-      repo.learnDeeper = { state: "unavailable", reason: "MEX is off here. Run `mex on` in the terminal." };
+      repo.learnDeeper = { state: "unavailable", reason: "mex is off here. Run `mex on` in the terminal." };
     } else if (target.kind === "folder" && !target.checkout.provisional) repo.learnDeeper = { state: "no-review-remote" };
     else repo.offerRevision = setupOfferRevision(target);
   }

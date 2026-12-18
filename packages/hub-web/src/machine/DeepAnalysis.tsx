@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { MachineDeepRun, MachineProject } from "@mex/hub-contracts/machine";
-import { ArrowRight, BookOpen, Check, CircleHelp, CircleMinus, Clock, GitPullRequest, ScanLine } from "lucide-react";
+import { ArrowRight, BookOpen, Check, CircleHelp, CircleMinus, GitPullRequest, ScanLine } from "lucide-react";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -10,7 +10,7 @@ import {
 import type { MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { HubProblemError, postJobAction } from "./api";
 import type { ControlConnection } from "./data";
-import { analysisResultDetail, analysisResultTitle, deepOfferHref, minutesText } from "./deep-analysis-links";
+import { analysisResultDetail, analysisResultTitle, deepOfferHref } from "./deep-analysis-links";
 import { jobHash } from "./job-links";
 import { JobStateBadge } from "./JobStatus";
 import { dashboardPath } from "./routes";
@@ -29,12 +29,11 @@ const ruleStates = {
 };
 
 function Progress({ run, compact, children }: { run: MachineDeepRun; compact?: boolean; children?: React.ReactNode }) {
-  const { state, progress, stage, current, seconds } = run;
+  const { state, progress, stage, current } = run;
   const active = state === "running" && !run.wait;
   const Icon = current?.subject.startsWith("PR #") ? GitPullRequest : BookOpen;
   return <>
-    {active && !compact && <div className={styles.phaseHeading}><strong>{stage ?? "Starting Deep analysis"}</strong>
-      {seconds !== undefined && <span><Clock aria-hidden="true" /> {minutesText(seconds)} left <span className={controls.estimate}>estimate</span></span>}</div>}
+    {active && !compact && <strong className={styles.phaseHeading}>{stage ?? "Starting Deep analysis"}</strong>}
     {(progress || children) && <div className={styles.count}>
       {progress?.total ? <progress aria-label={`${progress.unit} progress`} max={progress.total} value={progress.done} /> : null}
       {progress && !compact && <p>{progress.done.toLocaleString()}{progress.total === undefined ? "" : ` of ${progress.total.toLocaleString()}`} {progress.unit} read</p>}
@@ -47,10 +46,7 @@ function Progress({ run, compact, children }: { run: MachineDeepRun; compact?: b
 function statusOf(run: MachineDeepRun) {
   if (run.pending === "pause") return "Pausing after this batch.";
   if (run.pending === "cancel") return "Stopping and removing the rules added by this run.";
-  if (run.wait?.ahead) {
-    const { name, seconds } = run.wait.ahead;
-    return `Waiting: ${name} ${seconds ? `finishes in ${minutesText(seconds).toLowerCase()} (estimate)` : "runs first"}.`;
-  }
+  if (run.wait?.ahead) return `Waiting for ${run.wait.ahead.name} to finish.`;
   if (run.wait) return run.wait.reason;
   if (run.error) return run.error;
   return run.state === "queued" ? "Queued to start." : run.state === "running" ? run.stage ?? "Starting Deep analysis" : "";
@@ -86,7 +82,7 @@ export function DeepStopDialog({ open, afterBatch, onOpenChange, onConfirm, init
       <AlertDialogHeader>
         <AlertDialogTitle>Stop Deep analysis?</AlertDialogTitle>
         <AlertDialogDescription>Stopping removes the rules this run added from Knowledge and your agents’ rule files.
-          {afterBatch && " MEX will stop after the current batch."}</AlertDialogDescription>
+          {afterBatch && " mex will stop after the current batch."}</AlertDialogDescription>
       </AlertDialogHeader>
       <AlertDialogFooter>
         <AlertDialogCancel ref={initialFocus}>Keep running</AlertDialogCancel>
@@ -136,7 +132,7 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
     try {
       const key = crypto.randomUUID();
       await retryKnowledgeBusy(() => postJobAction(run.id, kind, run.state, live.csrfToken, key),
-        () => setMessage("MEX is busy, retrying…"));
+        () => setMessage("mex is busy, retrying…"));
       setMessage("");
     } catch (error) {
       live.reportDataError(error);
@@ -157,15 +153,12 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
   const outcome = run.outcome;
   const heading = done ? analysisResultTitle(run) : compact && run.state === "running" && !run.wait ? "Deep analysis is learning your team’s rules" : "Deep analysis";
   const note = busy === "stop" ? "Stopping and removing the rules added by this run."
-    : busy === "pause" ? "Pausing after this batch." : busy ? "Asking MEX to continue…" : "";
+    : busy === "pause" ? "Pausing after this batch." : busy ? "Asking mex to continue…" : "";
   const example = run.rules.find(rule => rule.status === "trial");
   const total = rulesFound ?? run.rules.filter(rule => rule.status === "trial").length;
   return <article className={styles.livePage} aria-label="Deep analysis">
     <HubPageHeader level={2} title={heading} titleRef={title} subtitle={compact && !showRepo ? "" : project.name}
-      action={compact
-        ? run.state === "running" && !run.wait && run.seconds !== undefined &&
-          <span className={controls.muted}>about {Math.max(1, Math.ceil(run.seconds / 60))} min left (estimate)</span>
-        : <Link className={controls.textButton} to={dashboardPath("jobs", project.id) + search + jobHash(run.id)}>View job <ArrowRight aria-hidden="true" /></Link>} />
+      action={!compact && <Link className={controls.textButton} to={dashboardPath("jobs", project.id) + search + jobHash(run.id)}>View job <ArrowRight aria-hidden="true" /></Link>} />
     <section className={styles.runCard} aria-label="Run status">
       {!compact && <div className={styles.runTop}>
         <JobStateBadge phase={phase}>{run.state === "done with gaps" ? "Finished with gaps" : done ? "Finished" : isStopped ? "Stopped" : run.wait?.ahead ? "Waiting in line" : {
@@ -200,7 +193,7 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
       </div>}
     </section>
     {!compact && !!shownRules.length && <section aria-label="Rules from this run">
-      <h3>{done ? "Rules from this run" : "Rules as MEX finds them"}</h3>
+      <h3>{done ? "Rules from this run" : "Rules as mex finds them"}</h3>
       <RuleRows rows={shownRules} repoId={project.id} search={search} />
     </section>}
     {!compact && done && !!run.questions.length && <section aria-label="Questions for you">

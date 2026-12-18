@@ -34,7 +34,7 @@ function Hooks({ hooks }: Pick<MachineAgent, "hooks">) {
           <span>{installed} of {events.length} installed</span>
         )}
       </header>
-      {!canVerify && <p className={styles.panelNote}>MEX couldn’t read this agent’s settings, so it can’t check the hooks.</p>}
+      {!canVerify && <p className={styles.panelNote}>mex couldn’t read this agent’s settings, so it can’t check the hooks.</p>}
       {events.length > 0 && (
         <ul className={styles.hookRows} role="list">
           {events.map(({ name, status }) => {
@@ -61,7 +61,7 @@ function AgentFiles({ files }: Pick<MachineAgent, "files">) {
   }
   return (
     <section aria-labelledby="agent-files" className={styles.panel}>
-      <header className={styles.panelHeader}><h3 id="agent-files">Files MEX wrote</h3></header>
+      <header className={styles.panelHeader}><h3 id="agent-files">Files mex wrote</h3></header>
       {files.length === 0 && <p className={styles.panelNote}>No files recorded for this agent.</p>}
       {[...groups].map(([repo, items]) => (
         <div className={styles.fileGroup} key={repo ?? "machine"}>
@@ -92,7 +92,7 @@ export function HookActivity({ activity }: { activity: readonly MachineHookGuard
   return (
     <section aria-labelledby="agent-activity" className={styles.panel}>
       <header className={styles.panelHeader}><h3 id="agent-activity">Hooks put back</h3></header>
-      {activity.length === 0 ? <p className={styles.panelNote}>MEX hasn’t had to put these hooks back.</p> : (
+      {activity.length === 0 ? <p className={styles.panelNote}>mex hasn’t had to put these hooks back.</p> : (
         <ul className={styles.errorRows} role="list">
           {activity.slice(0, 10).map(item => (
             <li key={item.id}><span>{restoreLine(item, date => formatLocalClock(date))}</span>

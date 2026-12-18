@@ -24,7 +24,7 @@ export function reviewAttention(projects: readonly MachineProject[], agents?: re
     const missing = repo.checkouts.filter(checkout => !checkout.exists);
     return missing.length ? [{
       type: "missing", repo, key: "missing:" + repo.id, category: "Repo folder missing",
-      claim: `MEX can’t find a folder for ${repo.name}.`,
+      claim: `mex can’t find a folder for ${repo.name}.`,
       reason: `Folder not found at ${missing[0].path}. Reconnect the drive or open repo settings.`,
     }] : [];
   });

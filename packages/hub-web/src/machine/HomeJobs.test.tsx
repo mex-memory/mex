@@ -55,10 +55,11 @@ function liveHub(path = "/", overview?: HomeOverview) {
   const getJobs = vi.fn(async () => Response.json(fixture.jobs));
   const postAction = vi.fn(async (_path: string, _init?: RequestInit) => problem(500));
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit): Promise<Response> => {
-    if (url === "/api/v1/review") return Response.json(fixture.review ?? { total: 0, byRepo: {}, cards: [], nextCursor: null, oldest: null });
+    if (url === "/api/v1/review" || url.startsWith("/api/v1/review?repo=")) return Response.json(fixture.review ?? { total: 0, byRepo: {}, cards: [], nextCursor: null, oldest: null });
     if (url.startsWith("/api/v1/review/cards/")) return Response.json(fixture.review?.cards.find(({ key }) => key === decodeURIComponent(url.split("/").at(-1)!)));
     if (url.startsWith("/api/v1/sessions?")) return Response.json({ sessions: [] });
-    if (url === "/api/v1/usage") return Response.json({
+    if (url.startsWith("/api/v1/setup?repo=")) return Response.json({ repo: null });
+    if (url === "/api/v1/usage" || url.startsWith("/api/v1/usage?repo=")) return Response.json({
       asOf: fixture.overview.generatedAt, limitPercent: 3, percent: null, jobs: [], estimated: false,
       weeks: fixture.overview.activity.slice(0, 4).map(({ day }) => ({ from: day, percent: null })),
     });
@@ -67,7 +68,7 @@ function liveHub(path = "/", overview?: HomeOverview) {
     if (url.includes("/actions")) return postAction(url, init);
     if (url === "/api/v1/agents") return Response.json({ agents: [] });
     if (url === "/api/v1/jobs") return getJobs();
-    if (url.startsWith("/api/v1/repos/") && url.endsWith("/deep-analysis")) return Response.json({ run: null });
+    if (url.startsWith("/api/v1/repos/") && url.includes("/deep-analysis")) return Response.json({ run: null });
     if (url === "/api/v1/session") return getSession();
     if (url === "/api/v1/session/heartbeat") return new Response(null, { status: 204 });
     if (url === "/api/v1/projects") return Response.json({ projects: fixture.projects });
@@ -89,6 +90,48 @@ afterEach(() => {
 });
 
 describe("live Home and Jobs", () => {
+  it("shows only reported progress for each repository and links to the matching analysis", async () => {
+    const { getJobs } = liveHub();
+    getJobs.mockResolvedValueOnce(Response.json([
+      { id: "index", repoId: "storefront", kind: "file-index", label: "Indexing", state: { phase: "done" },
+        result: { count: 548, verb: "Mapped", unit: "file" } },
+      { id: "analysis", repoId: "storefront", kind: "learn-deeper", label: "Deep analysis", state: { phase: "running" },
+        progressUnit: "pull requests" },
+    ]));
+    const table = within(await screen.findByRole("table", { name: "Repositories" }));
+    expect(await table.findByText("548 files indexed")).toHaveAttribute("href", "/repos/storefront/setup");
+    expect(table.getByText("Reading reviews")).toHaveAttribute("href", "/repos/storefront/activity/deep-analysis?job=analysis");
+    expect(table.getByRole("link", { name: /View details · Deep analysis for Design kit/ })).toHaveAttribute("href", "/repos/design-kit/activity/deep-analysis");
+  });
+
+  it("backs out of a direct repository link without leaving the dashboard", async () => {
+    const user = userEvent.setup();
+    liveHub("/repos/storefront/activity/jobs");
+    const back = () => screen.findByRole("button", { name: "Back" });
+    await screen.findByRole("heading", { name: "Now" });
+    await user.click(await back());
+    await screen.findByRole("heading", { name: "Storefront", level: 1 });
+    await user.click(await back());
+    await screen.findByRole("heading", { name: "Workspace", level: 1 });
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  });
+
+  it("retraces scope changes without looping back to the previous repository", async () => {
+    const user = userEvent.setup();
+    liveHub();
+    const back = () => screen.findByRole("button", { name: "Back" });
+    const table = within(await screen.findByRole("table", { name: "Repositories" }));
+    await user.click(table.getByRole("link", { name: "Storefront" }));
+    await user.click(await screen.findByRole("button", { name: "Repo switcher: Storefront" }));
+    await user.click(screen.getByRole("menuitem", { name: "Design kit" }));
+    await screen.findByRole("heading", { name: "Design kit", level: 1 });
+    await user.click(await back());
+    await screen.findByRole("heading", { name: "Storefront", level: 1 });
+    await user.click(await back());
+    await screen.findByRole("heading", { name: "Workspace", level: 1 });
+    expect(screen.queryByRole("button", { name: "Back" })).toBeNull();
+  });
+
   it("shows Home loading and Retry, then keeps the last result if a live refetch fails", async () => {
     const user = userEvent.setup();
     const api = liveHub();
@@ -147,11 +190,11 @@ describe("live Home and Jobs", () => {
 
   it("closes the stream and re-links after an unauthorized reconnect", async () => {
     const api = liveHub();
-    await screen.findByRole("heading", { name: "All repos" });
+    await screen.findByRole("heading", { name: "Workspace" });
     const [stream] = MockEventSource.instances;
     api.getSession.mockResolvedValueOnce(problem(401));
     act(() => stream.disconnect());
-    expect(await screen.findByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Open mex from the terminal" })).toBeVisible();
     expect(stream.close).toHaveBeenCalledTimes(1);
   });
 
@@ -204,7 +247,7 @@ describe("live Home and Jobs", () => {
     api.postAction.mockImplementationOnce(() => new Promise((resolve) => { settle = resolve; }));
     await user.click(resume);
     expect(resume).toBeDisabled();
-    expect(resume).toHaveAccessibleDescription("Asking MEX to continue…");
+    expect(resume).toHaveAccessibleDescription("Asking mex to continue…");
     act(() => settle(problem(500)));
     expect(await row.findByText("Couldn’t update this job. Try again.")).toBeVisible();
     expect(resume).toBeEnabled();

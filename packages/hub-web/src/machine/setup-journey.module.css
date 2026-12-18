@@ -26,7 +26,7 @@
 .cardHeader, .result { justify-content: space-between; }
 .cardHeader h2, .repoName {
   margin: 0;
-  font: 600 16px/1.4 var(--font-mono, monospace);
+  font: 560 15px/1.4 var(--font-sans);
 }
 .card p, .question p, .result p, .notice p { margin: 0; }
 .card p:empty, .cardActions:empty { display: none; }
@@ -40,7 +40,13 @@
 .steps li > svg { color: var(--muted-foreground); }
 .steps [data-state="pending"], .steps [data-state="skipped"] { color: var(--muted-foreground); }
 .steps [data-state="done"] > svg { color: var(--success); }
-.steps [data-state="running"] > svg { color: var(--brand); }
+.steps [data-state="running"] > svg { color: var(--link); transform-origin: center; }
+@media (prefers-reduced-motion: no-preference) {
+  .steps [data-state="running"] > svg { animation: spin .9s linear infinite; }
+  .steps [data-state="done"] > svg { animation: checked .16s ease-out; }
+  @keyframes spin { to { transform: rotate(360deg); } }
+  @keyframes checked { from { opacity: .4; transform: scale(.85); } }
+}
 .steps [data-state="failed"] > svg, .problem > svg, .error { color: var(--destructive); }
 .steps [data-state="gaps"] > svg { color: var(--warning); }
 .steps progress {
@@ -93,35 +99,22 @@
 .footer { padding-top: 8px; border-top: 1px solid var(--border); gap: 12px 16px; }
 .footer p { margin: 0; }
 .footer > button { min-height: 46px; padding-inline: 18px; font-size: 14px; }
-.centerAction a { min-height: 48px; padding-inline: 28px; }
-.footer a, .centerAction a { text-decoration: none; }
-
-.readyHeading, .centerAction { display: grid; justify-items: center; gap: 10px; text-align: center; }
-.readyHeading h1 { margin: 0; font-size: 36px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; }
-.readyHeading p { max-width: 520px; margin: 0; color: var(--text-secondary); font-size: 16px; }
-.readyIcon {
-  display: grid;
-  place-items: center;
-  width: 48px;
-  height: 48px;
-  border-radius: 50%;
-  color: var(--success);
-  background: color-mix(in srgb, var(--success) 8%, var(--card));
-}
-.readyIcon[data-pending] { color: var(--warning); background: color-mix(in srgb, var(--warning) 8%, var(--card)); }
+.footer { justify-content: flex-end; }
+.footer a { text-decoration: none; }
+.returnHint { margin: 0; text-align: right; font-size: 13px; color: var(--muted-foreground); }
 .result { padding: 16px 20px; }
 .result + .result { border-top: 1px solid var(--border); }
 .result h2 { margin: 0; }
 .result p { font-size: 14px; }
 .result .deepState {
-  flex: none;
+  max-width: 100%;
   padding: 2px 10px;
   border-radius: 999px;
   color: var(--foreground);
   background: var(--muted);
   font-size: 13px;
 }
-.deepState[data-running] { color: var(--info); background: color-mix(in srgb, var(--info) 9%, var(--card)); }
+.deepState[data-running] { color: var(--link); background: var(--primary-soft); }
 .notice {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr);
@@ -133,10 +126,8 @@
   font-size: 14px;
 }
 .notice svg { width: 18px; height: 18px; margin-top: 2px; color: var(--warning); }
-.centerAction p { margin: 0; color: var(--muted-foreground); font-size: 13px; }
 .empty { margin: 0; color: var(--text-secondary); }
 .empty a, .result a { color: var(--link); }
 @media (max-width: 760px) {
   .card, .question, .result { padding: 14px; }
-  .readyHeading h1 { font-size: 30px; }
 }

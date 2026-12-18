@@ -24,11 +24,10 @@ const stoppedByRequest = (job: HubJob) => job.state.phase === "running" && job.s
 
 function progressText(job: HubJob) {
   if (job.wait || !running(job)) return;
-  const { activity, progress, progressUnit, seconds, result } = job;
+  const { activity, progress, progressUnit, result } = job;
   const reading = progress && progressUnit && `${progressUnit === "pull requests" ? "Reading reviews" : "Reading data"}: ${number.format(progress.completed)} of ${number.format(progress.total)} ${progressUnit}`;
-  const estimate = seconds === undefined ? undefined : `about ${Math.max(1, Math.ceil(seconds / 60))} min left (estimate)`;
   const count = result ? jobResultAmount(job) + " so far" : undefined;
-  return [reading ?? activity, estimate, count].filter(Boolean).join(" · ");
+  return [reading ?? activity, count].filter(Boolean).join(" · ");
 }
 
 function ActionButtons({ job, state, submit, stop }: {
@@ -40,7 +39,7 @@ function ActionButtons({ job, state, submit, stop }: {
   const failed = phase === "failed";
   const isPausing = job.pending === "pause" || (job.state.phase === "running" && job.state.pausing) || state?.action === "pause" && !state.error;
   const isStopping = job.pending === "cancel" || stoppedByRequest(job) || state?.action === "stop" && !state.error;
-  const pending = isPausing ? "Pausing after this batch." : isStopping ? "Stopping after this batch." : state && !state.error ? "Asking MEX to continue…" : undefined;
+  const pending = isPausing ? "Pausing after this batch." : isStopping ? "Stopping after this batch." : state && !state.error ? "Asking mex to continue…" : undefined;
   const unavailable = job.state.phase === "failed" && job.state.identicalFailures < 3
     ? "This job needs its cause fixed before it can run again. Check the details." : undefined;
   const waitReason = job.wait?.reason ?? (job.state.phase === "waiting" ? job.state.reason : "");
@@ -203,7 +202,7 @@ export default function JobsPage({ project, projects, jobs, load, changeJob, all
         <AlertDialogContent finalFocus={finalFocus} initialFocus={keep}>
           <AlertDialogHeader>
             <AlertDialogTitle>Stop {stopTarget && jobLabel(stopTarget)}?</AlertDialogTitle>
-            <AlertDialogDescription>Finished work is kept.{stopTarget && running(stopTarget) && " MEX will stop after the current batch."}</AlertDialogDescription>
+            <AlertDialogDescription>Finished work is kept.{stopTarget && running(stopTarget) && " mex will stop after the current batch."}</AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
             <AlertDialogCancel ref={keep}>Keep running</AlertDialogCancel>

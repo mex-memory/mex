@@ -16,14 +16,14 @@ import {
 
 export class HubNetworkError extends Error {
   constructor(cause: unknown) {
-    super("The MEX connection failed.", { cause });
+    super("The mex connection failed.", { cause });
     this.name = "HubNetworkError";
   }
 }
 
 export class HubProblemError extends Error {
   constructor(readonly status: number, readonly problem?: MachineProblem, readonly body?: unknown) {
-    super(problem?.title ?? `MEX returned HTTP ${status}.`);
+    super(problem?.title ?? `mex returned HTTP ${status}.`);
     this.name = "HubProblemError";
   }
 }

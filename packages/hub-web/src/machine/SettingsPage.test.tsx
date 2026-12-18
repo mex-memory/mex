@@ -42,13 +42,13 @@ describe("Settings tabs", () => {
 describe("General", () => {
   it("W1: each change saves at once and says Saved", async () => {
     const user = await open("/settings/general?fixture=home", "General");
-    const limit = within(screen.getByRole("radiogroup", { name: "Limit for MEX’s own AI use" }));
+    const limit = within(screen.getByRole("radiogroup", { name: "Limit for mex’s own AI use" }));
     expect(limit.getAllByRole("radio").map(radio => radio.textContent)).toEqual(["1%", "3% (default)", "5%", "10%"]);
     expect(limit.getByRole("radio", { name: "3% (default)" })).toBeChecked();
     await user.click(limit.getByRole("radio", { name: "5%" }));
     expect(limit.getByRole("radio", { name: "5%" })).toBeChecked();
     expect(screen.getByText("Saved", { exact: true })).toBeVisible();
-    expect(screen.getByRole("radiogroup", { name: "Limit for MEX’s own AI use" })).toHaveAccessibleDescription(/Right now: .*% of 5%/u);
+    expect(screen.getByRole("radiogroup", { name: "Limit for mex’s own AI use" })).toHaveAccessibleDescription(/Right now: .*% of 5%/u);
 
     for (const name of ["Background work", "Learn from what you type"]) {
       const control = toggle(name);
@@ -56,9 +56,10 @@ describe("General", () => {
       await user.click(control);
       expect(control.getAttribute("aria-checked")).not.toBe(before);
     }
-    const colors = within(screen.getByRole("radiogroup", { name: "Colors" }));
+    const colors = within(screen.getByRole("radiogroup", { name: "Theme" }));
     await user.click(colors.getByRole("radio", { name: "Dark" }));
     expect(colors.getByRole("radio", { name: "Dark" })).toBeChecked();
+    expect(section("About").getByText("Local data folder")).toBeVisible();
     expect(section("About").getByRole("button", { name: "Copy path /Users/sam/.mex" })).toBeVisible();
     expect(section("About").getByText("mex setup --terminal")).toBeVisible();
     plainWords();
@@ -76,7 +77,7 @@ describe("General", () => {
 describe("This repo", () => {
   it("W1, L8: repo switches save at once and the deep analysis agent applies to the next run", async () => {
     const user = await open("/repos/storefront/settings/repo?fixture=home", "Storefront");
-    for (const name of ["MEX in Storefront", "Save session details", "Give learned rules at every session start", "Weekly refresh"]) {
+    for (const name of ["mex in Storefront", "Save session details", "Give learned rules at every session start", "Weekly refresh"]) {
       const control = toggle(name);
       const before = control.getAttribute("aria-checked");
       await user.click(control);
@@ -88,15 +89,16 @@ describe("This repo", () => {
     await user.click(within(agent).getByRole("radio", { name: "Codex" }));
     expect(within(agent).getByRole("radio", { name: "Codex" })).toBeChecked();
     expect(within(agent).queryByRole("radio", { name: /Cursor|Copilot/u })).toBeNull();
-    expect(section("Setup").getByRole("link", { name: "Run setup again" })).toHaveAttribute("href", expect.stringContaining("/repos/storefront/setup"));
-    expect(section("Setup").getByRole("link", { name: "Run deep analysis again" })).toBeVisible();
+    expect(section("Setup").getByRole("link", { name: "Open local scan" })).toHaveAttribute("href", expect.stringContaining("/repos/storefront/setup"));
+    expect(section("Setup").getByRole("link", { name: "Run deep analysis" })).toBeVisible();
     plainWords();
   });
 
   it("I4, I6: removing a repo asks keep or delete, shows the size and stops a running deep analysis first", async () => {
     const user = await open("/repos/design-kit/settings/repo?fixture=home", "Design kit");
+    expect(section("Setup").getByRole("link", { name: "View progress" })).toHaveAttribute("href", expect.stringContaining("/repos/design-kit/activity/deep-analysis"));
     await user.click(screen.getByRole("button", { name: "Remove repo" }));
-    const dialog = within(await screen.findByRole("alertdialog", { name: "Remove Design kit from MEX?" }));
+    const dialog = within(await screen.findByRole("alertdialog", { name: "Remove Design kit from mex?" }));
     expect(dialog.getByRole("radio", { name: /Keep it on this computer/u })).toBeChecked();
     const remove = dialog.getByRole("radio", { name: /Delete it \(256 MB: 21 personal items, session details and its cache\)/u });
     expect(dialog.getByText("Deep analysis is running for this repo. It stops first.")).toBeVisible();
@@ -129,13 +131,13 @@ describe("Privacy", () => {
 
   it("W1: agent memory and hint lifetime save at once; turning memory off says why the lifetime is locked", async () => {
     const user = await open("/settings/privacy?fixture=home", "Privacy");
-    const keep = within(screen.getByRole("radiogroup", { name: "Keep hints for" }));
+    const keep = within(screen.getByRole("radiogroup", { name: "Keep unconfirmed hints for" }));
     expect(keep.getByRole("radio", { name: "6 months" })).toBeChecked();
     await user.click(keep.getByRole("radio", { name: "3 months" }));
     expect(keep.getByRole("radio", { name: "3 months" })).toBeChecked();
     await user.click(toggle("Read your agents’ own memory"));
     expect(toggle("Read your agents’ own memory")).not.toBeChecked();
-    expect(screen.getByRole("radiogroup", { name: "Keep hints for" })).toHaveAccessibleDescription(/Turn on reading your agents’ memory/u);
+    expect(screen.getByRole("radiogroup", { name: "Keep unconfirmed hints for" })).toHaveAccessibleDescription(/Turn on reading your agents’ memory/u);
   });
 
   it("M7: explains why usage stats are forced off", async () => {
@@ -154,23 +156,23 @@ describe("Storage", () => {
     expect(row.getByText("31 MB")).toBeVisible();
     expect(row.getByText("462 MB")).toBeVisible();
     expect(row.getByText("493 MB")).toBeVisible();
-    expect(table.getByRole("row", { name: /MEX itself/u })).toHaveTextContent("338 MB");
+    expect(table.getByRole("row", { name: /mex files/u })).toHaveTextContent("338 MB");
     expect(table.getByRole("row", { name: /^Total/u })).toHaveTextContent("1.2 GB");
     await user.click(row.getByRole("button", { name: "Clear cache for Storefront" }));
     const dialog = within(await screen.findByRole("alertdialog", { name: "Clear the cache for Storefront?" }));
     expect(dialog.getByText(/This frees 462 MB\. .*Your knowledge stays\./u)).toBeVisible();
     await user.click(dialog.getByRole("button", { name: "Clear cache" }));
-    expect(await screen.findByText(/MEX is rebuilding the code map and file index/u)).toBeVisible();
+    expect(await screen.findByText(/mex is rebuilding the code map and file index/iu)).toBeVisible();
     await waitFor(() => expect(within(screen.getByRole("row", { name: /Storefront/u })).getByRole("button", { name: "Clear cache for Storefront" })).toBeDisabled());
   });
 
   it("I4, I6: deleting a repo's data says what is lost and that deep analysis stops first", async () => {
     const user = await open("/settings/storage?fixture=home", "Storage");
     await user.click(screen.getByRole("button", { name: "Delete data for Design kit" }));
-    const dialog = within(await screen.findByRole("alertdialog", { name: "Delete everything MEX keeps for Design kit?" }));
+    const dialog = within(await screen.findByRole("alertdialog", { name: "Delete everything mex keeps for Design kit?" }));
     expect(dialog.getByText(/256 MB: 21 personal items, session details, and its cache\./u)).toBeVisible();
     expect(dialog.getByText("Deep analysis is running for this repo. It stops first.")).toBeVisible();
-    expect(dialog.getByText("MEX stops working in this repo until you set it up again.")).toBeVisible();
+    expect(dialog.getByText("mex stops working in this repo until you set it up again.")).toBeVisible();
     await user.click(dialog.getByRole("button", { name: "Delete 256 MB" }));
     await waitFor(() => expect(screen.queryByRole("row", { name: /Design kit/u })).not.toBeInTheDocument());
     plainWords();
@@ -194,6 +196,7 @@ describe("Health", () => {
     Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
     await user.click(section("Bug report").getByRole("button", { name: "Copy bug report" }));
     expect(await screen.findByText(/Copied\./u)).toBeVisible();
+    expect(section("Bug report").getByRole("link", { name: "Open GitHub issue" })).toHaveAttribute("href", "https://github.com/mex-memory/mex/issues/new");
     expect(clipboard.mock.calls[0]?.[0]).toMatch(/^MEX bug report/u);
     plainWords();
   });
@@ -201,32 +204,35 @@ describe("Health", () => {
   it("M6: an unreadable database shows the cause and restores the dated copy after a confirm", async () => {
     const user = await open("/settings/health?fixture=settings-database", "Health");
     const alert = within(screen.getByRole("alert"));
-    expect(alert.getByRole("heading", { name: "MEX can’t read its database" })).toBeVisible();
+    expect(alert.getByRole("heading", { name: "mex can’t read its database" })).toBeVisible();
     expect(alert.getByText("RECORD_DB_UNREADABLE")).toBeVisible();
     expect(alert.getByText("mex doctor")).toBeVisible();
     await user.click(alert.getByRole("button", { name: /^Restore the .* copy$/u }));
     const confirm = within(await screen.findByRole("alertdialog", { name: /^Restore the .* copy\?$/u }));
     expect(confirm.getByText(/What it learned after that is lost/u)).toBeVisible();
     await user.click(confirm.getByRole("button", { name: "Restore" }));
-    await waitFor(() => expect(screen.queryByRole("heading", { name: "MEX can’t read its database" })).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "mex can’t read its database" })).not.toBeInTheDocument());
     expect(section("Checks").getByText("Its database reads and writes fine")).toBeVisible();
   });
 });
 
 describe("Uninstall", () => {
-  it("I1, I6, I8: previews what is put back and what stays, warns about sessions and ends on MEX is removed", async () => {
+  it("I1, I6, I8: previews what is put back and what stays, warns about sessions and ends on mex is removed", async () => {
     const user = await open("/settings/uninstall?fixture=home", "Uninstall");
-    const putsBack = section("What MEX puts back");
-    expect(putsBack.getByText(/Claude Code: removes MEX’s 12 hooks/u)).toBeVisible();
-    expect(putsBack.getByText(/Codex: removes MEX’s 9 hooks/u)).toBeVisible();
+    const putsBack = section("What changes");
+    expect(putsBack.getByText(/Remove 12 mex hooks from Claude Code/u)).toBeVisible();
+    expect(putsBack.getByText(/Remove 9 mex hooks from Codex/u)).toBeVisible();
     expect(putsBack.getByText("Deep analysis is running for Design kit. It stops first.")).toBeVisible();
-    expect(section("What stays").getByText(/Your data in/u)).toHaveTextContent("~/.mex (1.2 GB)");
-    expect(screen.getByRole("note")).toHaveTextContent("2 agent sessions are running. They stop getting MEX at their next step and keep working.");
+    expect(section("What stays").getByText(/Your saved data in/u)).toHaveTextContent("~/.mex (1.2 GB)");
+    expect(screen.getByRole("note")).toHaveTextContent("2 agent sessions are running. Your agents keep working without mex from their next step.");
     await user.click(putsBack.getByRole("button", { name: "See every change" }));
-    expect(await screen.findByRole("dialog", { name: "Every change MEX puts back" })).toBeVisible();
+    const details = within(await screen.findByRole("dialog", { name: "Uninstall preview" }));
+    expect(details.getByText("Files that stay")).toBeVisible();
+    await user.click(details.getAllByText("Session hooks")[0]!);
+    expect(details.getAllByText("After uninstall")[0]).toBeVisible();
     await user.keyboard("{Escape}");
-    await user.click(screen.getByRole("button", { name: "Uninstall MEX" }));
-    expect(await screen.findByRole("heading", { name: "MEX is removed" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Uninstall mex" }));
+    expect(await screen.findByRole("heading", { name: "mex is removed" })).toBeVisible();
     expect(screen.getByText(/reconnect your agents/u)).toHaveTextContent("~/.mex");
     expect(screen.getByText("npm uninstall -g mex-agent")).toBeVisible();
     expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
@@ -234,7 +240,7 @@ describe("Uninstall", () => {
 
   it("I2: deleting all data needs the word delete typed first", async () => {
     const user = await open("/settings/uninstall?fixture=home", "Uninstall");
-    await user.click(screen.getByRole("checkbox", { name: /Also delete all MEX data \(1\.2 GB\)/u }));
+    await user.click(screen.getByRole("checkbox", { name: /Also delete all mex data \(1\.2 GB\)/u }));
     const button = screen.getByRole("button", { name: "Uninstall and delete data" });
     expect(button).toBeDisabled();
     await user.type(screen.getByLabelText("Type delete to confirm"), "dele");
@@ -242,8 +248,8 @@ describe("Uninstall", () => {
     await user.type(screen.getByLabelText("Type delete to confirm"), "te");
     expect(button).toBeEnabled();
     await user.click(button);
-    expect(await screen.findByRole("heading", { name: "MEX is removed" })).toBeVisible();
-    expect(screen.getByText(/All MEX data was deleted/u)).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "mex is removed" })).toBeVisible();
+    expect(screen.getByText(/All mex data was deleted/u)).toBeVisible();
     expect(screen.queryByText(/reconnect your agents/u)).toBeNull();
   });
 });

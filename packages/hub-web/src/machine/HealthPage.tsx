@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
-import { CircleAlert, CircleCheck, DatabaseZap, HeartPulse, ListChecks, TriangleAlert } from "lucide-react";
+import { CircleAlert, CircleCheck, DatabaseZap, ExternalLink, HeartPulse, ListChecks, TriangleAlert } from "lucide-react";
 import type { MachineHealth } from "@mex/hub-contracts/machine";
 import {
   AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
@@ -26,17 +26,23 @@ export function copyLabel(date: string) {
 const stateIcon = { ok: CircleCheck, warn: TriangleAlert, fail: CircleAlert } as const;
 const stateWords = { ok: "Fine", warn: "Needs a look", fail: "Not working" } as const;
 
-function useCopy() {
+function BugReportActions({ bugReport }: { bugReport: () => Promise<string> }) {
   const [result, setResult] = useState("");
-  return {
-    result,
-    copy: async (text: () => Promise<string>) => {
-      try {
-        await navigator.clipboard.writeText(await text());
-        setResult("Copied. Paste it into your bug report.");
-      } catch { setResult("Couldn’t copy. Run mex doctor --json in a terminal instead."); }
-    },
-  };
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(await bugReport());
+      setResult("Copied. Review the details before pasting them into your issue.");
+    } catch { setResult("Couldn’t copy. Run mex doctor --json in a terminal instead."); }
+  }
+  return (
+    <>
+      <span aria-live="polite" role="status">{result || "Nothing is sent automatically. GitHub issues are public."}</span>
+      <Button onClick={() => void copy()} type="button" variant="outline">Copy bug report</Button>
+      <a className={styles.issueLink} href="https://github.com/mex-memory/mex/issues/new" rel="noreferrer" target="_blank">
+        Open GitHub issue <ExternalLink aria-hidden="true" />
+      </a>
+    </>
+  );
 }
 
 /** Restore a dated copy after a plain confirm. Used on Health and on the full-page database state. */
@@ -65,7 +71,7 @@ function RestoreCopy({ date, restore, onRestored }: { date: string; restore: (da
           <AlertDialogHeader>
             <AlertDialogTitle>Restore the {copyLabel(date)} copy?</AlertDialogTitle>
             <AlertDialogDescription>
-              MEX puts back its database as it was on {copyLabel(date)}. What it learned after that is lost. The damaged file is kept aside, not deleted.
+              mex puts back its database as it was on {copyLabel(date)}. What it learned after that is lost. The damaged file is kept aside, not deleted.
             </AlertDialogDescription>
           </AlertDialogHeader>
           {error && <p className={forms.error} role="alert">{error}</p>}
@@ -82,26 +88,24 @@ function RestoreCopy({ date, restore, onRestored }: { date: string; restore: (da
 function DatabaseState({ database, restore, bugReport, onRestored }: {
   database: MachineHealth["database"]; restore?: (date: string) => Promise<unknown>; bugReport: () => Promise<string>; onRestored?: () => void;
 }) {
-  const { copy, result } = useCopy();
   const newest = database.pendingRestore?.date ?? database.copies[0];
   return (
     <section aria-labelledby="database-heading" className={styles.dangerPanel} role="alert">
       <DatabaseZap aria-hidden="true" />
       <div>
-        <h2 id="database-heading">MEX can’t read its database</h2>
-        <p>{database.message ?? "The file is damaged or unreadable."} Your agents keep working without MEX until it’s fixed. Other pages show what they still can.</p>
+        <h2 id="database-heading">mex can’t read its database</h2>
+        <p>{database.message ?? "The file is damaged or unreadable."} Your agents keep working without mex until it’s fixed. Other pages show what they still can.</p>
         {database.code && <p className={styles.codeLine}>Error code <code>{database.code}</code></p>}
         {newest && restore ? (
           <>
-            <p>{database.pendingRestore ? `A restore of the ${copyLabel(newest)} copy didn’t finish. Restore it again to finish.` : `MEX makes a copy every day. The newest is from ${copyLabel(newest)}.`}</p>
+            <p>{database.pendingRestore ? `A restore of the ${copyLabel(newest)} copy didn’t finish. Restore it again to finish.` : `mex makes a copy every day. The newest is from ${copyLabel(newest)}.`}</p>
             <div className={styles.dangerActions}><RestoreCopy date={newest} onRestored={onRestored} restore={restore} /></div>
           </>
-        ) : <p>MEX has no copy to restore yet.</p>}
-        <p>If that fails, run this in a terminal:</p>
+        ) : <p>mex has no copy to restore yet.</p>}
+        <p>You can also check the database from your terminal.</p>
         <CommandCard command="mex doctor" compact />
         <div className={styles.dangerActions}>
-          <Button onClick={() => void copy(bugReport)} type="button" variant="outline">Copy bug report</Button>
-          <span aria-live="polite" role="status">{result}</span>
+          <BugReportActions bugReport={bugReport} />
         </div>
       </div>
     </section>
@@ -136,7 +140,6 @@ function HealthBody({ health, checkAgain, restore, bugReport }: {
   health: MachineHealth; checkAgain?: () => Promise<unknown>; restore?: (date: string) => Promise<unknown>; bugReport: () => Promise<string>;
 }) {
   const { search } = useLocation();
-  const { copy, result } = useCopy();
   const [checking, setChecking] = useState(false);
   return (
     <div className={styles.sections}>
@@ -187,13 +190,12 @@ function HealthBody({ health, checkAgain, restore, bugReport }: {
           </dl>
         </details>
       </SettingsSection>
-      <SettingsSection icon={CircleAlert} id="report" title="Bug report">
-        <p className={styles.sectionLead}>Copies your versions, these checks and the error codes. No file contents, notes or full paths.</p>
+      {health.database.readable && <SettingsSection icon={CircleAlert} id="report" title="Bug report">
+        <p className={styles.sectionLead}>Paste the report into a new GitHub issue along with steps to reproduce the problem. It includes versions, checks and error codes. It excludes file contents, notes and full paths.</p>
         <div className={styles.sectionFoot}>
-          <Button onClick={() => void copy(bugReport)} type="button" variant="outline">Copy bug report</Button>
-          <span aria-live="polite" role="status">{result}</span>
+          <BugReportActions bugReport={bugReport} />
         </div>
-      </SettingsSection>
+      </SettingsSection>}
     </div>
   );
 }
@@ -206,7 +208,7 @@ export default function HealthPage({ preview, live }: { preview?: SettingsPrevie
   const health = preview?.health ?? query.data?.health;
   return (
     <div className={styles.page}>
-      <HubPageHeader level={2} subtitle="Whether MEX works, what went wrong this week and what to do." title="Health" />
+      <HubPageHeader level={2} subtitle="Whether mex works, what went wrong this week and what to do." title="Health" />
       {health ? (
         <HealthBody bugReport={preview?.bugReport ?? (() => getBugReport().then(report => report.text))}
           checkAgain={preview ? undefined : actions.checkAgain} health={health} restore={preview?.restore ?? (live ? actions.restore : undefined)} />

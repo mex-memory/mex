@@ -1,5 +1,5 @@
 import type { MachineKnowledgeBriefRequest, MachineKnowledgeCheckout } from "@mex/hub-contracts/machine";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, CirclePause, FileSearch, Terminal } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useId, useRef, useState } from "react";
 import { Button } from "../components/primitives/button";
@@ -23,10 +23,18 @@ const items = (count: number) => `${number.format(count)} ${count === 1 ? "item"
 export function BriefCounts({ included, later, heldBack }: { included: number; later?: number; heldBack?: number }) {
   const total = later === undefined || heldBack === undefined ? undefined : included + later + heldBack;
   return <dl className={styles.briefCounts} aria-label="Where each item goes">
-    <div><dt>In the brief</dt><dd>{total === undefined ? items(included) : total === 0 ? "No items yet" : `${number.format(included)} of ${items(total)}`}</dd></div>
-    {later !== undefined && <div><dt>Available later</dt><dd>{items(later)}</dd></div>}
-    {heldBack !== undefined && <div><dt>Held back as out of date</dt><dd>{items(heldBack)}</dd></div>}
-    {total === undefined && <div><dt>The rest</dt><dd>Counted once MEX has read this repo’s knowledge.</dd></div>}
+    <div><dt><Terminal aria-hidden />At session start</dt>
+      <dd>{total === undefined ? items(included) : total === 0 ? "No items yet" : `${number.format(included)} of ${items(total)}`}
+        <small>Included in the opening message below.</small>
+      </dd>
+    </div>
+    {later !== undefined && <div data-when="later"><dt><FileSearch aria-hidden />As you work</dt>
+      <dd>{items(later)}<small>Can appear when the agent opens or edits a matching file.</small></dd>
+    </div>}
+    {heldBack !== undefined && <div data-when="held"><dt><CirclePause aria-hidden />Out of date</dt>
+      <dd>{items(heldBack)}<small>Withheld from the agent until the information is current.</small></dd>
+    </div>}
+    {total === undefined && <div><dt>Other items</dt><dd><small>Counts are unavailable while mex reads this repo.</small></dd></div>}
   </dl>;
 }
 
@@ -49,7 +57,10 @@ function BriefCheckout({ scope, preview, browse }: {
   const label = path ?? "Whole repo";
 
   return <>
-    <p>Preview what your agent gets at session start. Other rules can appear when it opens or edits a matching file.</p>
+    <header className={styles.intro}>
+      <h2>Session brief</h2>
+      <p>Choose an agent and folder to preview its instructions without starting a session.</p>
+    </header>
     <div className={styles.controls}>
       <label>Agent <NativeSelect className={fields.select} value={agent} onChange={event => setAgent(event.target.value as typeof agent)}>
         {agents.map(agent => <option key={agent} value={agent}>{ruleAgentLabels[agent]}</option>)}
@@ -66,15 +77,15 @@ function BriefCheckout({ scope, preview, browse }: {
       <p role="alert">{result.error instanceof Error ? result.error.message : "Couldn’t preview the brief. Try again."}</p>
       <Button variant="outline" type="button" size="sm" onClick={() => void result.refetch()}>Try again</Button>
     </div> : result.data ? <>
+      <BriefCounts {...result.data} />
       <section className={styles.brief} aria-label="What the agent gets">
-        <div className={styles.briefHeader}><span>{ruleAgentLabels[agent]} · {path ?? "whole repo"}</span>
+        <div className={styles.briefHeader}><span><strong>Opening message</strong> · {ruleAgentLabels[agent]} · {path ?? "whole repo"}</span>
           <CopyButton key={agent + (path ?? "") + result.data.text} label="Copy" text={result.data.text} />
         </div>
         <pre><code>{result.data.text}</code></pre>
       </section>
-      <BriefCounts {...result.data} />
     </> : <p role="status">Preparing the brief…</p>}
-    {result.data && <p className={styles.small}>Your agent reads rule files separately. This preview doesn’t count as a delivery.</p>}
+    {result.data && <p className={styles.small}>The agent reads rule files separately. Previewing this message doesn’t change your usage counts.</p>}
   </>;
 }
 

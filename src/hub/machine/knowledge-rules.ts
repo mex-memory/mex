@@ -230,7 +230,7 @@ export class RuleFilesData {
         if (this.#closed || this.#waiting.get(key) !== work) return;
         if (error instanceof HubRequestError && error.code === "MEX_BUSY" && performance.now() - (work.busySince ??= performance.now()) < 5_000) {
           this.#publish(key, { ...work.approval.view, state: "waiting", agents: this.#updates.get(key)?.agents ?? [],
-            message: "MEX is busy, retrying…" });
+            message: "mex is busy, retrying…" });
           this.#schedule(key, work);
           return;
         }
@@ -307,4 +307,4 @@ function stop(child: ChildProcess) {
 
 const failed = (detail = "Couldn’t finish reading or updating the rule files. Try again.") =>
   new HubRequestError(503, "RULE_FILES_UNAVAILABLE", "Rule files unavailable", detail);
-const busy = () => new HubRequestError(503, "MEX_BUSY", "MEX is busy", "Couldn't save; try again.");
+const busy = () => new HubRequestError(503, "MEX_BUSY", "mex is busy", "Couldn't save; try again.");

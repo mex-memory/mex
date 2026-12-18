@@ -37,21 +37,23 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
   test(`W1, J5, I4, M6, M8, I1 Settings tabs pass axe and fit in ${theme} at ${width}px`, async ({ page }) => {
     test.setTimeout(120_000);
     await page.setViewportSize({ width, height: 1000 });
+    await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
     const external: string[] = [];
     page.on("request", request => { if (new URL(request.url()).origin !== origin) external.push(request.url()); });
     await page.context().route(url => url.origin !== origin, route => route.abort("internetdisconnected"));
 
     await open(page, "/repos/storefront/settings/repo");
-    await expect(page.getByRole("switch", { name: "MEX in Storefront" })).toBeVisible();
+    await expect(page.getByRole("switch", { name: "mex in Storefront" })).toBeVisible();
     await verify(page, width, theme);
     await page.getByRole("button", { name: "Remove repo" }).click();
-    await expect(page.getByRole("alertdialog", { name: "Remove Storefront from MEX?" })).toBeVisible();
+    await expect(page.getByRole("alertdialog", { name: "Remove Storefront from mex?" })).toBeVisible();
     await verify(page, width, theme);
     await page.keyboard.press("Escape");
 
     await open(page, "/settings/general");
-    const limit = page.getByRole("radiogroup", { name: "Limit for MEX’s own AI use" });
+    await expect(page.getByRole("radiogroup", { name: "Theme" }).getByRole("radio", { name: "System" })).toBeChecked();
+    const limit = page.getByRole("radiogroup", { name: "Limit for mex’s own AI use" });
     await limit.getByRole("radio", { name: "5%" }).click();
     await expect(page.getByText("Saved", { exact: true })).toBeVisible();
     await verify(page, width, theme);
@@ -71,16 +73,16 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await expect(page.getByRole("region", { name: "Problems this week" })).toBeVisible();
     await verify(page, width, theme);
     await open(page, "/settings/health", "settings-database");
-    await expect(page.getByRole("heading", { name: "MEX can’t read its database" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "mex can’t read its database" })).toBeVisible();
     await verify(page, width, theme);
 
     await open(page, "/settings/uninstall");
-    await page.getByRole("checkbox", { name: /Also delete all MEX data/u }).check();
+    await page.getByRole("checkbox", { name: /Also delete all mex data/u }).check();
     await expect(page.getByRole("button", { name: "Uninstall and delete data" })).toBeDisabled();
     await verify(page, width, theme);
     await page.getByLabel("Type delete to confirm").fill("delete");
     await page.getByRole("button", { name: "Uninstall and delete data" }).click();
-    await expect(page.getByRole("heading", { name: "MEX is removed" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "mex is removed" })).toBeVisible();
     await expect(page.getByText("npm uninstall -g mex-agent")).toBeVisible();
     await verify(page, width, theme);
     expect(external).toEqual([]);

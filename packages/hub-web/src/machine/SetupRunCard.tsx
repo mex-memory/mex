@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import type { MachineSetupRun } from "@mex/hub-contracts/machine";
+import type { MachineRepoSetup, MachineSetupRun } from "@mex/hub-contracts/machine";
 import { Check, Circle, CircleMinus, CirclePause, CircleX, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/primitives/button";
@@ -12,7 +12,7 @@ import { CopyButton } from "./ui";
 import styles from "./setup-journey.module.css";
 
 const stateText = {
-  queued: "Queued", running: "Running", waiting: "Waiting", needsYou: "Needs you",
+  queued: "Queued", running: "Running", waiting: "Waiting", needsYou: "Needs attention",
   done: "Done", doneWithGaps: "Done with gaps", failed: "Failed",
 } satisfies Record<MachineSetupRun["state"], string>;
 
@@ -30,7 +30,7 @@ const markers = {
   skipped: [CircleMinus, "Skipped"],
 } as const;
 
-export function SetupRunCard({ run, live }: { run: MachineSetupRun; live?: ControlConnection }) {
+export function SetupRunCard({ run, live, repo }: { run: MachineSetupRun; live?: ControlConnection; repo?: MachineRepoSetup }) {
   const client = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
@@ -76,12 +76,14 @@ export function SetupRunCard({ run, live }: { run: MachineSetupRun; live?: Contr
           const state = run.state === "waiting" && step.state === "running" ? "waiting" : step.state;
           const [Icon, label] = markers[state];
           const progress = state === "running" && step.progress?.total ? step.progress : undefined;
+          const skipped = step.kind === "facts" && state === "skipped" && repo?.checkout === run.path
+            ? repo.unavailableSteps?.find(row => row.kind === "code-facts")?.reason : undefined;
           const files = step.kind === "rules" && (state === "done" || state === "gaps") && step.details?.length ? step.details : undefined;
           return <li key={step.kind} data-state={state}>
             <Icon aria-hidden="true" />
             <div>
               <span className={styles.srOnly}>{label}. </span>
-              <CodeText text={step.text} />
+              <CodeText text={skipped ?? step.text} />
               {files && <span className={styles.detail}> ({files.join(", ")})</span>}
               {progress && <span className={styles.progressCount}> · {progress.done.toLocaleString("en-US")} of {progress.total.toLocaleString("en-US")}</span>}
               {progress && <progress aria-label={steps[step.kind]} max={progress.total} value={Math.min(progress.done, progress.total)} />}

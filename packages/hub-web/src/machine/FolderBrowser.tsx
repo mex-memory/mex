@@ -58,7 +58,7 @@ export function FolderBrowser({ id, list, selected, add, busy, chooseFolder }: {
       if (next.signal.aborted) return;
       setResult(previous => ({
         current: previous?.current ?? null, crumbs: previous?.crumbs ?? [], folders: after ? previous?.folders ?? [] : [],
-        next: null, problem: { message: "Couldn't read folders from MEX", retry: true },
+        next: null, problem: { message: "Couldn't read folders from mex", retry: true },
       }));
       if (moveFocus) setFocus("problem");
     } finally { if (!next.signal.aborted) setPending(false); }
@@ -83,7 +83,7 @@ export function FolderBrowser({ id, list, selected, add, busy, chooseFolder }: {
   const current = result?.current;
   const error = addError ?? result?.problem?.message;
   const alreadySelected = current && selected.has(folderKey(current.path));
-  const currentStatus = current && (chooseFolder ? alreadySelected && "Selected" : folderStatus(current) ?? (alreadySelected ? "Ticked above" : undefined));
+  const currentStatus = current && (chooseFolder ? alreadySelected && "Selected" : folderStatus(current) ?? (alreadySelected ? "Selected" : undefined));
 
   return (
     <section id={id} aria-label="Folder browser" className={styles.panel}>
@@ -133,7 +133,7 @@ export function FolderBrowser({ id, list, selected, add, busy, chooseFolder }: {
                   : <span className={styles.openFolder}>{folder.name}</span>}
                 <div className={styles.folderActions}>
                   <span className={styles.rowDetail}>
-                    {status ?? (chooseFolder ? "" : folder.git ? `git repo${picked ? " · ticked above" : ""}` : "folder · open")}
+                    {status ?? (chooseFolder ? "" : picked ? "Selected" : folder.git ? "Git repository" : "Folder")}
                   </span>
                   {(chooseFolder ? folder.canOpen : folder.git && folder.canAdd) && !picked && <button className={styles.smallAction} disabled={pending || busy} aria-describedby={waitReason} type="button"
                     aria-label={`${chooseFolder ? "Use" : "Add"} ${folder.name}`} onClick={() => void pick(folder.path)}>{chooseFolder ? "Use" : "Add"}</button>}

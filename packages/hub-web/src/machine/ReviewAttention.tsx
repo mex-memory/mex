@@ -19,12 +19,15 @@ function CodexFooter({ live, search }: { live?: ControlConnection; search: strin
   const checking = check.isPending;
   return <div className={styles.actions}>
     <div className={styles.buttons}>
-      <Link className={styles.primaryLink} to={dashboardPath("agents") + "/codex" + search}>Show me how</Link>
+      <Link className={styles.primaryLink} to={dashboardPath("agents") + "/codex" + search}>Review instructions</Link>
       <Button className={styles.secondary} variant="outline" type="button" onClick={() => { if (!checking) check.mutate(); }} disabled={checking || !live}
         aria-describedby={checking || !live ? checkId : undefined}>Check again</Button>
     </div>
     {(checking || !live) && <p id={checkId} role="status" className={styles.actionNote}>
-      {checking ? "Checking Codex’s hooks…" : "Check again from your MEX dashboard."}
+      {checking ? "Checking Codex’s hooks…" : "Check again from your mex dashboard."}
+    </p>}
+    {check.isSuccess && <p role="status" className={styles.actionNote}>
+      No connection detected yet. After approval, start a new Codex session and check again.
     </p>}
     {check.isError && <p role="status" className={styles.actionError}>Couldn’t check Codex’s hooks. Try again.</p>}
   </div>;
@@ -70,9 +73,9 @@ export function HookQuestion({ need, live, className }: {
   function choose(action: "put-back" | "leave-off") {
     if (!live || pending) return;
     setNote("");
-    answer.mutate({ agent, answer: { questionId, action }, need, onRetry: () => setNote("MEX is busy. Trying again…") }, {
+    answer.mutate({ agent, answer: { questionId, action }, need, onRetry: () => setNote("mex is busy. Trying again…") }, {
       onSuccess: ({ resolved }) => setNote(!resolved ? "This question changed. The page shows what’s true now."
-        : action === "put-back" ? "Put back." : "Left off. MEX won’t put them back without asking."),
+        : action === "put-back" ? "Put back." : "Left off. mex won’t put them back without asking."),
       onError: (error) => setNote(knowledgeSaveError(error, "Couldn’t save your answer. Try again, or run mex doctor hooks.")),
     });
   }
@@ -82,7 +85,7 @@ export function HookQuestion({ need, live, className }: {
       <Button className={styles.secondary} variant="outline" type="button" onClick={() => choose("leave-off")} disabled={!live || pending}
         aria-describedby={!live ? noteId : undefined}>Leave them off</Button>
     </div>
-    {!live && <p id={noteId} className={styles.actionNote}>Answer from your MEX dashboard, or run <code>mex doctor hooks</code> in a terminal.</p>}
+    {!live && <p id={noteId} className={styles.actionNote}>Answer from your mex dashboard, or run <code>mex doctor hooks</code> in a terminal.</p>}
     {pending && <p role="status" className={styles.actionNote}>Saving…</p>}
     {note && <p role="status" className={styles.actionNote}>{note}</p>}
   </div>;
@@ -109,7 +112,7 @@ function MissingFooter({ repo, live, search }: { repo: MachineProject; live?: Co
     setLocateState({ busy: true });
     try {
       const result = await locateRepo(repo.id, from, path, locateRequest.current.id, live.csrfToken);
-      setLocateState({ done: result.outcome === "alreadySetUp" ? `Found it. MEX now uses ${result.path}.` : `Found it. Setting up ${result.path}…` });
+      setLocateState({ done: result.outcome === "alreadySetUp" ? `Found it. mex now uses ${result.path}.` : `Found it. Setting up ${result.path}…` });
       void client.invalidateQueries({ queryKey: ["machine", "projects"] });
     } catch (error) {
       setLocateState({ error: error instanceof HubProblemError && error.problem ? error.problem.detail : "Couldn’t check that folder. Try again." });
@@ -130,7 +133,7 @@ function MissingFooter({ repo, live, search }: { repo: MachineProject; live?: Co
         <Button type="submit" disabled={locateState.busy}>{locateState.busy ? "Checking…" : "Use this folder"}</Button>
       </div>
       <p id={locateNote} role="status" className={locateState.error ? styles.actionError : styles.actionNote}>
-        {locateState.error ?? locateState.done ?? "Paste the path. MEX checks it’s the same repo, then sets that folder up."}
+        {locateState.error ?? locateState.done ?? "Paste the path. mex checks it’s the same repo, then sets that folder up."}
       </p>
     </form>}
   </div>;
@@ -142,5 +145,11 @@ export function ReviewAttention({ card, home, live }: { card: AttentionCard; hom
   const footer = card.type === "codex" ? <CodexFooter live={live} search={search} />
     : card.type === "hook" ? <HookFooter need={card.need} answered={card.answered} live={live} search={search} />
       : <MissingFooter repo={card.repo} live={live} search={search} />;
+  if (home && card.type === "codex") return <article aria-labelledby="codex-session-title" data-compact>
+    <div><h3 id="codex-session-title">Connect Codex sessions</h3>
+      <p>Approve the mex hooks in Codex to share project context with future sessions.</p>
+    </div>
+    {footer}
+  </article>;
   return <ReviewCard row={{ key, claim, reason }} category={card.category} attention home={home} footer={footer} />;
 }

@@ -10,7 +10,7 @@ import styles from "./knowledge-forms.module.css";
 const forgetCopy = {
   onlyYou: {
     title: "Forget this note?",
-    text: "MEX stops using it. The file stays on disk, and it moves to Forgotten or dropped.",
+    text: "mex stops using it. The file stays on disk, and it moves to Forgotten or dropped.",
   },
   team: {
     title: "Forget this team note?",
@@ -18,7 +18,7 @@ const forgetCopy = {
   },
   hint: {
     title: "Forget this hint?",
-    text: "MEX deletes its copy. Your agent’s own memory is untouched.",
+    text: "mex deletes its copy. Your agent’s own memory is untouched.",
   },
 };
 
@@ -41,7 +41,7 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
   const statusId = useId();
   const { title, text } = wrong ? {
     title: "Mark this item wrong?",
-    text: "MEX will stop giving this item to your agents.",
+    text: "mex will stop giving this item to your agents.",
   } : forgetCopy[audience];
   const blocked = Boolean(wrong && (wrong.allAlong === undefined || !reason.trim()));
   const needInput = useId();
@@ -57,10 +57,10 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
             <fieldset className={styles.wrongChoices} disabled={pending}>
               <legend>Was it always wrong, or did it become wrong?</legend>
               <label><input type="radio" name={reasonId} checked={wrong.allAlong === true} onChange={() => wrong.onChange(true)} />
-                <span><strong>Always wrong</strong><small>MEX flags earlier uses as possibly wrong.</small></span>
+                <span><strong>Always wrong</strong><small>mex flags earlier uses as possibly wrong.</small></span>
               </label>
               <label><input type="radio" name={reasonId} checked={wrong.allAlong === false} onChange={() => wrong.onChange(false)} />
-                <span><strong>Became wrong</strong><small>MEX stops using it from now on.</small></span>
+                <span><strong>Became wrong</strong><small>mex stops using it from now on.</small></span>
               </label>
             </fieldset>
           )}

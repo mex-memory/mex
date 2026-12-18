@@ -27,6 +27,7 @@
 }
 
 .filters select {
+  cursor: pointer;
   min-height: 38px;
   max-width: 100%;
   padding: 0 8px;
@@ -141,6 +142,9 @@
 .problem { display: flex; align-items: baseline; gap: 6px; }
 .problem svg { align-self: start; flex: 0 0 14px; width: 14px; height: 14px; margin-top: 3px; color: var(--warning); }
 .notice, .actions { padding: 12px; }
+.notice { padding: 18px; background: var(--surface-subtle); }
+.notice p + p { margin-top: 4px; color: var(--muted-foreground); }
+.notice a { display: inline-block; margin-top: 12px; color: var(--link); }
 .notice button { margin-top: 8px; }
 .list > .footnote { margin: 8px 0 0; }
 

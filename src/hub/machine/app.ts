@@ -99,17 +99,17 @@ export function createMachineHubApp(options: MachineHubOptions) {
     path: hubHome, isDefault: isDefaultHome(hubHome, options.env),
     ...(homeLostOnRebuild(hubHome, { env: options.env }) ? { lostOnRebuild: true as const } : {}),
   };
-  const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
-  // Set once this page ran the uninstall, so every tab sees "MEX was removed", also after a purge.
+  const removed = () => new HubRequestError(410, "MEX_REMOVED", "mex was removed", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
+  // Set once this page ran the uninstall, so every tab sees "mex was removed", also after a purge.
   let removedHere = false;
   const requireHome = () => {
     if (removedHere || options.isRemoved?.()) throw removed();
-    if (!existsSync(hubHome)) throw new HubRequestError(410, "MISSING_HOME", "MEX’s home folder is missing", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
+    if (!existsSync(hubHome)) throw new HubRequestError(410, "MISSING_HOME", "mex’s home folder is missing", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   };
   const checkRecord = (activity = false) => {
     requireHome();
     const check = (reader: RecordReader | undefined) => {
-      if (reader?.diagnostic) throw new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade", reader.diagnostic);
+      if (reader?.diagnostic) throw new HubRequestError(409, "NEEDS_NEWER_MEX", "mex needs an upgrade", reader.diagnostic);
       if (reader && backgroundUninstalled(reader)) throw removed();
     };
     if (activity) return readRecordSnapshot(location, "record", check);
@@ -146,7 +146,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const keepOpen = () => withWriter((writer) => keepHubOpen(writer, now() + TAB_KEEPALIVE_MS));
   const healthOptions = { ...location, env: options.env, now, version: options.version, entry: options.agentEntry, userHome: options.agentUserHome };
   const healthRead = new ControlSnapshot<{ health: MachineHealth; issue?: string }>(now, async () => ({ health: readHealth(healthOptions), issue: undefined }),
-    "MEX’s checks couldn’t run. Run mex doctor in a terminal.");
+    "mex’s checks couldn’t run. Run mex doctor in a terminal.");
   const events = new HubEvents(location, home, knowledge, now, keepOpen, { agents: agentRead, settings: settingsRead, uninstall: uninstallRead, setup, ruleFiles },
     [{ read: () => settingsFingerprint(location), changed: () => { settingsRead.refresh(); uninstallRead.refresh(); } }]);
   // A dashboard opened from the terminal with no background process still checks the hooks:
@@ -180,7 +180,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const knowledgeReplays = new KnowledgeReplays(now);
   const knowledgePost = async (context: Context<{ Variables: Variables }>, action: (body: unknown) => Promise<unknown>, status: 200 | 201 = 200) => {
     const key = context.req.header("Idempotency-Key");
-    if (!key) throw new HubRequestError(400, "INVALID_REQUEST", "Request key required", "Reload MEX and try again.");
+    if (!key) throw new HubRequestError(400, "INVALID_REQUEST", "Request key required", "Reload mex and try again.");
     const body = await readBoundedJson(context.req.raw, 64 << 10);
     return knowledgeReplays.run(context.get("session").id, key, context.req.path, body, async () => {
       try { return context.json(await action(body), status); }
@@ -259,12 +259,12 @@ export function createMachineHubApp(options: MachineHubOptions) {
       const database = readDatabaseHealth(location);
       if (database.readable) throw error;
       if (!databaseFree.has(context.req.path)) {
-        throw new HubRequestError(503, (database.code ?? "RECORD_DB_UNREADABLE") as HubProblem, "MEX can’t read its database", database.message ?? "Open Settings › Health to restore a copy.");
+        throw new HubRequestError(503, (database.code ?? "RECORD_DB_UNREADABLE") as HubProblem, "mex can’t read its database", database.message ?? "Open Settings › Health to restore a copy.");
       }
     }
     const session = options.sessions.verify(getCookie(context, options.sessions.cookieName));
     if (session === undefined) {
-      throw new HubRequestError(401, "UNAUTHORIZED", "Open MEX from the terminal", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to sign in on this browser.`);
+      throw new HubRequestError(401, "UNAUTHORIZED", "Open mex from the terminal", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to sign in on this browser.`);
     }
     if (context.req.method !== "GET" && context.req.method !== "HEAD") {
       checkWrite(context.req.raw.headers, context.get("address"), session);
@@ -545,9 +545,9 @@ export function createMachineHubApp(options: MachineHubOptions) {
     try { result = await restoreRecordBackup({ date, requestId }, location); }
     catch (error) {
       throw new HubRequestError(409, "RESTORE_FAILED", "That copy couldn’t be restored",
-        `${error instanceof Error ? error.message : "MEX couldn’t use it."} Run mex doctor backups in a terminal for the next step.`.slice(0, 500));
+        `${error instanceof Error ? error.message : "mex couldn’t use it."} Run mex doctor backups in a terminal for the next step.`.slice(0, 500));
     }
-    if (result.status === "busy") throw new HubRequestError(409, "RECORD_DB_BUSY", "MEX still has the database open", "Close other MEX commands, then try again.");
+    if (result.status === "busy") throw new HubRequestError(409, "RECORD_DB_BUSY", "mex still has the database open", "Close other mex commands, then try again.");
     healthRead.replace({ health: readHealth(healthOptions) });
     for (const snapshot of [settingsRead, uninstallRead, agentRead]) snapshot.refresh();
     events.controlsChanged("settings", "home", "jobs", "knowledge", "review", "agents", "setup");
@@ -556,10 +556,10 @@ export function createMachineHubApp(options: MachineHubOptions) {
 
   app.post("/api/v1/settings/uninstall", (context) => machinePost(context, async (body) => {
     const parsed = MachineUninstallRequestSchema.safeParse(body);
-    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Confirm the uninstall first", "Review what MEX puts back, then confirm.");
+    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Confirm the uninstall first", "Review what mex puts back, then confirm.");
     const result = await runBrowserUninstall(location, { purge: parsed.data.purge, typed: parsed.data.typed, purgeOnExit: options.mode === "background" });
     removedHere = true;
-    // Open tabs lose their stream, check their session and show "MEX was removed".
+    // Open tabs lose their stream, check their session and show "mex was removed".
     const close = setImmediate(() => { followUps.delete(close); events.close(); });
     followUps.add(close);
     return result;
@@ -732,12 +732,12 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.all("/api/*", () => {
-    throw new HubRequestError(404, "INVALID_REQUEST", "Not found", "MEX has no such resource.");
+    throw new HubRequestError(404, "INVALID_REQUEST", "Not found", "mex has no such resource.");
   });
 
   app.get("*", (context) => {
     if (options.assets === undefined) {
-      throw new HubRequestError(404, "INVALID_REQUEST", "Not found", "The MEX pages are unavailable.");
+      throw new HubRequestError(404, "INVALID_REQUEST", "Not found", "The mex pages are unavailable.");
     }
     const path = validateHubRequestPath(context.req.raw.url);
     const requested = path === "/" ? "/index.html" : path;
@@ -782,14 +782,14 @@ function sessionCookie(sessions: HubSessions, session: HubSession, value: string
 
 function problem(context: Context, error: unknown, extensions?: Record<string, unknown>): Response {
   if (error instanceof Error && /^record\.db schema version \d+ is newer/u.test(error.message)) {
-    error = new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade", error.message);
+    error = new HubRequestError(409, "NEEDS_NEWER_MEX", "mex needs an upgrade", error.message);
   }
   const known = error instanceof HubRequestError
     || (typeof (error as { status?: unknown })?.status === "number" && typeof (error as { code?: unknown })?.code === "string");
   const status = known ? (error as { status: number }).status : 500;
   const body = {
     type: "about:blank",
-    title: known ? ((error as { title?: string }).title ?? "Request failed") : "MEX hit an error",
+    title: known ? ((error as { title?: string }).title ?? "Request failed") : "mex hit an error",
     status,
     code: known ? (error as { code: string }).code : "INTERNAL_ERROR",
     detail: known ? (error as Error).message : "Try again. If it keeps happening, run `mex doctor`.",
@@ -822,9 +822,9 @@ function isPageNavigation(context: Context): boolean {
 function wrongAddressPage(): Response {
   const body = [
     "<!doctype html>",
-    '<html lang="en"><head><meta charset="UTF-8" /><title>Open MEX from the terminal</title></head><body>',
-    "<h1>Open MEX from the terminal</h1>",
-    "<p>MEX answers at <code>127.0.0.1</code> on this machine.</p>",
+    '<html lang="en"><head><meta charset="UTF-8" /><title>Open mex from the terminal</title></head><body>',
+    "<h1>Open mex from the terminal</h1>",
+    "<p>mex answers at <code>127.0.0.1</code> on this machine.</p>",
     `<p>Type <code>${OPEN_MEX_COMMAND}</code> in a terminal and open the link it prints.</p>`,
     "</body></html>",
   ].join("\n");

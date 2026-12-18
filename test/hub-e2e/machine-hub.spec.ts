@@ -9,7 +9,7 @@ import { freePort, signIn, stop } from "./live-mex.js";
 
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
-test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a used link", async ({ page, browser }) => {
+test("B2 opens mex, keeps bookmarks signed in across restarts, and rejects a used link", async ({ page, browser }) => {
   const root = mkdtempSync(join(tmpdir(), "mex-machine-hub-e2e-"));
   const env = {
     ...process.env,
@@ -39,18 +39,18 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(usedLink);
     const switcher = page.getByRole("button", { name: /^Repo switcher:/u });
-    await expect(page.getByRole("heading", { name: "All repos", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Workspace", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
     await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();
     await expect(page).toHaveURL(`${origin}/`);
     await switcher.click();
     const repos = page.getByRole("menu");
-    await expect(repos.getByRole("menuitem")).toHaveText([/All repos/, "alder", "birch", /Add repo/]);
+    await expect(repos.getByRole("menuitem")).toHaveText([/Workspace/, "alder", "birch", /Add repo/]);
     await page.keyboard.press("Escape");
     const logo = page.locator('img[src*="mex-mascot"]:visible');
     await expect(logo).toBeVisible();
     await expect.poll(() => logo.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-    await expect(page.getByText("Running from this terminal. Closing it stops MEX’s page.")).toBeVisible();
+    await expect(page.getByText("Running from this terminal. Closing it stops mex’s page.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     await page.setViewportSize({ width: 360, height: 780 });
@@ -81,31 +81,31 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
     await page.getByRole("link", { name: "Rule files" }).click();
     expect((await rulesResponse).status()).toBe(200);
     await expect(page.getByRole("table", { name: "Rule files" })).toContainText("AGENTS.md");
-    await expect(page.getByRole("row", { name: /AGENTS.md/u })).toContainText("Agrees with MEX");
+    await expect(page.getByRole("row", { name: /AGENTS.md/u })).toContainText("Agrees with mex");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     const briefResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/knowledge/brief");
     await page.getByRole("navigation", { name: "Knowledge" }).getByRole("link", { name: "Brief preview" }).click();
     const brief = page.getByRole("main");
     expect((await briefResponse).status()).toBe(424);
-    await expect(brief.getByRole("alert")).toHaveText("A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.");
+    await expect(brief.getByRole("alert")).toHaveText("The native check evaluator is missing. Reinstall mex or set MEX_HOOK_BINARY.");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     await stop(hub.child);
     hub = await startHub(root, env, port);
     expect(new URL(hub.link).origin).toBe(origin);
     await page.goto(`${origin}/`);
-    await expect(page.getByRole("heading", { name: "All repos", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Workspace", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
     await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();
-    await expect(switcher).toHaveAccessibleName("Repo switcher: All repos");
+    await expect(switcher).toHaveAccessibleName("Repo switcher: Workspace");
     expect(pageErrors).toEqual([]);
 
     const freshContext = await browser.newContext();
     try {
       const freshPage = await freshContext.newPage();
       await freshPage.goto(usedLink);
-      await expect(freshPage.getByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
+      await expect(freshPage.getByRole("heading", { name: "Open mex from the terminal" })).toBeVisible();
       await expect(freshPage.getByText("That sign-in link was already used or has expired.")).toBeVisible();
       await expect(freshPage).toHaveURL(`${origin}/`);
       expect((await new AxeBuilder({ page: freshPage }).analyze()).violations).toEqual([]);
@@ -118,7 +118,7 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
   }
 });
 
-test("reads every main page from a real empty MEX home with no accessibility violations", async ({ page }) => {
+test("reads every main page from a real empty mex home with no accessibility violations", async ({ page }) => {
   const root = mkdtempSync(join(tmpdir(), "mex-empty-hub-e2e-"));
   const env = {
     ...process.env, ...isolatedHome(root), MEX_BACKGROUND: "", MEX_TELEMETRY: "0", MEX_OFF: "0", DO_NOT_TRACK: "1",
@@ -141,12 +141,12 @@ test("reads every main page from a real empty MEX home with no accessibility vio
       return route.continue();
     });
     await page.goto(hub.link);
-    await expect(page.getByRole("heading", { name: "Teach your coding agents how your team works." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Project memory for every agent." })).toBeVisible();
     await expect(page.getByText("Found on this computer:")).toHaveCount(0);
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-    await page.getByRole("link", { name: "Start setup" }).click();
+    await page.getByRole("link", { name: "Choose repositories" }).click();
     await expect(page).toHaveURL(`${origin}/setup/choose`);
-    await expect(page.getByRole("heading", { name: "Choose your repos" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Choose repositories" })).toBeVisible();
     await expect(page.getByText(/No repos from recent sessions yet/)).toBeVisible();
     await expect(page.getByRole("region", { name: "Folder browser" })).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
@@ -191,7 +191,7 @@ test("reads every main page from a real empty MEX home with no accessibility vio
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/settings/general`);
-    const limit = page.getByRole("radiogroup", { name: "Limit for MEX’s own AI use" });
+    const limit = page.getByRole("radiogroup", { name: "Limit for mex’s own AI use" });
     await limit.getByRole("radio", { name: "5%" }).click();
     await expect(page.getByText("Saved", { exact: true })).toBeVisible();
     await expect(limit.getByRole("radio", { name: "5%" })).toBeChecked();
@@ -200,14 +200,14 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     await tabs.getByRole("link", { name: "Privacy" }).click();
     await expect(page.getByRole("switch", { name: "Anonymous usage stats" })).toHaveAttribute("aria-disabled", "true");
     await tabs.getByRole("link", { name: "Storage" }).click();
-    await expect(page.getByRole("region", { name: /used by MEX$/u })).toBeVisible();
+    await expect(page.getByRole("region", { name: /used by mex$/u })).toBeVisible();
     await tabs.getByRole("link", { name: "Health" }).click();
     await expect(page.getByRole("region", { name: "Checks" })).toContainText("Its database reads and writes fine");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await tabs.getByRole("link", { name: "Uninstall" }).click();
     await page.getByRole("button", { name: "See every change" }).click();
-    const uninstall = page.getByRole("dialog", { name: "Every change MEX puts back" });
-    await expect(uninstall.getByText("No recorded installation changes.")).toBeVisible();
+    const uninstall = page.getByRole("dialog", { name: "Uninstall preview" });
+    await expect(uninstall.getByText("No installation changes to undo.")).toBeVisible();
     await expect(uninstall).toHaveCSS("opacity", "1");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     expect(outbound).toEqual([]);
@@ -250,7 +250,7 @@ test("R1 R5 R9 finds first-install session repos through the production routes a
     for (const stream of [hub.child.stdout, hub.child.stderr]) stream?.on("data", chunk => logs.push(String(chunk)));
     await page.goto(hub.link);
     const suggestions = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/setup/candidates");
-    await page.getByRole("link", { name: "Start setup" }).click();
+    await page.getByRole("link", { name: "Choose repositories" }).click();
     const response = await suggestions;
     expect(response.status()).toBe(200);
     expect(await response.text()).not.toContain(canary);
@@ -283,13 +283,13 @@ test("recovers after an interrupted stream and recognizes when the listener stop
       status: 200, contentType: "text/event-stream", body: "retry: 200\n\n",
     }));
     await page.goto(hub.link);
-    await expect(page.getByText(/^Reconnecting to MEX…/u)).toBeVisible();
+    await expect(page.getByText(/^Reconnecting to mex…/u)).toBeVisible();
 
     restored = true;
     await expect.poll(() => refreshed).toBeGreaterThan(0);
-    await expect(page.getByText(/^Reconnecting to MEX…/u)).toBeHidden();
+    await expect(page.getByText(/^Reconnecting to mex…/u)).toBeHidden();
     await stop(hub.child);
-    await expect(page.getByText(/MEX stopped running/u)).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByText(/mex stopped running/u)).toBeVisible({ timeout: 10_000 });
   } finally {
     try { if (hub) await stop(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }
@@ -303,11 +303,11 @@ test("polls a reachable dashboard when only the event stream is blocked", async 
     hub = await startHub(root, streamEnvironment(root), await freePort());
     await page.route("**/api/v1/events", route => route.abort("blockedbyclient"));
     await page.goto(hub.link);
-    await expect(page.getByRole("heading", { name: "Teach your coding agents how your team works." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Project memory for every agent." })).toBeVisible();
     await expect(page.getByText(/Live updates are off/iu)).toBeVisible({ timeout: 15_000 });
     const poll = await page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/agents" && response.ok());
     expect(poll.status()).toBe(200);
-    await expect(page.getByText(/MEX stopped running/u)).toBeHidden();
+    await expect(page.getByText(/mex stopped running/u)).toBeHidden();
   } finally {
     try { if (hub) await stop(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }

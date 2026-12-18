@@ -96,7 +96,7 @@ export function runReviewWorker<T extends Request>(input: T, signal?: AbortSigna
         return reject(new HubRequestError(status, code, title, detail));
       }
       if (reply && "knowledge" in reply) return reject(new KnowledgeError(reply.knowledge.code, reply.knowledge.message));
-      if (reply && "busy" in reply) return reject(new HubRequestError(503, "MEX_BUSY", "MEX is busy", "Try again in a moment."));
+      if (reply && "busy" in reply) return reject(new HubRequestError(503, "MEX_BUSY", "mex is busy", "Try again in a moment."));
       reject(new HubRequestError(503, "REVIEW_UNAVAILABLE", "Review couldn’t finish", "Try again in a moment."));
     });
   });

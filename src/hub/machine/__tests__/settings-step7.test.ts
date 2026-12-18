@@ -239,7 +239,7 @@ describe("Storage and repo removal", () => {
       env, sleep: async () => { writer.db.prepare("UPDATE jobs SET state='cancelled' WHERE id=?").run(job.id); },
     });
     expect(getJob(writer.db, job.id)?.request).toBe("cancel");
-    expect(notice).toMatch(/^Cleared 4 KB\. MEX is rebuilding the code map and file index/u);
+    expect(notice).toMatch(/^Cleared 4 KB\. mex is rebuilding the code map and file index/u);
     expect(existsSync(join(index, "files.db"))).toBe(false);
     expect(readFileSync(join(notes, "note.md"), "utf8")).toBe("keep me");
     const queued = writer.db.prepare("SELECT kind FROM jobs WHERE project_id=? AND state='queued' ORDER BY kind").all(repoId).map(row => row.kind);
@@ -278,7 +278,7 @@ describe("Storage and repo removal", () => {
     const storage = (await waitSettings()).storage.repos?.find(repo => repo.repoId === repoId);
     expect(storage).toMatchObject({ personalItems: expect.any(Number), deepAnalysisRunning: false });
     const notice = await runRepoAction(location(), repoId, { action: "remove", keepData: false, confirmed: true }, { env });
-    expect(notice).toMatch(/^MEX stopped in this repo and deleted its data/u);
+    expect(notice).toMatch(/^mex stopped in this repo and deleted its data/u);
     expect(writer.checkout(path)).toBeUndefined();
     expect(writer.project(repoId)).toBeUndefined();
     expect(writer.setting(repoId, "learning.weekly")).toBeUndefined();
@@ -293,7 +293,7 @@ describe("Storage and repo removal", () => {
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "keep.md"), "personal");
     const notice = await runRepoAction(location(), repoId, { action: "remove", keepData: true, confirmed: true }, { env });
-    expect(notice).toBe("MEX stopped in this repo. Its data is kept; run mex there to bring it back.");
+    expect(notice).toBe("mex stopped in this repo. Its data is kept; run mex there to bring it back.");
     expect(writer.checkout(path)).toBeUndefined();
     expect(readFileSync(join(folder, "keep.md"), "utf8")).toBe("personal");
     const projects = await (await request("/projects")).json() as { projects: Array<{ id: string }> };
@@ -417,9 +417,9 @@ describe("Uninstall", () => {
     const preview = (await snapshot("/settings/uninstall", MachineUninstallSnapshotSchema, data => !!data.preview && !data.updatingSince)).preview!;
     expect(preview.agents).toEqual(agentHookCounts(preview.changes));
     expect(agentHookCounts([
-      { id: "1", group: "Claude Code", path: claude(), entry: "Hook entries", before: null, restores: null, mexValue: "MEX hook on 12 events: SessionStart, Stop" },
+      { id: "1", group: "Claude Code", path: claude(), entry: "Hook entries", before: null, restores: null, mexValue: "mex hook on 12 events: SessionStart, Stop" },
       { id: "2", group: "Codex", path: "hooks.json", entry: "Session hooks", before: null, restores: null, mexValue: "mex-hook codex · SessionStart, SessionEnd, Stop, SubagentStart" },
-      { id: "3", group: "MEX runtime", path: "launcher.json", entry: "launcher.json", before: null, restores: null, mexValue: "MEX hook on 3 events: x" },
+      { id: "3", group: "mex runtime", path: "launcher.json", entry: "launcher.json", before: null, restores: null, mexValue: "mex hook on 3 events: x" },
     ])).toEqual([{ name: "Claude Code", hooks: 12 }, { name: "Codex", hooks: 4 }]);
     expect(preview.runningSessions).toBe(1);
     expect(preview.deepAnalysis).toEqual([]);

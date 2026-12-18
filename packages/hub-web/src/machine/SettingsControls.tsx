@@ -67,7 +67,7 @@ export function BrowserSettings({ settings, write }: {
   return (
     <SettingsSection icon={Monitor} id="browser" title="This browser">
       <SettingRow
-        description={settings.signOut.disabledReason ?? "End the MEX session in this browser."}
+        description={settings.signOut.disabledReason ?? "End the mex session in this browser."}
         descriptionId={currentDescription}
         stack
         title="Current browser"
@@ -78,7 +78,7 @@ export function BrowserSettings({ settings, write }: {
         </Button>
       </SettingRow>
       <SettingRow
-        description={settings.signOutEverywhere.disabledReason ?? "End all MEX sessions and expire unused links."}
+        description={settings.signOutEverywhere.disabledReason ?? "End all mex sessions and expire unused links."}
         descriptionId={everywhereDescription}
         stack
         title="All browsers"
@@ -93,7 +93,7 @@ export function BrowserSettings({ settings, write }: {
           <AlertDialogHeader>
             <AlertDialogTitle>Sign out everywhere?</AlertDialogTitle>
             <AlertDialogDescription>
-              Every browser signed in to MEX is signed out and unused links stop working. You can sign in again with <code>{OPEN_MEX_COMMAND}</code>.
+              Every browser signed in to mex is signed out and unused links stop working. You can sign in again with <code>{OPEN_MEX_COMMAND}</code>.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className={forms.dialogFooter}>

@@ -13,6 +13,10 @@ const capture = process.env.MEX_STEP5_SCREENSHOTS === "1";
 const storefront = "/repos/storefront/knowledge";
 let dev: ViteDevServer, cache: string, origin: string;
 
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
+});
+
 test.beforeAll(async () => {
   cache = mkdtempSync(join(tmpdir(), "mex-step5-files-vite-"));
   dev = await createServer({
@@ -56,9 +60,9 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
 
     await open(page, storefront + "/rule-files", "rules-stale");
     const table = page.getByRole("table", { name: "Rule files" });
-    await expect(table.getByRole("row", { name: /AGENTS.md/u })).toContainText("Agrees with MEX");
+    await expect(table.getByRole("row", { name: /AGENTS.md/u })).toContainText("Agrees with mex");
     await expect(table.getByRole("row", { name: /^CLAUDE.md/u })).toContainText("1 line is out of date");
-    await expect(table.getByRole("row", { name: /^CLAUDE.md/u }).locator("svg")).toHaveCount(1);
+    await expect(table.getByRole("row", { name: /^CLAUDE.md/u }).getByRole("cell", { name: "1 line is out of date" }).locator("svg")).toHaveCount(1);
     const top = { header: (await header.boundingBox())!.y, tabs: (await nav.boundingBox())!.y };
     await verify("files-rules");
     await table.getByRole("button", { name: "CLAUDE.md", exact: true }).focus();
@@ -90,7 +94,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     const brief = main.getByRole("region", { name: "What the agent gets" });
     await expect(brief).toContainText("Not yet accepted:");
     expect({ header: (await header.boundingBox())!.y, tabs: (await nav.boundingBox())!.y }).toEqual(top);
-    await expect(main.getByLabel("Where each item goes")).toContainText("In the brief4 of 184 items");
+    await expect(main.getByLabel("Where each item goes")).toContainText("At session start4 of 184 items");
     await verify("files-brief");
     await button(page, "Copy").click();
     const exact = await brief.locator("pre").textContent();
@@ -132,10 +136,10 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await expect(main.getByRole("link", { name: "Storefront" })).toBeVisible();
     await verify("files-brief-all-repos");
     await open(page, "/repos/design-kit/knowledge/brief");
-    await expect(main.getByLabel("Where each item goes")).toContainText("In the briefNo items yet");
+    await expect(main.getByLabel("Where each item goes")).toContainText("At session startNo items yet");
     await verify("files-brief-empty");
     await open(page, storefront + "/brief", "brief-failed");
-    await expect(main.getByRole("alert")).toContainText("A brief needs MEX's native check evaluator");
+    await expect(main.getByRole("alert")).toContainText("The native check evaluator is missing.");
     await verify("files-brief-unavailable");
     expect(external).toEqual([]);
   });
@@ -145,11 +149,10 @@ test("K3 fits both tools at 200% zoom and lets the reader switch themes", async 
   await page.setViewportSize({ width: 720, height: 900 });
   await open(page, storefront + "/rule-files");
   await expect(page.getByRole("table", { name: "Rule files" })).toBeVisible();
-  await page.getByRole("button", { name: "Open menu" }).click();
   await page.getByRole("button", { name: /Theme: System/u }).click();
-  await page.getByRole("button", { name: /Theme: Light/u }).click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
-  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: /Theme: Dark/u }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   await page.evaluate(() => { document.body.style.zoom = "2"; });
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(720);
   await page.getByRole("link", { name: "Brief preview" }).click();

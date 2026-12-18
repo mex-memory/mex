@@ -1,6 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import { ArrowLeft, Check, ChevronDown, Pencil, Trash2, X } from "lucide-react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button, buttonVariants } from "../components/primitives/button";
 import { CodeText } from "./CodeText";
@@ -30,7 +30,7 @@ export function KnowledgeDate({ at, relativeTo }: { at: string; relativeTo?: Dat
 function SourceDescription({ source }: { source: Detail["source"] }) {
   switch (source.type) {
     case "note":
-      return <>You {source.edited ? "edited" : "wrote"} this{source.via === "cli" ? <> with <code>mex note</code></> : source.via === "hub" ? " in MEX" : null} on <KnowledgeDate at={source.at} /></>;
+      return <>You {source.edited ? "edited" : "wrote"} this{source.via === "cli" ? <> with <code>mex note</code></> : source.via === "hub" ? " in mex" : null} on <KnowledgeDate at={source.at} /></>;
     case "session":
       return <>Learned from your session on <KnowledgeDate at={source.at} />{source.checkedByModel && " (checked by model)"}</>;
     case "recorded":
@@ -50,7 +50,7 @@ const checkKindLabels = {
 const checkStatuses = { held: "upToDate", changed: "codeChanged", broken: "outOfDate" } as const;
 
 function Checks({ checks, summary, now }: { checks: Detail["checks"]; summary: Detail["checkSummary"]; now: Date }) {
-  if (!checks.length && !summary?.checkedAt) return <p>No checks. MEX can’t tell automatically if this goes out of date.</p>;
+  if (!checks.length && !summary?.checkedAt) return <p>No checks. mex can’t tell automatically if this goes out of date.</p>;
   return (
     <>
       {summary && <div className={styles.checkMeta}>
@@ -174,6 +174,8 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
   onForgotten: () => void;
 }) {
   const Heading = narrow ? "h1" : "h2";
+  const [params] = useSearchParams();
+  const reviewForShare = item?.audience === "onlyYou" && params.get("reviewForShare") === item.id;
   const titleId = useId();
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [review, setReview] = useState<EditReview | null>(null);
@@ -359,6 +361,12 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                   </ul>
                 )}
               </header>
+              {reviewForShare && !item.editBlocked && <div className={styles.confirmNote}>
+                <strong>{notice === "Saved" ? "Personal note saved" : "Review before sharing"}</strong>
+                {notice === "Saved"
+                  ? "Choose “Share with team” to check this note and review the changes."
+                  : "If this information is accurate, edit and save the note as your own. This replaces the original evidence and checks. It stays personal until you share it."}
+              </div>}
               {retryRefresh && <div className={styles.refreshError} role="status">
                 Couldn’t refresh this item. You may be seeing an older version.
                 <Button onClick={retryRefresh} size="sm" type="button" variant="outline">Retry</Button>
@@ -387,7 +395,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                     <DetailSection narrow={narrow} title="Check">
                       <Checks checks={checked?.checks ?? item.checks} now={now} summary={checked?.checkSummary} />
                       {item.checks.length > 0 && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("check")} size="sm" type="button" variant="outline">Check now</Button>}
-                      {checked?.checkNotSaved && <p>This result is shown here. MEX couldn’t save it to the repo’s check history.</p>}
+                      {checked?.checkNotSaved && <p>This result is shown here. mex couldn’t save it to the repo’s check history.</p>}
                     </DetailSection>
                     <DetailSection narrow={narrow} title="History">
                       <UseSummary item={item} now={now} />

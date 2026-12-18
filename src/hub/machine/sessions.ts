@@ -23,14 +23,14 @@ const SESSION_SCAN_LIMIT = 2_000;
 
 export const invalidActivity = () => new HubRequestError(400, "INVALID_REQUEST", "Invalid activity request", "Open Activity again and try the request.");
 const missingSession = () => new HubRequestError(404, "INVALID_REQUEST", "Session not found", "Open a session from the list.");
-export const activityUnavailable = () => new HubRequestError(503, "RECORD_UNAVAILABLE", "MEX couldn’t read its activity",
+export const activityUnavailable = () => new HubRequestError(503, "RECORD_UNAVAILABLE", "mex couldn’t read its activity",
   "Try again. If it keeps happening, run mex doctor.");
 
 export function readActivityHooks<T>(location: LocationOptions, use: (hooks: RecordReader | undefined) => T): T {
   try {
     return readRecordSnapshot(location, "hooks", hooks => {
-      if (hooks?.diagnostic) throw new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade",
-        "Update MEX to read the activity saved by a newer version.");
+      if (hooks?.diagnostic) throw new HubRequestError(409, "NEEDS_NEWER_MEX", "mex needs an upgrade",
+        "Update mex to read the activity saved by a newer version.");
       return use(hooks);
     });
   } catch (error) {
@@ -219,8 +219,8 @@ export function agentSession(location: LocationOptions, id: string, now: number,
     const projected = projectSession(hooks, store, row, now, readHookErrors(store.directory));
     const checkout = record.get<{ state: string; off_until: string | null }>(`SELECT state,off_until FROM checkouts WHERE project_id=? AND path=? ${checkoutCollation}`, row.project_id, row.checkout);
     const { session, endedAt } = projected;
-    const pauseBlocked = env.MEX_OFF === "1" || record.setting("global", "enabled") === "false" ? "MEX is off everywhere. Turn it on in Settings."
-      : !checkout || !checkoutOn(checkout, now) ? "MEX is off here. Turn it on in Settings for this repo."
+    const pauseBlocked = env.MEX_OFF === "1" || record.setting("global", "enabled") === "false" ? "mex is off everywhere. Turn it on in Settings."
+      : !checkout || !checkoutOn(checkout, now) ? "mex is off here. Turn it on in Settings for this repo."
       : endedAt ? "This session has ended."
       : !session.running && !session.paused ? "This session is no longer active." : undefined;
     return {

@@ -32,7 +32,7 @@ function relativeBriefPath(root: string, area = ".") {
 
 function briefCommand(project: BriefTarget, agent: string, path: string, env?: NodeJS.ProcessEnv) {
   const binary = nativeBinary(env);
-  if (!binary) throw new KnowledgeError("CHECKS_UNAVAILABLE", "A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.");
+  if (!binary) throw new KnowledgeError("CHECKS_UNAVAILABLE", "The native check evaluator is missing. Reinstall mex or set MEX_HOOK_BINARY.");
   const input = JSON.stringify({
     checkout: project.root, mex_home: project.location.home, record_directory: project.location.directory,
     project_id: project.projectId, agent, path,

@@ -25,7 +25,7 @@ const empty: MachineKnowledgeRules = { files: [], generated: [], conflicts: [] }
 const revision = "065067bc-8903-4788-9ab3-ba0b529666f5";
 const rulesApi = "/api/v1/knowledge/rules";
 const previewApi = "/api/v1/knowledge/brief";
-const missingEvaluator = "A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.";
+const missingEvaluator = "The native check evaluator is missing. Reinstall mex or set MEX_HOOK_BINARY.";
 
 function app(route: string, own: (url: string, init: RequestInit | undefined) => Response | undefined, liveEvents = false) {
   let events: Events | undefined;
@@ -170,7 +170,7 @@ it("G2 announces a retry and then explains that a busy record could not save", a
   });
   await user.click(await screen.findByRole("button", { name: "Preview changes" }));
   await user.click(await screen.findByRole("button", { name: "Apply update" }));
-  expect(await screen.findByText("MEX is busy, retrying…")).toBeVisible();
+  expect(await screen.findByText("mex is busy, retrying…")).toBeVisible();
   expect(await screen.findByText("Couldn't save; try again.", {}, { timeout: 7_000 })).toBeVisible();
   expect(screen.getByRole("button", { name: "Apply update" })).toBeEnabled();
 }, 10_000);

@@ -13,6 +13,7 @@ import { openHooksReadOnly, openRecordReadOnly, type RecordReader, type RecordWr
 import type { JobRow } from "../../record/jobs.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { waitForRecordWriter } from "../../record/writer-wait.js";
+import { REPO_SETUP } from "../../repo-start/setup-job-state.js";
 import { stepFromRow } from "../../repo-start/steps.js";
 import { machineBusy } from "./agent-repair.js";
 import { readStore } from "./read.js";
@@ -41,7 +42,7 @@ function readWriter(writer: RecordWriter): OfferReader {
 }
 
 function staleQuote() {
-  return new HubRequestError(409, "REVISION_CONFLICT", "The Deep analysis estimate changed", "Review the current estimate before starting.");
+  return new HubRequestError(409, "REVISION_CONFLICT", "Deep analysis details changed", "Review the sources and account before starting.");
 }
 
 function planRevision({ harvest, ...plan }: LearningPlan) {
@@ -57,11 +58,11 @@ function invalidRequest() {
 const consentKey = (session: string, revision: string) => "hub.setup.consent." + setupRevision([session, revision]);
 
 function sourceProblem(error: unknown): MachineSetupLearning {
-  if (!(error instanceof SourceError)) return { state: "unavailable", reason: "Couldn’t prepare the estimate. Try again.", retry: true };
+  if (!(error instanceof SourceError)) return { state: "unavailable", reason: "Couldn’t prepare Deep analysis. Try again.", retry: true };
   switch (error.problem) {
     case "offline": return { state: "unavailable", reason: "Deep analysis needs internet to start. It will check again when the connection returns.", retry: true };
     case "login": return { state: "unavailable", reason: "Sign in to GitHub or GitLab and make sure your account can open this repo.", retry: true };
-    case "rate-limit": return { state: "unavailable", reason: "The source host asked MEX to wait. Try again later.", retry: true };
+    case "rate-limit": return { state: "unavailable", reason: "The source host asked mex to wait. Try again later.", retry: true };
     default: return { state: "unavailable", reason: "Couldn’t read the repo from its source host. Check the remote and try again.", retry: true };
   }
 }
@@ -79,8 +80,8 @@ export class SetupLearning {
 
   async offer(repoId: string): Promise<MachineDeepOffer> {
     const metadata = this.#read(reader => this.#metadata(reader, repoId));
-    const { revision, blocked, run, preferred } = metadata;
-    return { revision, blocked, run, preferred, agents: await this.#agentStatuses() };
+    const { revision, blocked, preparing, run, preferred } = metadata;
+    return { revision, blocked, preparing, run, preferred, agents: await this.#agentStatuses() };
   }
 
   async quote(repoId: string, session: string, body: unknown): Promise<MachineSetupLearning> {
@@ -196,7 +197,7 @@ export class SetupLearning {
   async #withQuoteSlot<T>(action: () => Promise<T>): Promise<T> {
     if (this.#active < PARALLEL_QUOTES) this.#active++;
     else {
-      if (this.#waiting.length >= WAITING_QUOTES) throw new HubRequestError(503, "MEX_BUSY", "MEX is busy", "Try the estimate again in a moment.");
+      if (this.#waiting.length >= WAITING_QUOTES) throw new HubRequestError(503, "MEX_BUSY", "mex is busy", "Try preparing Deep analysis again in a moment.");
       await new Promise<void>(resolve => this.#waiting.push(resolve));
     }
     try { return await action(); }
@@ -223,18 +224,23 @@ export class SetupLearning {
   #metadata(reader: OfferReader, repoId: string) {
     const location = recordLocation({ ...this.location, create: false });
     const target = readStore(openHooksReadOnly, this.location, hooks => readSetupTarget(reader, hooks, location, repoId, this.now()));
-    if (!target) throw new HubRequestError(404, "INVALID_REQUEST", "Repo not found", "Choose a repo set up in MEX.");
+    if (!target) throw new HubRequestError(404, "INVALID_REQUEST", "Repo not found", "Choose a repo set up in mex.");
     const active = reader.get<{ id: string }>("SELECT id FROM jobs WHERE project_id=? AND kind=? AND state NOT IN ('done','done with gaps','cancelled') ORDER BY rowid DESC LIMIT 1", repoId, LEARN_KIND);
     const preferred = reader.setting(repoId, "learning.agent") ?? reader.setting("global", "learning.agent");
-    const blocked = active ? "Open this repo’s Deep analysis run." :
+    const unavailable = active ? "Open this repo’s Deep analysis run." :
       target.missing ? "This repo’s folder is missing. Restore it or choose another repo." :
-      !target.enabled || this.env.MEX_OFF === "1" ? "MEX is off here. Run `mex on` in this repo first." :
-      target.kind === "folder" && !target.checkout.provisional ? "Deep analysis needs a Git repo. Add a Git checkout to MEX." :
-      !target.run && !reader.get("SELECT 1 FROM jobs WHERE project_id=? AND kind='graph-build' LIMIT 1", repoId)
-        ? "Run Quick setup for this repo first." : undefined;
+      !target.enabled || this.env.MEX_OFF === "1" ? "mex is off here. Run `mex on` in this repo first." :
+      target.kind === "folder" && !target.checkout.provisional ? "Deep analysis needs a Git repo. Add a Git checkout to mex." : undefined;
+    // The first scan saves the revision used by an approval after it queues the graph.
+    // Wait for that revision, not the (potentially much longer) graph build.
+    const preparing = !unavailable && !target.run && !!reader.get(`SELECT 1 FROM jobs WHERE kind=? AND state IN ('queued','running')
+      AND json_extract(params,'$.path')=? LIMIT 1`, REPO_SETUP, target.checkout.path);
+    const blocked = unavailable ?? (preparing ? "Waiting for the local scan…"
+      : !target.run && !reader.get("SELECT 1 FROM jobs WHERE project_id=? AND kind='graph-build' LIMIT 1", repoId)
+        ? "Run the local scan for this repository first." : undefined);
     const setup = setupOfferRevision(target);
     const revision = learningDismissed(reader, repoId) ? setupRevision([setup, "skipped"]) : setup;
-    return { revision, root: target.checkout.path, blocked, run: active?.id,
+    return { revision, root: target.checkout.path, blocked, preparing: preparing || undefined, run: active?.id,
       preferred: preferred === "codex" || preferred === "claude-code" ? preferred : undefined } as const;
   }
 

@@ -83,7 +83,7 @@ export class ReviewWrites {
     const { repoId, cardId } = parseReviewKey(key);
     const request = parseRequest(action, body);
     if (this.#active.has(repoId) || this.#active.size >= MAX_ACTIVE) {
-      throw new HubRequestError(503, "MEX_BUSY", "MEX is busy", "MEX is busy. Try again in a moment.");
+      throw new HubRequestError(503, "MEX_BUSY", "mex is busy", "mex is busy. Try again in a moment.");
     }
     this.#active.add(repoId);
     try {

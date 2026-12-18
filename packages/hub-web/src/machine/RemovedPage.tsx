@@ -11,10 +11,10 @@ export function RemovedPage({ outcome }: { outcome: MachineUninstallResult }) {
     <Card className={styles.commandCard}>
       <CardHeader className={styles.commandHeader}>
         <span className={styles.commandGlyph}><CircleCheck aria-hidden="true" /></span>
-        <h1 className={styles.pageTitle}>MEX is removed</h1>
-        <p>Your agents’ settings are back the way they were before MEX.</p>
+        <h1 className={styles.pageTitle}>mex is removed</h1>
+        <p>Your agents’ settings are back the way they were before mex.</p>
         {outcome.purged
-          ? <p>All MEX data was deleted. Team files committed to your repos stay; they belong to the team.</p>
+          ? <p>All mex data was deleted. Team files committed to your repos stay with the team.</p>
           : <p>Your data is still in <code>{outcome.dataPath}</code> ({storageSize(outcome.dataSize)}). Type <code>{OPEN_MEX_COMMAND}</code> in a terminal to reconnect your agents and open your saved data. Run setup again to restore repo files.</p>}
       </CardHeader>
       <CardContent className={styles.removedNext}>

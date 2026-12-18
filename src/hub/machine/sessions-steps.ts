@@ -46,11 +46,11 @@ function jsonPaths(text: string) {
 }
 
 const pageProblem = new Map(HOOK_ERROR_CODES.map(([code, meaning, action]) => [code, { code, meaning, action }]));
-pageProblem.get("parse")!.meaning = "MEX couldn’t read what its agent sent.";
-pageProblem.get("speed-bump")!.meaning = "MEX couldn’t check an edit before it went ahead.";
-pageProblem.get("stop-check")!.meaning = "MEX couldn’t run its checks before the agent finished.";
-pageProblem.get("lever")!.meaning = "MEX couldn’t shorten something the agent received.";
-pageProblem.get("notice")!.meaning = "MEX couldn’t prepare a message for you.";
+pageProblem.get("parse")!.meaning = "mex couldn’t read what its agent sent.";
+pageProblem.get("speed-bump")!.meaning = "mex couldn’t check an edit before it went ahead.";
+pageProblem.get("stop-check")!.meaning = "mex couldn’t run its checks before the agent finished.";
+pageProblem.get("lever")!.meaning = "mex couldn’t shorten something the agent received.";
+pageProblem.get("notice")!.meaning = "mex couldn’t prepare a message for you.";
 
 function page<T extends Raw>(rows: T[], apply: (row: T, step: Step) => void, older = false): Source {
   const edge = rows.length > ROW_LIMIT ? rows[ROW_LIMIT - 1] : undefined;
@@ -93,9 +93,9 @@ function deliveries(hooks: RecordReader, row: Context, before: string): Source {
     name(step, entry.moment, !!entry.agent_id);
     if (entry.entry_id.startsWith("mex:")) return;
     if (entry.action === "given" || entry.action === "replaced") {
-      step.given.push(item(entry.entry_id, entry.title, "Knowledge from MEX"));
+      step.given.push(item(entry.entry_id, entry.title, "Knowledge from mex"));
     } else if (entry.held) {
-      step.heldBack.push(item(entry.entry_id, entry.title, "Knowledge held back by MEX"));
+      step.heldBack.push(item(entry.entry_id, entry.title, "Knowledge held back by mex"));
     }
   }, oldTruncated);
 }

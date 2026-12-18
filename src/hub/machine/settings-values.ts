@@ -20,7 +20,7 @@ function revision(...fields: unknown[]): string {
 
 export function deliveryPower(reader: Source, env: NodeJS.ProcessEnv): MachineSettings["everywhere"] {
   const raw = reader?.setting("global", "enabled");
-  if (env.MEX_OFF === "1") return { enabled: false, source: "environment", disabledReason: "MEX_OFF=1 turns off MEX in the terminal that started it. Open MEX from a terminal without MEX_OFF to turn it back on." };
+  if (env.MEX_OFF === "1") return { enabled: false, source: "environment", disabledReason: "MEX_OFF=1 turns off mex in the terminal that started it. Open mex from a terminal without MEX_OFF to turn it back on." };
   return { enabled: raw !== "false", source: raw === undefined ? "default" : "global", revision: revision("everywhere", raw) };
 }
 
@@ -36,7 +36,7 @@ export function checkoutPower(reader: Source, checkout: CheckoutRow, now: number
     : state === "off until" && until ? { state: "offUntil" as const, until } : { state: "off" as const };
   const global = deliveryPower(reader, env);
   const disabledReason = !checkoutExists(path) ? "This checkout’s folder couldn’t be found."
-    : global.disabledReason ?? (!global.enabled ? "MEX is off everywhere. Turn it on to change this checkout." : undefined);
+    : global.disabledReason ?? (!global.enabled ? "mex is off everywhere. Turn it on to change this checkout." : undefined);
   return { path, power, source: "checkout", disabledReason,
     revision: revision("checkout", path, project_id, state, off_until, global.revision) };
 }
@@ -61,14 +61,14 @@ export function telemetrySetting(home: string, env: NodeJS.ProcessEnv, writable:
   const preference = readTelemetryPreference(home);
   const { enabled, reason } = telemetryEnabled({ home, env });
   const disabledReason = reason === "config_unavailable" || preference === "unavailable" ? "The telemetry preference couldn’t be read. Check mex telemetry status."
-    : reason === "dev" ? "Telemetry is off in the MEX development checkout."
+    : reason === "dev" ? "Telemetry is off in the mex development checkout."
     : reason && reason !== "config" ? "Telemetry is off because " + reason + " is set."
-    : !writable ? "Use mex telemetry on or mex telemetry off in the terminal for this MEX home." : undefined;
+    : !writable ? "Use mex telemetry on or mex telemetry off in the terminal for this mex home." : undefined;
   const config = readGlobalConfig(home);
   const source = disabledReason && reason !== "config" ? reason === "dev" ? "policy" : ["DO_NOT_TRACK", "MEX_TELEMETRY", "MEX_OFFLINE"].includes(reason ?? "") ? "environment" : "global"
     : preference === "off" || config.telemetry === "on" ? "global" : "default";
   const explanation = enabled && config.telemetryNoticeVersion !== TELEMETRY_NOTICE_VERSION
-    ? "Sending begins after MEX shows its telemetry notice in the terminal." : undefined;
+    ? "Sending begins after mex shows its telemetry notice in the terminal." : undefined;
   return { enabled, source, disabledReason, explanation, revision: revision("telemetry", preference) };
 }
 
@@ -80,7 +80,7 @@ export function repoPower(reader: Source, checkouts: Repo["checkouts"], env: Nod
   const global = deliveryPower(reader, env);
   const present = checkouts.filter(checkout => checkoutExists(checkout.path));
   const disabledReason = !present.length ? "This repo’s folder couldn’t be found." : global.disabledReason
-    ?? (!global.enabled ? "MEX is off on this computer. Run mex on --all in a terminal to turn it back on." : undefined);
+    ?? (!global.enabled ? "mex is off on this computer. Run mex on --all in a terminal to turn it back on." : undefined);
   return { enabled: global.enabled && checkouts.some(checkout => checkout.power.state === "on"), source: "checkout", disabledReason,
     revision: revision("repoPower", checkouts.map(checkout => [checkout.path, checkout.revision]).sort(), global.revision) };
 }

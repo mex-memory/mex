@@ -16,7 +16,7 @@ export function HubBrand() {
   return (
     <div className={styles.brand}>
       <img alt="" className={styles.brandMark} height={40} src={mascot} width={40} />
-      <strong>MEX</strong>
+      <strong>mex</strong>
     </div>
   );
 }
@@ -114,26 +114,26 @@ export function HubBanners({ stopped, updatedTo, terminal = false, events }: {
       {stopped && (
         <Alert className={styles.banner} data-tone="warning" role={undefined}>
           <WifiOff aria-hidden="true" />
-          <AlertTitle>MEX stopped running. Type <code>{OPEN_MEX_COMMAND}</code> in any terminal to start it again. Your agents keep working meanwhile.</AlertTitle>
+          <AlertTitle>mex stopped running. Type <code>{OPEN_MEX_COMMAND}</code> in any terminal to start it again. Your agents keep working meanwhile.</AlertTitle>
         </Alert>
       )}
       {!stopped && (events === "reconnecting" || events === "polling") && (
         <Alert className={styles.banner} role={undefined}>
           <WifiOff aria-hidden="true" />
-          <AlertTitle>{events === "reconnecting" ? "Reconnecting to MEX… This page catches up by itself." : "Live updates are off (your network blocks streaming). Refreshing every 10 s."}</AlertTitle>
+          <AlertTitle>{events === "reconnecting" ? "Reconnecting to mex… This page catches up by itself." : "Live updates are off (your network blocks streaming). Refreshing every 10 s."}</AlertTitle>
         </Alert>
       )}
       {!stopped && updatedTo && (
         <Alert className={styles.banner} role={undefined}>
           <RefreshCw aria-hidden="true" />
-          <AlertTitle>MEX was updated to {updatedTo}.</AlertTitle>
+          <AlertTitle>mex was updated to {updatedTo}.</AlertTitle>
           <Button onClick={() => window.location.reload()} size="sm" type="button" variant="outline">Reload</Button>
         </Alert>
       )}
       {!stopped && terminal && (
         <Alert className={styles.banner} role={undefined}>
           <Terminal aria-hidden="true" />
-          <AlertTitle>Running from this terminal. Closing it stops MEX’s page.</AlertTitle>
+          <AlertTitle>Running from this terminal. Closing it stops mex’s page.</AlertTitle>
         </Alert>
       )}
     </div>
@@ -173,7 +173,7 @@ export function PageRequestState({ name, loading, error, retry }: PageLoad & { n
 const THEME_LABEL = { system: "System", light: "Light", dark: "Dark" } as const;
 const THEME_ICON = { system: Monitor, light: Sun, dark: Moon } as const;
 
-/** One button that cycles System, Light and Dark; the label always says which is active. */
+/** One button that cycles Dark, Light and System; the label always says which is active. */
 export function ThemeToggle() {
   const [preference, choose] = useThemePreference();
   const Icon = THEME_ICON[preference];

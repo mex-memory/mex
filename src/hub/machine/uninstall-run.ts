@@ -54,7 +54,7 @@ export async function stopDeepAnalysis(location: LocationOptions, sleep: (ms: nu
 /** The browser's `mex uninstall` (and `--purge`): the same uninstall, after deep analysis stops. */
 export async function runBrowserUninstall(location: LocationOptions, options: BrowserUninstallOptions): Promise<MachineUninstallResult> {
   if (options.purge && options.typed?.trim().toLowerCase() !== "delete") {
-    throw new HubRequestError(400, "INVALID_VALUE", "Type delete to confirm", "Deleting all MEX data can’t be undone, so type the word delete first.");
+    throw new HubRequestError(400, "INVALID_VALUE", "Type delete to confirm", "Deleting all mex data can’t be undone, so type the word delete first.");
   }
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const record = recordLocation({ ...location, create: false });
@@ -63,8 +63,8 @@ export async function runBrowserUninstall(location: LocationOptions, options: Br
   const result = await (options.uninstall ?? uninstallAgents)({ ...location, purge: options.purge, purgeOnExit: options.purgeOnExit });
   if (result.conflicts.length) {
     const shown = result.conflicts.slice(0, 3).join(", ");
-    throw new HubRequestError(409, "UNINSTALL_CONFLICT", "MEX left some files as they were",
-      `These were edited since MEX changed them, so MEX didn’t touch them: ${shown}${result.conflicts.length > 3 ? ` and ${result.conflicts.length - 3} more` : ""}. Run mex uninstall in a terminal to finish.`);
+    throw new HubRequestError(409, "UNINSTALL_CONFLICT", "mex left some files as they were",
+      `These were edited since mex changed them, so mex didn’t touch them: ${shown}${result.conflicts.length > 3 ? ` and ${result.conflicts.length - 3} more` : ""}. Run mex uninstall in a terminal to finish.`);
   }
   return { removed: true, purged: result.purged, dataPath: data.dataPath, dataSize: data.dataSize, programCommand: PROGRAM_COMMAND };
 }

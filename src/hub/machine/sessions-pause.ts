@@ -11,7 +11,7 @@ export async function pauseAgentSession(
   if (!request.success) throw invalidActivity();
   const get = () => agentSession(location, id, now(), undefined, env, false);
   const { checkout, detail: { session, pauseBlocked }, agent } = get();
-  const blocked = (reason: string) => new HubRequestError(409, "INVALID_REQUEST", "MEX can’t change this session", reason);
+  const blocked = (reason: string) => new HubRequestError(409, "INVALID_REQUEST", "mex can’t change this session", reason);
   if (pauseBlocked) throw blocked(pauseBlocked);
   if (session.paused === request.data.paused) return session;
 

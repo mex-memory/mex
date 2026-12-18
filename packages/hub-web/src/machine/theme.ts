@@ -1,20 +1,20 @@
 import { useEffect, useState } from "react";
 
 /**
- * Light or dark follows the system unless this browser chose one. The choice is a per-browser
+ * Start in dark mode. System follows the OS only when explicitly selected. The choice is a per-browser
  * convenience, so it lives in localStorage and the Hub works the same without it.
  */
 
 export type ThemePreference = "system" | "light" | "dark";
 const STORAGE_KEY = "mex-hub-theme";
-const ORDER: readonly ThemePreference[] = ["system", "light", "dark"];
+const ORDER: readonly ThemePreference[] = ["dark", "light", "system"];
 
 export function readThemePreference(): ThemePreference {
   try {
     const stored = window.localStorage.getItem(STORAGE_KEY);
-    return stored === "light" || stored === "dark" ? stored : "system";
+    return stored === "light" || stored === "system" ? stored : "dark";
   } catch {
-    return "system";
+    return "dark";
   }
 }
 
@@ -47,8 +47,7 @@ export function useThemePreference(): [ThemePreference, (next: ThemePreference) 
 
   const choose = (next: ThemePreference) => {
     try {
-      if (next === "system") window.localStorage.removeItem(STORAGE_KEY);
-      else window.localStorage.setItem(STORAGE_KEY, next);
+      window.localStorage.setItem(STORAGE_KEY, next);
     } catch { /* the choice still applies to this tab */ }
     setPreference(next);
   };

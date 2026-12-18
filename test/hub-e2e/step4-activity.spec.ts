@@ -67,7 +67,7 @@ function sample() {
       heldBack: [{ id: "mx_port001", title: "The API listens on port 3000", reason: "The code now says 4000." }],
     }),
     step("timeout", "2026-12-12T14:11:00Z", "other", {
-      problem: { code: "timeout", meaning: "One step ran out of time, so MEX skipped it.", action: "Run mex doctor if this keeps happening." },
+      problem: { code: "timeout", meaning: "One step ran out of time, so mex skipped it.", action: "Run mex doctor if this keeps happening." },
     }),
     step("send-back", stamp(now), "finish", {
       sentBack: [{ id: "mx_tests01", title: "Run pnpm test:unit", reason: "The agent changed code that has tests.", outcome: "followed" }],
@@ -247,8 +247,8 @@ const tabBar = (page: Page) => page.getByRole("navigation", { name: "Activity", 
 const table = (page: Page) => page.getByRole("table", { name: "Sessions", exact: true });
 const selected = (page: Page) => page.getByRole("complementary", { name: "Selected session" });
 const detailHeading = (page: Page) => selected(page).getByRole("heading");
-const pause = (page: Page) => page.getByRole("button", { name: "Pause MEX for this session" });
-const resume = (page: Page) => page.getByRole("button", { name: "Resume MEX for this session" });
+const pause = (page: Page) => page.getByRole("button", { name: "Pause mex for this session" });
+const resume = (page: Page) => page.getByRole("button", { name: "Resume mex for this session" });
 
 async function tabTo(page: Page, target: Locator) {
   for (let index = 0; index < 30; index++) {
@@ -311,7 +311,7 @@ test("F2 loads older steps on demand and expands size without opening replaced o
   const reads = data.reads.filter(read => read.resource.startsWith("/sessions/"));
   expect(reads.every(read => read.rows === 50)).toBe(true);
   expect(reads.some(read => read.params.before === bulk[170].at)).toBe(true);
-  const summary = page.getByText("MEX shortened the output (640,000 bytes)", { exact: true });
+  const summary = page.getByText("mex shortened the output (640,000 bytes)", { exact: true });
   await summary.focus();
   await page.keyboard.press("Enter");
   await expect(summary).toBeFocused();
@@ -335,7 +335,7 @@ test("G5 G6 pauses once on double activation and keeps two tabs in agreement", a
   pending.release();
   await expect(resume(page)).toBeFocused();
   await expect(resume(other)).toBeVisible();
-  await expect(selected(other)).toContainText("MEX paused");
+  await expect(selected(other)).toContainText("mex paused");
   expect(data.writes[0]).toMatchObject({ id: activeId, paused: true });
   await resume(other).click();
   await expect(pause(page)).toBeVisible();
@@ -346,11 +346,12 @@ test("G5 G6 pauses once on double activation and keeps two tabs in agreement", a
 test("M3 M7 distinguishes empty and filtered lists and explains disabled pause", async ({ page }) => {
   data.sessions = [];
   await open(page, scoped(web, sessionsPath));
-  await expect(page.getByText("No sessions since setup on Dec 3. Open Claude Code or Codex in this repo and work as usual.")).toBeVisible();
+  await expect(page.getByText("No recorded sessions in the last 30 days.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Check agent connections" })).toHaveAttribute("href", "/settings/agents");
   await page.getByRole("combobox", { name: "Agent", exact: true }).selectOption("codex");
   await expect(page.getByText("No sessions match these filters. Try another agent or time range.")).toBeVisible();
   data.sessions = sample().sessions;
-  data.blocked.set(activeId, "MEX is off here. Turn it on in Settings for this repo.");
+  data.blocked.set(activeId, "mex is off here. Turn it on in Settings for this repo.");
   await open(page, scoped(web, activePath));
   await expect(pause(page)).toBeDisabled();
   await expect(pause(page)).toHaveAccessibleDescription(data.blocked.get(activeId)!);
@@ -358,11 +359,12 @@ test("M3 M7 distinguishes empty and filtered lists and explains disabled pause",
   expect(data.writes).toEqual([]);
   await open(page, scoped(web, sessionsPath + "/codex-work"));
   await expect(detailHeading(page)).toHaveText("Codex · not active");
-  await expect(selected(page).getByRole("button", { name: /MEX for this session/u })).toHaveCount(0);
+  await expect(selected(page).getByRole("button", { name: /mex for this session/u })).toHaveCount(0);
   data.sessions = [session("older", "older-run", stamp(now - 20 * day), { agent: codex })];
   await open(page, scoped(web, sessionsPath));
-  await expect(page.getByText("No sessions match these filters. Try another agent or time range.")).toBeVisible();
-  await page.getByRole("combobox", { name: "When", exact: true }).selectOption("30");
+  await expect(page.getByText("No sessions in the last 7 days. Earlier sessions are available.")).toBeVisible();
+  await page.getByRole("button", { name: "Show the last 30 days" }).click();
+  await expect(page.getByRole("combobox", { name: "When", exact: true })).toHaveValue("30");
   await expect(table(page)).toContainText("older-run");
 });
 
@@ -452,7 +454,7 @@ test("K1 K2 K4 opens sessions and plain step details with keyboard only", async 
   await expect(selected(page)).toContainText("Agent opened src/routes/auth.ts. Gave 2 rules.");
   await expect(selected(page)).toContainText("The code now says 4000.");
   await expect(selected(page)).toContainText("Your agent kept working.");
-  await expect(selected(page)).toContainText("The agent did what MEX asked.");
+  await expect(selected(page)).toContainText("The agent did what mex asked.");
   const item = selected(page).getByRole("link", { name: "Validate request bodies with the schemas" });
   await expect(item).toHaveAttribute("href", scoped(web, "/knowledge/items?q=Validate+request+bodies+with+the+schemas"));
   const explanation = page.getByText("What this means", { exact: true });
@@ -469,6 +471,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     test.setTimeout(60_000);
     await page.setViewportSize({ width, height: 1000 });
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
     const external: string[] = [];
     page.on("request", request => { if (new URL(request.url()).origin !== origin) external.push(request.url()); });
     await page.context().route(url => url.origin !== origin, route => route.abort("internetdisconnected"));
@@ -496,7 +499,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await capture("sessions-paused");
     data.sessions = [];
     await open(page, scoped(web, sessionsPath));
-    await expect(page.getByText(/No sessions since setup on Dec 3/u)).toBeVisible();
+    await expect(page.getByText("No recorded sessions in the last 30 days.")).toBeVisible();
     await capture("sessions-empty");
 
     await open(page, usagePath);
@@ -540,8 +543,8 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     const themeToggle = page.getByRole("button", { name: /Theme: System/u });
     await themeToggle.focus();
     await page.keyboard.press("Enter");
-    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
-    await page.keyboard.press("Enter");
     await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    await page.keyboard.press("Enter");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
   });
 }

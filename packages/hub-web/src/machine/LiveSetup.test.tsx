@@ -141,7 +141,7 @@ it("sends step revisions, retries a busy job with the same key, and shows the ba
     }
   }, eventSource as unknown as typeof EventSource);
   await user.click(await screen.findByRole("button", { name: "Pause" }));
-  expect(await screen.findByText("MEX is busy, retrying…")).toBeVisible();
+  expect(await screen.findByText("mex is busy, retrying…")).toBeVisible();
   const pause = await steps().findByText(/Pausing after this batch/);
   expect(pause).toBeVisible();
   expect(steps().getByRole("button", { name: "Pause" })).toHaveAttribute("aria-disabled", "true");

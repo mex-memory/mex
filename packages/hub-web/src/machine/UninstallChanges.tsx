@@ -1,5 +1,5 @@
 import { useRef, useState } from "react";
-import { EyeOff, FileText, X } from "lucide-react";
+import { ChevronRight, EyeOff, FileText, ShieldCheck, X } from "lucide-react";
 import { Button } from "../components/primitives/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/primitives/dialog";
 import { storageSize } from "./format-size";
@@ -13,29 +13,32 @@ type Change = MachineUninstallPreview["changes"][number];
 function ChangeCard({ change }: { change: Change }) {
   return (
     <li className={uninstall.change}>
-      <header>
-        <h4>{change.entry}</h4>
-        <code>{change.path}</code>
-      </header>
-      <dl className={uninstall.values}>
-        <div><dt>Before MEX</dt><dd>{change.before ?? "Not present"}</dd></div>
-        <div><dt>MEX’s value</dt><dd>{change.mexValue}</dd></div>
-        <div><dt>Uninstall restores</dt><dd>{change.restores ?? "Not present"}</dd></div>
-      </dl>
+      <details>
+        <summary>
+          <ChevronRight aria-hidden="true" />
+          <span>{change.entry.replace(/\bMEX\b/g, "mex")}</span>
+          <code>{change.path}</code>
+        </summary>
+        <dl className={uninstall.values}>
+          <div><dt>Before mex</dt><dd>{change.before ?? "Not present"}</dd></div>
+          <div><dt>With mex</dt><dd>{change.mexValue}</dd></div>
+          <div><dt>After uninstall</dt><dd>{change.restores ?? "Not present"}</dd></div>
+        </dl>
+      </details>
       {change.note && <p className={styles.sectionNote}>{change.note}</p>}
     </li>
   );
 }
 
 const retainedLabels = {
-  personalRule: "Personal rule file", gitExclude: "Git exclude block for personal rules",
+  personalRule: "Personal rule file", gitExclude: "Git ignore settings for personal rules",
   teamRule: "Shared rule file", teamKnowledge: "Shared knowledge",
 };
 
-function RetainedFiles({ notRemoved, dataPath, dataSize, additionalDataPath, partial }: MachineUninstallPreview) {
+function RetainedFiles({ notRemoved, dataPath, dataSize, additionalDataPath, partial, purge }: MachineUninstallPreview & { purge?: boolean }) {
   return (
     <aside className={uninstall.retained}>
-      <h3>Not removed by uninstall</h3>
+      <h3><ShieldCheck aria-hidden="true" /> Files that stay</h3>
       {notRemoved.length > 0 ? (
         <ul role="list">
           {notRemoved.map(({ path, kind }) => (
@@ -48,25 +51,26 @@ function RetainedFiles({ notRemoved, dataPath, dataSize, additionalDataPath, par
             </li>
           ))}
         </ul>
-      ) : <p>No personal rule files recorded.</p>}
+      ) : <p>No retained files listed.</p>}
       <div className={uninstall.data}>
-        <p>Your data stays in <code>{dataPath}</code>{additionalDataPath && <> and <code>{additionalDataPath}</code></>} ({partial ? "at least " : ""}{storageSize(dataSize)}).</p>
-        <p>Choose “Also delete all MEX data” to delete it too.</p>
+        <p>{purge ? "Data marked for deletion in" : "Your data stays in"} <code>{dataPath}</code>{additionalDataPath && <> and <code>{additionalDataPath}</code></>} ({partial ? "at least " : ""}{storageSize(dataSize)}).</p>
+        <p>{purge ? "Deleting this data can’t be undone." : "You can choose to delete it on the previous screen."}</p>
       </div>
     </aside>
   );
 }
 
-/** Every recorded change, for people who want the detail behind the counts. */
-export function UninstallChanges({ preview, load, issue }: { preview?: MachineUninstallPreview; load?: PageLoad; issue?: string }) {
+/** Every change, for people who want the detail behind the counts. */
+export function UninstallChanges({ preview, load, issue, purge }: { preview?: MachineUninstallPreview; purge?: boolean; load?: PageLoad; issue?: string }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
   const groups = new Map<string, Change[]>();
   for (const change of preview?.changes ?? []) {
-    const group = groups.get(change.group);
+    const label = change.group.replace(/\bMEX\b/g, "mex");
+    const group = groups.get(label);
     if (group) group.push(change);
-    else groups.set(change.group, [change]);
+    else groups.set(label, [change]);
   }
 
   return (
@@ -76,9 +80,9 @@ export function UninstallChanges({ preview, load, issue }: { preview?: MachineUn
         <DialogContent className={uninstall.dialog} finalFocus={trigger} initialFocus={close} showCloseButton={false}>
           <DialogHeader className={uninstall.header}>
             <div>
-              <DialogTitle>Every change MEX puts back</DialogTitle>
+              <DialogTitle>Uninstall preview</DialogTitle>
               <DialogDescription>
-                {preview ? `${preview.changes.length} ${preview.changes.length === 1 ? "recorded change" : "recorded changes"} across this machine.`
+                {preview?.changes.length ? `${preview.changes.length} ${preview.changes.length === 1 ? "change" : "changes"} on this computer. Expand a row to compare settings.`
                   : "Review what uninstall restores and what stays."}
               </DialogDescription>
             </div>
@@ -86,22 +90,22 @@ export function UninstallChanges({ preview, load, issue }: { preview?: MachineUn
               <X aria-hidden="true" />
             </DialogClose>
           </DialogHeader>
-          <div aria-label="Recorded changes and files that stay" className={uninstall.body} role="region" tabIndex={0}>
+          <div aria-label="Changes and files that stay" className={uninstall.body} role="region" tabIndex={0}>
             <div className={uninstall.groups}>
               {issue && <p className={styles.sectionNote} role="status">{issue}</p>}
               <PageRequestState name="the uninstall preview" {...load} />
-              {preview?.partial && <p className={styles.sectionNote}>Some files or values couldn’t be listed within the reading limit.</p>}
-              {preview && groups.size === 0 && <p className={styles.sectionNote}>No recorded installation changes.</p>}
+              {preview?.partial && <p className={styles.sectionNote}>This preview is incomplete. Some files or settings couldn’t be listed.</p>}
+              {preview && groups.size === 0 && <p className={styles.sectionNote}>No installation changes to undo.</p>}
               {[...groups].map(([label, changes]) => (
                 <section aria-label={label} className={uninstall.group} key={label}>
-                  <h3>{label}</h3>
+                  <h3>{label} <span>{changes.length}</span></h3>
                   <ul role="list">
                     {changes.map((change) => <ChangeCard change={change} key={change.id} />)}
                   </ul>
                 </section>
               ))}
             </div>
-            {preview && <RetainedFiles {...preview} />}
+            {preview && <RetainedFiles {...preview} purge={purge} />}
           </div>
         </DialogContent>
       </Dialog>

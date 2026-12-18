@@ -199,7 +199,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     : (projectId ? data.reviewCount?.byRepo[projectId] : data.reviewCount?.total) ?? 0) + waitingAttention(attention);
   const running = data.jobs?.filter(job => job.state.phase === "running" && job.progress);
   const progress = (running?.find(job => job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly") ?? running?.[0])?.progress;
-  const title = connectionLost || events === "reconnecting" ? "MEX"
+  const title = connectionLost || events === "reconnecting" ? "mex"
     : dashboardTitle(waiting, progress ? progress.completed / progress.total * 100 : undefined);
   const params = new URLSearchParams(search);
   const variant = fixture && params.get("fixture");
@@ -262,7 +262,8 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       homeHref={dashboardPath("home") + fixtureSearch} quickHref={dashboardPath("quick") + fixtureSearch}
       main={main} notices={setupNotices} onStarted={dismissFolder} preview={data.chooseRepos} reportDataError={data.controlsLive?.reportDataError} />
   </Suspense>;
-  if ((page === "quick" || page === "questions" || page === "ready") && data.controlsLive) return <Suspense fallback={loading}>
+  if (page === "questions") return <Navigate replace to={dashboardPath("setup", projectId) + fixtureSearch} />;
+  if ((page === "quick" || page === "ready") && data.controlsLive) return <Suspense fallback={loading}>
     <SetupJourneyPage live={data.controlsLive} notices={setupNotices} page={page} search={fixtureSearch} />
   </Suspense>;
   if (page === "setup" && (params.get("add") === "repo" || !projectId && params.has("folder"))) {
@@ -276,7 +277,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   </Suspense>;
 
   if (showIntro) return <Suspense fallback={loading}>
-    <IntroPage agents={data.detectedAgents} notices={setupNotices} setupHref={addRepoHref} />
+    <IntroPage main={main} notices={setupNotices} setupHref={addRepoHref} />
   </Suspense>;
 
   const available = projects ?? [];
@@ -294,7 +295,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const pages: Record<DashboardPage, () => ReactNode> = {
     home: () => <HomePage jobs={data.jobs} jobsHref={dashboardPath("jobs", projectId) + fixtureSearch}
       load={data.homeLoad} overview={data.overview} project={project} projects={available} live={data.controlsLive}
-      setup={data.repoSetup} attention={attention} fixtureReview={fixture ? data.review : undefined} agents={data.detectedAgents} />,
+      setup={data.repoSetup} attention={attention} fixtureReview={fixture ? data.review : undefined} />,
     knowledge: items,
     items,
     review: () => <ReviewPage {...reviewProps} attention={attention} key={scopeKey} project={project} projects={available} />,

@@ -8,12 +8,10 @@ import { CodeText } from "./CodeText";
 import type { SetupControls } from "./types";
 import styles from "./setup-journey.module.css";
 
-export interface SetupQuestionGroup {
+interface SetupQuestionGroup {
   id: string;
   name: string;
   questions: readonly MachineSetupQuestion[];
-  waiting?: boolean;
-  unread?: boolean;
 }
 
 type Choice = "1" | "2" | "3";
@@ -55,13 +53,11 @@ function Question({ question, picked, choose, disabled }: {
   );
 }
 
-export function SetupQuestions({ groups, live, preview, disabled, onContinue, onRetry, refresh }: {
+export function SetupQuestions({ groups, live, preview, disabled, refresh }: {
   groups: readonly SetupQuestionGroup[];
   live?: ControlConnection;
   preview?: SetupControls;
   disabled?: boolean;
-  onContinue?: () => void;
-  onRetry?: () => void;
   refresh?: () => Promise<void>;
 }) {
   const section = useRef<HTMLElement>(null);
@@ -70,19 +66,15 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
   const [outcomes, setOutcomes] = useState<Record<string, MachineSetupQuestion>>({});
   const [feedback, setFeedback] = useState<Record<string, string>>({});
   const write = useKnowledgeWrite();
-  const latest = useRef(groups);
-  latest.current = groups;
   const pending = (group: SetupQuestionGroup) => group.questions.filter(q => !q.outcome && !outcomes[questionKey(group, q)]);
   const hasQuestions = groups.some(group => pending(group).length);
   const hasSelection = groups.some(group => pending(group).some(q => choices[questionKey(group, q)]));
-  const stale = groups.some(group => group.unread);
   const locked = write.pending || disabled || live?.events === "reconnecting";
 
   function submit(skip: boolean) {
     if (locked) return;
     section.current?.focus({ preventScroll: true });
     setFeedback({});
-    const visible = new Set(groups.flatMap(group => group.questions.map(question => questionKey(group, question))));
     if (!live) {
       for (const group of groups) {
         if (skip) preview?.skipQuestions(group.id);
@@ -91,12 +83,10 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
           if (choice) preview?.replyToQuestion(group.id, question.id, choice);
         }
       }
-      onContinue?.();
       return;
     }
 
     void write.run(async onRetry => {
-      let ok = true;
       for (const group of groups) {
         const active = pending(group);
         const answers = active.flatMap<{ question: { id: string; revision: string }; choice: Choice | "skip" }>(question => {
@@ -112,36 +102,31 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
           const result = await retryKnowledgeBusy(() => setupActions(group.id, live.csrfToken).answer(request, key), onRetry);
           setOutcomes(previous => ({ ...previous, ...Object.fromEntries(result.questions.map(question => [questionKey(group, question), question])) }));
           const rejected = result.questions.some(({ outcome }) => outcome?.status === "not saved");
-          ok &&= !rejected;
-          setFeedback(previous => ({ ...previous, [group.id]: rejected ? "MEX couldn’t save every answer here." : skip ? "Skipped." : "Saved." }));
+          setFeedback(previous => ({ ...previous, [group.id]: rejected ? "mex couldn’t save every answer here." : skip ? "Skipped." : "Saved." }));
         } catch (error) {
-          ok = false;
           live.reportDataError(error);
           const message = knowledgeSaveError(error, "Couldn’t save. Try again.");
           setFeedback(previous => ({ ...previous, [group.id]: message }));
         }
       }
       await refresh?.();
-      const late = latest.current.some(group => group.questions.some(q => !q.outcome && !visible.has(questionKey(group, q))));
-      return ok && !late;
-    }, ok => { if (ok) onContinue?.(); }, live.reportDataError);
+    }, () => {}, live.reportDataError);
   }
 
+  if (!groups.some(group => group.questions.length) && !Object.keys(outcomes).length) return null;
   return (
     <section className={styles.questions} aria-labelledby={id} ref={section} tabIndex={-1}>
-      <h2 id={id} className={onContinue ? styles.srOnly : undefined}>Setup questions</h2>
+      <h2 id={id}>Setup questions</h2>
       {groups.map(group => {
         const pendingHere = pending(group);
         const results = [
           ...group.questions.filter(question => question.outcome),
           ...Object.entries(outcomes).flatMap(([key, question]) => key === questionKey(group, question) ? [question] : []),
         ];
+        if (!pendingHere.length && !results.length) return null;
         return (
           <section className={styles.repoQuestions} aria-label={group.name + " questions"} key={group.id}>
-            {(pendingHere.length > 0 || results.length > 0) && <h3 className={styles.repoName}>{group.name}</h3>}
-            {!pendingHere.length && !results.length && <p className={styles.empty}>
-              {group.unread ? `Couldn’t read questions for ${group.name}.` : group.waiting ? `MEX is still checking ${group.name}.` : `${group.name} has none.`}
-            </p>}
+            <h3 className={styles.repoName}>{group.name}</h3>
             {pendingHere.map(question => {
               const key = questionKey(group, question);
               return <Question key={key} question={question} picked={choices[key]} disabled={Boolean(locked)}
@@ -153,15 +138,14 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
           </section>
         );
       })}
-      {(hasQuestions || onContinue || stale && onRetry) && <div className={styles.footer}>
-        <Button disabled={locked || hasQuestions && !hasSelection} focusableWhenDisabled type="button" onClick={() => submit(false)}>
-          {onContinue ? hasQuestions ? "Save and continue" : "Continue" : "Save answers"}
+      {hasQuestions && <div className={styles.footer}>
+        <Button disabled={locked || !hasSelection} focusableWhenDisabled type="button" onClick={() => submit(false)}>
+          Save answers
         </Button>
-        {hasQuestions && <Button disabled={locked} focusableWhenDisabled variant="outline" type="button" onClick={() => submit(true)}>
+        <Button disabled={locked} focusableWhenDisabled variant="outline" type="button" onClick={() => submit(true)}>
           Skip for now
-        </Button>}
-        {hasQuestions && <span className={styles.empty}>Skipped questions wait in Review.</span>}
-        {stale && onRetry && <Button variant="outline" type="button" onClick={onRetry}>Try again</Button>}
+        </Button>
+        <span className={styles.empty}>Skipped questions wait in Review.</span>
         <p role="status">{write.status ?? (write.pending ? "Saving…" : "")}</p>
       </div>}
     </section>

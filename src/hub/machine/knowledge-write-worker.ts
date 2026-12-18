@@ -30,7 +30,7 @@ if (workerData?.mexKnowledgeWrite && parentPort) {
       parentPort!.postMessage({
         changed, conflict,
         error: error instanceof HubRequestError ? { status: error.status, code: error.code, title: error.title, detail: error.message }
-          : { status: 500, code: "RECORD_UNAVAILABLE", title: "MEX couldn’t finish", detail: "Open the item again and check whether your change was saved." },
+          : { status: 500, code: "RECORD_UNAVAILABLE", title: "mex couldn’t finish", detail: "Open the item again and check whether your change was saved." },
       });
     }
   })();
@@ -50,7 +50,7 @@ export async function runKnowledgeWrite<T>(request: Request, signal: AbortSignal
       clearTimeout(timeout);
       signal.removeEventListener("abort", stop);
       if (reply) resolve(reply);
-      else reject(new HubRequestError(503, "RECORD_UNAVAILABLE", "MEX couldn’t finish", "Open the item again and check whether your change was saved."));
+      else reject(new HubRequestError(503, "RECORD_UNAVAILABLE", "mex couldn’t finish", "Open the item again and check whether your change was saved."));
     });
   });
 

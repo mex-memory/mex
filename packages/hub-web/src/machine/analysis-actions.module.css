@@ -1,6 +1,5 @@
 .muted { font-size: 13px; color: var(--muted-foreground); }
 .textButton svg { width: 18px; height: 18px; flex: none; }
-.estimate { display: inline-block; margin-inline-start: 5px; border-radius: 999px; padding: 1px 8px; background: var(--muted); color: var(--muted-foreground); font-size: 12px; }
 .actions { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
 .actions a, .primary, .secondary { display: inline-flex; justify-content: center; align-items: center; gap: 8px; min-height: 46px; border-radius: 8px; padding: 0 20px; font-weight: 500; }
 .actions a, .primary { background: var(--primary); color: var(--primary-foreground); border: 1px solid var(--primary); text-decoration: none; }

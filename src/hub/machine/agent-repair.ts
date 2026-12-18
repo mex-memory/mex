@@ -20,10 +20,10 @@ function stale(): HubRequestError {
 /** Installer refusals with a cause the person can act on. Anything else gets the general reason. */
 const TERMINAL_REASONS: Record<string, string> = {
   "The original install record needs to be reviewed before changing this file.":
-    "This repair would change more than the hook entries MEX recorded at install. Run MEX’s installer in your terminal so uninstall can still restore your original file.",
-  "The existing plugin needs to be reviewed in the terminal.": "The OpenCode plugin file isn’t one MEX wrote. Review it, then run MEX’s installer in your terminal.",
-  "The Copilot hook file needs its format checked.": "The Copilot CLI hook file uses a format MEX doesn’t edit from the dashboard. Run MEX’s installer in your terminal.",
-  "The install record is too large to repair here.": "The install record is too large to change from the dashboard. Run MEX’s installer in your terminal.",
+    "This repair would change more than the hook entries mex recorded at install. Run mex’s installer in your terminal so uninstall can still restore your original file.",
+  "The existing plugin needs to be reviewed in the terminal.": "The OpenCode plugin file isn’t one mex wrote. Review it, then run mex’s installer in your terminal.",
+  "The Copilot hook file needs its format checked.": "The Copilot CLI hook file uses a format mex doesn’t edit from the dashboard. Run mex’s installer in your terminal.",
+  "The install record is too large to repair here.": "The install record is too large to change from the dashboard. Run mex’s installer in your terminal.",
 };
 
 function terminal(agentId: AgentId, reason: string): Preview {
@@ -46,7 +46,7 @@ export function machineBusy(error: unknown): HubRequestError | undefined {
   const detail = error as { code?: string; title?: string } | undefined;
   if (recordBusy(error) || detail?.code === "STORE_BUSY"
     || detail?.title === "Artifact collection is being updated" || detail?.title === "Artifact lock recovery is in progress") {
-    return new HubRequestError(503, "MEX_BUSY", "MEX is busy", "MEX is busy. Try again in a moment.");
+    return new HubRequestError(503, "MEX_BUSY", "mex is busy", "mex is busy. Try again in a moment.");
   }
 }
 
@@ -74,7 +74,7 @@ export class AgentRepair {
       }
       const reason = error instanceof Error ? TERMINAL_REASONS[error.message] : undefined;
       if (reason) return terminal(agent, reason);
-      return terminal(agent, "MEX couldn’t verify the configuration, installed hook, or launcher. Check the agent’s configuration and permissions, then run MEX’s installer in your terminal.");
+      return terminal(agent, "mex couldn’t verify the configuration, installed hook, or launcher. Check the agent’s configuration and permissions, then run mex’s installer in your terminal.");
     }
   }
 
@@ -91,9 +91,9 @@ export class AgentRepair {
       this.#reviews.delete(token);
       if (error instanceof InstallRevisionConflict) throw stale();
       if (error instanceof Error && /^(?:record|hooks)\.db schema version \d+ is newer/u.test(error.message)) {
-        throw new HubRequestError(409, "STALE_PREVIEW", "MEX needs an upgrade", error.message);
+        throw new HubRequestError(409, "STALE_PREVIEW", "mex needs an upgrade", error.message);
       }
-      throw new HubRequestError(409, "STALE_PREVIEW", "MEX couldn’t apply this repair", "Open a new preview, or run mex install in your terminal.");
+      throw new HubRequestError(409, "STALE_PREVIEW", "mex couldn’t apply this repair", "Open a new preview, or run mex install in your terminal.");
     }
   }
 

@@ -32,6 +32,7 @@ function UninstallForm({ preview, run, issue, load }: {
   const agents = preview.agents ?? [];
   const deep = preview.deepAnalysis ?? [];
   const sessions = preview.runningSessions ?? 0;
+  const dataFolders = <><code>{preview.dataPath}</code>{preview.additionalDataPath && <> and <code>{preview.additionalDataPath}</code></>}</>;
   const confirmed = !purge || typed.trim().toLowerCase() === "delete";
 
   async function uninstall() {
@@ -43,46 +44,47 @@ function UninstallForm({ preview, run, issue, load }: {
       saveRemovedOutcome(result);
       setDone(result);
     } catch (failure) {
-      setError(failure instanceof Error && failure.message ? failure.message : "MEX couldn’t finish the uninstall. Run mex uninstall in a terminal.");
+      setError(failure instanceof Error && failure.message ? failure.message : "mex couldn’t finish the uninstall. Run mex uninstall in a terminal.");
     } finally { setBusy(false); }
   }
 
   if (done) return <RemovedPage outcome={done} />;
   return (
     <div className={styles.sections}>
-      <SettingsSection icon={RotateCcw} id="puts-back" title="What MEX puts back">
+      <SettingsSection icon={RotateCcw} id="puts-back" title="What changes">
         <ul className={styles.consequences}>
-          {agents.map(agent => <li key={agent.name}>{agent.name}: removes MEX’s {agent.hooks} {agent.hooks === 1 ? "hook" : "hooks"} from its settings. Your own settings stay.</li>)}
-          {agents.length === 0 && <li>Your agents’ settings, as they were before MEX.</li>}
-          <li>Files MEX added to your repos, like rule files it wrote and Git exclude lines.</li>
-          <li>MEX’s background work stops.</li>
+          {agents.map(agent => <li key={agent.name}>Remove {agent.hooks} mex {agent.hooks === 1 ? "hook" : "hooks"} from {agent.name}.</li>)}
+          {agents.length === 0 && <li>Restore the agent settings mex changed.</li>}
+          <li>Undo the setup changes mex made in your repos.</li>
+          <li>Stop background work.</li>
           {deep.map(repo => <li className={styles.warningNote} key={repo}>Deep analysis is running for {repo}. It stops first.</li>)}
         </ul>
-        <div className={styles.sectionFoot}><UninstallChanges issue={issue} load={load} preview={preview} /></div>
+        {preview.partial && <p className={styles.sectionNote}>Some files couldn’t be listed. The size shown is a minimum.</p>}
+        <div className={styles.sectionFoot}><UninstallChanges purge={purge} issue={issue} load={load} preview={preview} /></div>
       </SettingsSection>
       <SettingsSection icon={ShieldCheck} id="stays" title="What stays">
         <ul className={styles.consequences}>
-          <li>Your data in <code>{preview.dataPath}</code> ({preview.partial ? "at least " : ""}{storageSize(preview.dataSize)}), unless you choose below to delete it.</li>
-          <li>Team rules committed to your repos. They belong to the team.</li>
-          <li>The mex program itself. Remove it after with <code>{PROGRAM_COMMAND}</code>.</li>
+          {!purge && <li>Your saved data in {dataFolders} ({preview.partial ? "at least " : ""}{storageSize(preview.dataSize)}).</li>}
+          <li>Your own agent settings and team rules committed to your repos.</li>
+          <li>The command-line program. To remove it afterward, run <code>{PROGRAM_COMMAND}</code>.</li>
         </ul>
       </SettingsSection>
       {sessions > 0 && (
         <p className={styles.warningPanel} role="note">
           <TriangleAlert aria-hidden="true" />
-          {sessions === 1 ? "1 agent session is running." : `${sessions} agent sessions are running.`} They stop getting MEX at their next step and keep working.
+          {sessions === 1 ? "1 agent session is running." : `${sessions} agent sessions are running.`} Your agents keep working without mex from their next step.
         </p>
       )}
-      <SettingsSection icon={PackageX} id="uninstall" title="Uninstall MEX">
+      <SettingsSection icon={PackageX} id="uninstall" title="Uninstall mex">
         <div className={styles.purge}>
           <label className={styles.purgeChoice}>
-            <input checked={purge} onChange={(event) => { setPurge(event.target.checked); setTyped(""); }} type="checkbox" />
-            <span>Also delete all MEX data ({storageSize(preview.dataSize)}). This can’t be undone.</span>
+            <input checked={purge} disabled={busy} onChange={(event) => { setPurge(event.target.checked); setTyped(""); }} type="checkbox" />
+            <span>Also delete all mex data ({preview.partial ? "at least " : ""}{storageSize(preview.dataSize)}). This can’t be undone.</span>
           </label>
           {purge && (
             <div className={styles.purgeConfirm}>
               <label htmlFor={typedId}>Type <strong>delete</strong> to confirm</label>
-              <Input autoComplete="off" id={typedId} onChange={(event) => setTyped(event.target.value)} value={typed} />
+              <Input autoComplete="off" disabled={busy} id={typedId} onChange={(event) => setTyped(event.target.value)} value={typed} />
             </div>
           )}
         </div>
@@ -90,7 +92,7 @@ function UninstallForm({ preview, run, issue, load }: {
         <div className={styles.sectionFoot}>
           <Link className={buttonVariants({ variant: "outline" })} to={dashboardPath("general") + search}>Cancel</Link>
           <Button className={styles.dangerAction} disabled={busy || !confirmed || !run} onClick={() => void uninstall()} type="button" variant="destructive">
-            {busy ? "Uninstalling…" : purge ? "Uninstall and delete data" : "Uninstall MEX"}
+            {busy ? "Uninstalling…" : purge ? "Uninstall and delete data" : "Uninstall mex"}
           </Button>
         </div>
       </SettingsSection>
@@ -107,7 +109,7 @@ export default function UninstallPage({ preview, live }: { preview?: SettingsPre
   const load = { loading: !data && !query.isError && !query.data?.issue, error: query.isError, retry: () => void query.refetch() };
   return (
     <div className={styles.page}>
-      <HubPageHeader level={2} subtitle="Puts back everything MEX changed. Your data stays unless you choose to delete it." title="Uninstall" />
+      <HubPageHeader level={2} subtitle="Disconnect mex from your agents and repos. Your saved data stays on this computer by default." title="Uninstall" />
       {data ? <UninstallForm issue={query.data?.issue} load={load} preview={data} run={preview ? preview.uninstallMex : live ? actions.uninstall : undefined} />
         : <PageRequestState name="the uninstall preview" {...load} />}
     </div>

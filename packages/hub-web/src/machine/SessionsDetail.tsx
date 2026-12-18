@@ -22,10 +22,10 @@ const moments = {
   command: "Agent ran a command",
   compact: "Agent shortened the conversation",
   finish: "Agent was finishing",
-  other: "MEX checked which notes apply",
+  other: "mex checked which notes apply",
 } satisfies Record<MachineAgentSessionStep["moment"], string>;
 const outcomes = {
-  followed: "The agent did what MEX asked.",
+  followed: "The agent did what mex asked.",
   skipped: "The agent continued without doing it.",
   deliberate: "The agent chose to continue anyway.",
 };
@@ -69,18 +69,18 @@ function Step({ step, repoId }: { step: MachineAgentSessionStep; repoId: string 
           Held back <KnowledgeItem item={item} repoId={repoId} />. {item.reason || "It’s out of date, so your agent didn’t get it."}
         </p>)}
         {stopped?.map((item, index) => <div className={styles.stepNote} key={item.id + ":" + index}>
-          <p>{!item.outcome ? "MEX stopped the edit to check this rule." : "MEX flagged this rule during the edit."}
+          <p>{!item.outcome ? "mex stopped the edit to check this rule." : "mex flagged this rule during the edit."}
             {" "}<KnowledgeItem item={item} repoId={repoId} /></p>
           {item.reason && <p>{item.reason}</p>}
           {item.outcome && <p>{outcomes[item.outcome]}</p>}
         </div>)}
         {sentBack?.map((item, index) => <div className={styles.stepNote} key={item.id + ":" + index}>
-          <p><strong>Before finishing,</strong> MEX asked the agent to check this. <KnowledgeItem item={item} repoId={repoId} /></p>
+          <p><strong>Before finishing,</strong> mex asked the agent to check this. <KnowledgeItem item={item} repoId={repoId} /></p>
           {item.reason && <p>{item.reason}</p>}
           <p>{item.outcome ? outcomes[item.outcome] : "No outcome was recorded."}</p>
         </div>)}
         {shortened && <details className={styles.disclosure}>
-          <summary>MEX shortened {shortened.path ? "a file" : "the output"}{bytes === undefined ? "" : ` (${number.format(bytes)} bytes)`}</summary>
+          <summary>mex shortened {shortened.path ? "a file" : "the output"}{bytes === undefined ? "" : ` (${number.format(bytes)} bytes)`}</summary>
           <p>{shortened.path && <><code>{shortened.path}</code>. </>}
             {bytes === undefined ? "The original size wasn’t recorded." : `Original size: ${number.format(bytes)} bytes.`}</p>
         </details>}
@@ -136,11 +136,11 @@ export function SessionsDetail({ id, live, repoId, backHref, focusOnOpen }: {
 
   const pauseReason = detail?.pauseBlocked ?? (pause.isPending ? "Saving the change…" : undefined);
   const pauseError = pause.error instanceof HubProblemError ? pause.error.problem?.detail : undefined;
-  const sessionStatus = session?.paused ? "MEX paused" : session?.running ? "running now" : "not active";
+  const sessionStatus = session?.paused ? "mex paused" : session?.running ? "running now" : "not active";
 
   return (
     <aside aria-label="Selected session" className={styles.detail}>
-      <Link className={styles.back} to={backHref}><ArrowLeft aria-hidden="true" /> Back to sessions</Link>
+      <Link className={styles.back} to={backHref} replace><ArrowLeft aria-hidden="true" /> Back to sessions</Link>
       <div className={styles.detailHeader}>
         <div>
           <h2 ref={heading} tabIndex={-1}>{session ? session.agent.name + " · " + sessionStatus : "Selected session"}</h2>
@@ -154,11 +154,11 @@ export function SessionsDetail({ id, live, repoId, backHref, focusOnOpen }: {
         {canShowPause && session && <div className={styles.pause}>
           <Button aria-describedby={pauseReason ? reasonId : undefined} aria-disabled={!!pauseReason}
             onClick={() => void changePause()} size="sm" type="button" variant="outline">
-            {session.paused ? "Resume MEX for this session" : "Pause MEX for this session"}
+            {session.paused ? "Resume mex for this session" : "Pause mex for this session"}
           </Button>
           {pauseReason && <p id={reasonId}>{pauseReason}</p>}
           {pause.isError && <p role="status">{pauseError ?? "Couldn’t change this session. Try again."}</p>}
-          {pause.isSuccess && <span role="status" className={shared.srOnly}>{pause.variables ? "MEX paused." : "MEX resumed."}</span>}
+          {pause.isSuccess && <span role="status" className={shared.srOnly}>{pause.variables ? "mex paused." : "mex resumed."}</span>}
         </div>}
       </div>
       {query.isPending && <p role="status">Loading session…</p>}
@@ -167,7 +167,7 @@ export function SessionsDetail({ id, live, repoId, backHref, focusOnOpen }: {
         {!(query.error instanceof HubProblemError && query.error.status === 404) &&
           <Button size="sm" type="button" variant="outline" onClick={() => void query.refetch()}>Try again</Button>}
       </div>}
-      {head && !detail && <p>This session belongs to another repo. Open a session from this repo or switch to All repos.</p>}
+      {head && !detail && <p>This session belongs to another repo. Open a session from this repo or switch to Workspace.</p>}
       {detail && <>
         {query.data?.pages.some(page => page.partial) && <p className={styles.footnote}>Some older steps aren’t shown.</p>}
         {(query.hasNextPage || usedOlder.current) && <div>

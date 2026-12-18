@@ -142,7 +142,7 @@ export async function applyRecordSetting(
         exactCheckout(writer, path);
         const until = power.state === "offUntil" ? new Date(power.until).toISOString() : null;
         if (until && Date.parse(until) <= now) {
-          throw new HubRequestError(400, "INVALID_REQUEST", "Choose a future time", "Set a future time to turn MEX back on.");
+          throw new HubRequestError(400, "INVALID_REQUEST", "Choose a future time", "Set a future time to turn mex back on.");
         }
         setCheckoutEnabled(writer, path, power.state === "on", until, current => {
           if (current.path !== path) throw changed();

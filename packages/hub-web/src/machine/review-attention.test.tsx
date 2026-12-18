@@ -45,7 +45,7 @@ describe("hook cards on Home and Review", () => {
   it("V5: ignoring a card is safe: Leave off is never chosen for the person, and a broken file is never fixed for them", () => {
     const text = hookCardText(need({ code: "settings-syntax", line: 7, path: "/u/.claude/settings.json", fixable: false, actions: [] }));
     expect(text.claim).toContain("line 7");
-    expect(text.reason).toMatch(/MEX never changes a broken file/u);
+    expect(text.reason).toMatch(/mex never changes a broken file/u);
     expect(hookCardText(need({})).reason).toMatch(/won’t put them back without asking/u);
   });
 
@@ -73,7 +73,7 @@ describe("hook cards on Home and Review", () => {
   });
 
   it("M8: the Activity line for a quiet restore says what happened and when", () => {
-    expect(restoreLine({ agent: "claude-code", at: "2026-12-13T14:02:00.000Z" }, () => "14:02")).toBe("Claude Code’s settings changed and dropped MEX’s hooks; put back 14:02");
+    expect(restoreLine({ agent: "claude-code", at: "2026-12-13T14:02:00.000Z" }, () => "14:02")).toBe("Claude Code’s settings changed and dropped mex’s hooks; put back 14:02");
   });
 });
 

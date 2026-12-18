@@ -84,7 +84,7 @@ function spend(reader: RecordReader, now: number, repo: string | undefined) {
     if (!group) {
       const root = call.root_path;
       const repoName = repoId && root && activityText(win32.isAbsolute(root) ? win32.basename(root) : basename(root), 400);
-      group = { job: { id, repoId, label: (kind ? jobKinds[kind] : "Other MEX work") + (repoName ? " · " + repoName : ""),
+      group = { job: { id, repoId, label: (kind ? jobKinds[kind] : "Other mex work") + (repoName ? " · " + repoName : ""),
         agents: [], percent: null }, used: 0 };
       groups.set(id, group);
     }

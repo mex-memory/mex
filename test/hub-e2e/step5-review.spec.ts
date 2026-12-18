@@ -58,6 +58,10 @@ interface State {
 const sample = (): State => ({ cards: [...samples], answered: [], approval: false, missing: false, busy: 0, stale: new Set(), keys: [] });
 
 let dev: ViteDevServer, cache: string, origin: string;
+test.beforeEach(async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("mex-hub-theme", "system"));
+});
+
 test.beforeAll(async () => {
   cache = mkdtempSync(join(tmpdir(), "mex-step5-review-"));
   dev = await createServer({ root, cacheDir: cache, server: { host: "127.0.0.1", port: 0, strictPort: false, watch: null, hmr: false } });
@@ -158,7 +162,7 @@ test("V4 K1 K2 K3 K4 M7 keeps the count in the title and tab, with a keyboard pa
   const state = sample();
   state.cards.push({ ...question, disabled: { answer: "Open the repo folder before saving this answer." } });
   await mount(page, state);
-  await expect(page).toHaveTitle("(5) MEX");
+  await expect(page).toHaveTitle("(5) mex");
   await expect(page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Knowledge", exact: true })).toBeVisible();
   await expect(page.getByRole("navigation", { name: "Knowledge" }).getByRole("link", { name: "Review 5" })).toBeVisible();
   const old = queue(page).getByRole("article", { name: conflict.claim });
@@ -184,18 +188,18 @@ test("V1 V3 G3 G6 clears cards across tabs and explains a stale terminal decisio
   try {
     await mount(page, state);
     await mount(other, state);
-    await expect(page).toHaveTitle("(2) MEX");
-    await expect(other).toHaveTitle("(2) MEX");
+    await expect(page).toHaveTitle("(2) mex");
+    await expect(other).toHaveTitle("(2) mex");
     state.stale.add(personal.key);
     await page.getByRole("button", { name: "Keep for me" }).click();
     await expect(page.getByText("Already handled in the terminal (Kept)")).toBeVisible();
     state.cards = [question];
     await notify(other);
     await expect(other.getByRole("article", { name: /Run pnpm/ })).toHaveCount(0);
-    await expect(other).toHaveTitle("(1) MEX");
+    await expect(other).toHaveTitle("(1) mex");
     await page.getByRole("button", { name: "Next" }).press("Enter");
     await expect(page.getByRole("heading", { name: question.claim })).toBeFocused();
-    await expect(page).toHaveTitle("(1) MEX");
+    await expect(page).toHaveTitle("(1) mex");
   } finally { await other.close(); }
 });
 
@@ -206,8 +210,8 @@ test("G2 C3 answers skipped setup and moved-folder cards, and shows only recorde
   await mount(page, state);
   const button = page.getByRole("button", { name: "Hand edits are fine" });
   await button.click();
-  await expect(page.getByText("MEX is busy, retrying…")).toBeVisible();
-  await expect(button).toHaveAccessibleDescription("MEX is busy, retrying…");
+  await expect(page.getByText("mex is busy, retrying…")).toBeVisible();
+  await expect(button).toHaveAccessibleDescription("mex is busy, retrying…");
   await expect(page.getByRole("alert")).toHaveText(/Couldn't save/);
   expect(state.keys[0]).toBe(state.keys[1]);
   await button.click();
@@ -219,7 +223,7 @@ test("G2 C3 answers skipped setup and moved-folder cards, and shows only recorde
   await history.press("Enter");
   await expect(page.getByText("Hand edits are fine", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Open item" })).toHaveCount(2);
-  await expect(page).toHaveTitle("MEX");
+  await expect(page).toHaveTitle("mex");
 });
 
 test("V1 clears a missing folder and Codex approval as their causes go away", async ({ page }) => {
@@ -228,7 +232,7 @@ test("V1 clears a missing folder and Codex approval as their causes go away", as
   state.missing = true;
   state.approval = true;
   await mount(page, state);
-  await expect(page).toHaveTitle("(2) MEX");
+  await expect(page).toHaveTitle("(2) mex");
   await expect(page.getByText("Repo folder missing", { exact: true })).toBeVisible();
   await expect(page.getByText("Codex needs your approval", { exact: true })).toBeVisible();
   state.approval = false;
@@ -237,7 +241,7 @@ test("V1 clears a missing folder and Codex approval as their causes go away", as
   state.missing = false;
   await notify(page);
   await expect(page.getByRole("heading", { name: "Nothing to review." })).toBeVisible();
-  await expect(page).toHaveTitle("MEX");
+  await expect(page).toHaveTitle("mex");
 });
 
 test("F1 V5 pages many cards without making Review a prerequisite for working", async ({ page }) => {
@@ -251,7 +255,7 @@ test("F1 V5 pages many cards without making Review a prerequisite for working", 
   await page.getByRole("button", { name: "Previous cards" }).press("Enter");
   await expect(page.getByRole("heading", { name: "Review rule 1", exact: true })).toBeFocused();
   await page.getByRole("navigation", { name: "Primary" }).getByRole("link", { name: "Home" }).click();
-  await expect(page.getByRole("region", { name: "Needs you" }).getByRole("article")).toHaveCount(3);
+  await expect(page.getByRole("region", { name: "Needs your attention" }).getByRole("article")).toHaveCount(3);
   expect(state.keys).toHaveLength(0);
   await expect(page.getByRole("link", { name: "See all 151 in Review" })).toBeVisible();
 });
