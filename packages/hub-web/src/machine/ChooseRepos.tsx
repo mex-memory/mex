@@ -20,6 +20,21 @@ function when(at: string) {
 
 type Row = MachineSetupFolder & { agents?: MachineSetupCandidate["agents"] };
 
+function PickerHelp({ onBrowse }: { onBrowse: () => void }) {
+  const [show, setShow] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShow(true), 4_000);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!show) return null;
+  return (
+    <p className={styles.rowDetail}>
+      Can’t see the folder window?{" "}
+      <button type="button" className={styles.browseHere} onClick={onBrowse}>Browse in this tab instead</button>
+    </p>
+  );
+}
+
 function RepoRow({ row, picked, locked, refused, toggle }: {
   row: Row;
   picked: boolean;
@@ -353,7 +368,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
           </label>
           {path.trim() && <button className={styles.secondary} type="submit" disabled={checking || starting}>Add path</button>}
         </form>
-        {picking && <button type="button" className={styles.browseHere} onClick={useFolderBrowser}>Browse here instead</button>}
+        {picking && <PickerHelp onBrowse={useFolderBrowser} />}
         <p id={pathMessageId} role="status" className={pathInvalid ? styles.error : styles.rowDetail}>{pathMessage}</p>
         {browse === "busy" && <p role="status" className={styles.rowDetail}>A folder window is already open. Switch to it or choose a folder below.</p>}
         {browse === "unavailable" && <p role="status" className={styles.rowDetail}>Couldn’t open the folder window. Try Browse again or choose a folder below.</p>}

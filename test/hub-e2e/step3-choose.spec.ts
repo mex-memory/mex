@@ -238,7 +238,12 @@ test("a hard-to-find native dialog never traps the user or adds a late selection
   await checkRepo(page, "acme/web");
   await pathBox(page).fill("unfinished");
   await browse(page).click();
-  await page.getByRole("button", { name: "Browse here instead" }).click();
+  const fallback = page.getByRole("button", { name: "Browse in this tab instead" });
+  await expect(page.getByRole("button", { name: "Opening…" })).toBeVisible();
+  await expect(fallback).toHaveCount(0);
+  await expect(page.getByText(/Can’t see the folder window/)).toBeVisible({ timeout: 10_000 });
+  await fallback.click();
+  await expect(fallback).toHaveCount(0);
   await expect(browser(page)).toBeVisible();
   release();
   await expect(pathBox(page)).toBeEnabled();
