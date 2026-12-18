@@ -25,7 +25,7 @@ export const TELEMETRY_COMMANDS = [
 ] as const;
 /** The dashboard's pages (packages/hub-web/src/machine/routes.ts), plus its intro and not-found screens. */
 export const TELEMETRY_PAGES = [
-  "intro", "home", "knowledge", "knowledge_items", "knowledge_review", "knowledge_share", "knowledge_rule_files",
+  "intro", "home", "knowledge", "knowledge_items", "knowledge_review", "knowledge_rule_files",
   "knowledge_brief", "activity_sessions", "activity_jobs", "activity_usage", "activity_deep_analysis",
   "settings_repo", "settings_general", "settings_agents", "settings_privacy", "settings_storage", "settings_health",
   "settings_uninstall", "setup", "setup_quick", "setup_questions",
