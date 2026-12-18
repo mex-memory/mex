@@ -759,6 +759,9 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 				hintGates[g.project] = gate
 			}
 			if v.name == contract.ToolRead && v.checkout == ev.Checkout && v.project == ev.ProjectID && !v.subagent {
+				if ev.Agent == "codex" && ev.Kind == contract.PostTool && v.unconfirmedShell && confirmedTrialRead(v, g.snap) {
+					v.unconfirmedShell = false
+				}
 				if !loadedFocus {
 					focus = loadFocus(ev, env, g.snap)
 					loadedFocus = true

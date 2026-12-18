@@ -16,7 +16,7 @@ func activityFor(ev contract.Event, at time.Time) *activityLocation {
 		ev.ProjectID == "" || len(ev.ProjectID) > 80 {
 		return nil
 	}
-	return &activityLocation{ev.SessionID, ev.ProjectID, at.UTC(), ev.AgentID != ""}
+	return &activityLocation{Session: ev.SessionID, Project: ev.ProjectID, StepAt: at.UTC(), Subagent: ev.AgentID != ""}
 }
 
 func fileActivityTool(tool *contract.Tool) bool {
