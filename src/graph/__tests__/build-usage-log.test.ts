@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { openRecord, openRecordReadOnly } from "../../record/index.js";
+import { enqueueJob } from "../../record/jobs.js";
+import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/index.js";
 import { latestBuildUsage, recordBuildUsage, type BuildUsageRow } from "../../record/build-usage.js";
 import { rebuildGraph, refreshGraph } from "../maintenance.js";
 import { graphLocation } from "../storage.js";
@@ -51,6 +52,33 @@ function rows(root: string): BuildUsageRow[] {
 }
 
 describe("graph usage log", () => {
+  it("does not repeat a skipped graph check at each launch, but retries after an hour or a new graph", async () => {
+    const root = fixture();
+    const writer = openRecord();
+    try {
+      const { id } = writer.register(projectIdentity(root));
+      const pointers = join(writer.location.directory, "projects", id, "index", "graph-checkouts");
+      mkdirSync(pointers, { recursive: true });
+      const { job } = enqueueJob(writer, { projectId: id, kind: "graph-verify", params: { checkout: root } });
+      const at = Date.parse(job.created_at);
+      writer.db.prepare("UPDATE jobs SET state='done',finished_at=? WHERE id=?").run(job.created_at, job.id);
+      const publish = (ms: number) => writeFileSync(join(pointers, "repo.json"), JSON.stringify({ root, as_of: new Date(ms).toISOString() }));
+      const queue = vi.fn(enqueueJob);
+      const launch = async (ms: number) => {
+        const background = new BackgroundGraph(writer, queue, () => {});
+        try { await background.run(ms); } finally { background.stop(); }
+      };
+      publish(at - 10_000);
+      await launch(at + 1_000);
+      expect(queue).not.toHaveBeenCalled();
+      await launch(at + 60 * 60_000);
+      expect(queue).toHaveBeenCalledTimes(1);
+      publish(at + 1_000);
+      await launch(at + 2_000);
+      expect(queue).toHaveBeenCalledTimes(2);
+    } finally { writer.close(); }
+  });
+
   it("records a build and a refresh run in the candidate process", async () => {
     vi.stubEnv("MEX_GRAPH_STORAGE", "v4");
     const root = fixture();
