@@ -98,7 +98,9 @@ export interface HarvestEvidenceSize {
   largestWriterTokens: number;
 }
 export interface HarvestBatch {
-  candidates: Candidate[]; cursor: HarvestCursor; spentEstimate: number; gaps: string[]; done: boolean;
+  candidates: Candidate[]; cursor: HarvestCursor; gaps: string[]; done: boolean;
+  /** Increment of the allowance quote, or the raw evidence projection for an unlimited walk. */
+  spentEstimate: number;
   /** Pull request descriptions read, with and without a Decisions section. */
   descriptions: { decisions: number; plain: number };
 }
@@ -109,6 +111,8 @@ export type ReviewFillGroup = Array<{ point: HarvestPoint; threads: Array<{
 export type ReviewFillEvidence = {
   code?: Candidate["code"]; actedOn: boolean; familiar: boolean; hotUnknown: boolean;
 };
+/** A serializable choice. Saved numeric plans retain their original allowance. */
+export type HarvestBudget = number | "unlimited";
 export interface HarvestOptions extends SourceWindow {
   recentDecisions?: true;
   checkout: string;
@@ -116,7 +120,7 @@ export interface HarvestOptions extends SourceWindow {
   source: Repository;
   agent: LearningPlan["agent"];
   mode?: "backfill" | "weekly";
-  budget?: number;
+  budget?: HarvestBudget;
   requestBudget?: number;
   issues?: boolean;
   /** Pinned upstream default branch when it differs from the checkout's HEAD. */
@@ -125,7 +129,7 @@ export interface HarvestOptions extends SourceWindow {
 export interface HarvestPlan extends Omit<HarvestOptions, "mode" | "budget" | "requestBudget" | "defaultHead"> {
   id: string;
   mode: "backfill" | "weekly";
-  budget: number;
+  budget: HarvestBudget;
   requestBudget: number;
   defaultHead: string;
   estimate: number;

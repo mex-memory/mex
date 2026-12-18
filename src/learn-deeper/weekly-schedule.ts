@@ -7,7 +7,7 @@ import { containedDirectory } from "../knowledge/files.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import type { EnqueueOptions, EnqueueResult } from "../record/jobs.js";
 import { WEEKLY_REFRESH_KEY, weeklyRefreshPreference } from "../settings/values.js";
-import { LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
+import { LEARN_KIND, PlanFields, type LearningPlan } from "./plan.js";
 import { NETWORK_KIND, networkProofPrefix } from "./network-proof.js";
 
 export const WEEKLY_KIND = "learn-deeper-weekly";
@@ -18,7 +18,7 @@ const WAKE = "learning-refresh-due";
 export const DAY_MS = 86_400_000;
 export const SESSION_IDLE_MS = 10 * 60_000;
 
-export const WeeklySchedule = Plan.pick({ checkout: true, origin: true, source: true, visibility: true, agent: true, setup: true,
+export const WeeklySchedule = PlanFields.pick({ checkout: true, origin: true, source: true, visibility: true, agent: true, setup: true,
   preferred: true, head: true, since: true }).extend({ due: z.number().int().positive().max(8.64e15) }).strict();
 export type WeeklySchedule = z.infer<typeof WeeklySchedule>;
 

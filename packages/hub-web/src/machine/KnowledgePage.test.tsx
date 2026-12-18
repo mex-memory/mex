@@ -173,10 +173,13 @@ describe("Knowledge fixtures", () => {
     await user.click(await screen.findByRole("button", { name: "Code changed 3" }));
     expect(params().get("status")).toBe("code-changed");
     expect(list().getAllByRole("link")).toHaveLength(3);
+    expect(screen.getByText(/Review the source to see if the guidance still applies/)).toBeVisible();
     const status = screen.getByRole("combobox", { name: "Status" });
     await user.selectOptions(status, "not-checked");
     expect(list().getAllByRole("link")).toHaveLength(9);
+    expect(screen.getByText(/Open an item and choose Check now if available/)).toBeVisible();
     await user.selectOptions(status, "");
+    expect(screen.queryByText(/Open an item and choose Check now if available/)).toBeNull();
     expect(list().getAllByRole("link")).toHaveLength(20);
     expect(params().get("fixture")).toBe("home");
   });

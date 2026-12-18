@@ -26,7 +26,7 @@ import { command, GIT_METADATA_MS, PinnedTree, readRemote, revision, type Remote
 import { hosts } from "./hosts.js";
 import { LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
-import { censusLine, censusPhrase, DEFAULT_HARVEST_BUDGET, estimateCensus } from "./harvest/estimate.js";
+import { censusLine, censusPhrase, estimateCensus } from "./harvest/estimate.js";
 import { procedureEstimate } from "./procedures.js";
 import { leftOutLines, mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
@@ -536,10 +536,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
           await delay(0);
         } else screen(COUNTING_LINE);
       }
-      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true }, harvestDeps, cursor);
+      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true, budget: "unlimited" }, harvestDeps, cursor);
       if (!deferred) await endCounting();
       if (deferred) {
-        // The offer shows the fixed budget. The forecast and the empty tree scan are thrown away.
         harvest = deferredHarvest(scanned);
       } else {
         const knownPaths = await knownHotPaths(tree, scanned.inventory.hotPaths, recordLocation({ create: false }).home, projectId);
@@ -575,15 +574,13 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // `harvest` is reassigned when the runner changes. Closures keep a binding that stays defined.
     let current = harvest;
     const census = current.census!;
-    // Changing runners must preserve the recent-decision allowance. Price
-    // the same bounded evidence as previewHarvest, including deferred reads.
+    // Changing agents reprices the same work without changing coverage.
     const inventoryFor = (chosen: LearningPlan["agent"]) => {
-      const { total, ceiling } = deferred
-        ? { total: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) }
-        : estimateCensus(census, chosen);
+      if (deferred) return deferredHarvest(current, chosen);
+      const { total, ceiling } = estimateCensus(census, chosen);
       const cursor = preview?.cursor;
       const prompt = preview && current.recentDecisions && recentInput(cursor?.recentPulls ?? [], preview.candidates, current.until, true, true, true).prompt;
-      const recent = deferred || current.recentDecisions && (prompt || cursor?.recentRefs?.length || cursor?.recentLocal?.length)
+      const recent = current.recentDecisions && (prompt || cursor?.recentRefs?.length || cursor?.recentLocal?.length)
         ? recentReservation(chosen, prompt || undefined) : { estimate: 0, ceiling: 0 };
       return { ...current, agent: chosen, estimate: total + recent.estimate, ceiling: ceiling + recent.ceiling };
     };
@@ -598,11 +595,10 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       const extra = procedures ? procedureEstimate(agent) : 0;
       return {
         estimate: hasSources ? Math.max(1, current.estimate + extra) : 0,
-        ceiling: hasSources ? Math.max(1, current.ceiling + quoteCeiling(extra)) : 0,
         gaps: deferred ? [] : mergeGapLines(current.gaps).map(gap => gap.slice(0, 180)).slice(0, 12),
       };
     };
-    let { estimate, ceiling, gaps } = forecast();
+    let { estimate, gaps } = forecast();
     const quote = [censusLine(census)];
     const gitlabUnread = repo.host === "gitlab.com" && !snapshot;
     const gitlabNote = "GitLab merge requests aren't read in this version.";
@@ -662,7 +658,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       if (id === agent) return;
       agent = id;
       current = inventoryFor(agent);
-      ({ estimate, ceiling, gaps } = forecast());
+      ({ estimate, gaps } = forecast());
     };
     const detailRows = (): ReadonlyArray<readonly [string, string]> => {
       const caveat = partialReadLine(seenPulls, found, weekly);
@@ -672,7 +668,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
         ["What it reads", reads],
         ...(deferred ? [] : [["What it found", censusPhrase(census)] as const]),
         ["Agent", `${agentName(agent)} · ${planCost(agent === "codex" ? "codex" : "claude")}`],
-        ["Rules", "each is checked against the code, then goes live in your sessions as a trial · ones agents keep ignoring are dropped · nothing is shared"],
+        ["Rules", "each is checked against the code, then goes live in your sessions · rules your agents keep ignoring are dropped · nothing is shared"],
         ["Stop it", "`mex cancel` at any time"],
       ];
     };
@@ -719,7 +715,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     reviewRun?.stop();
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
       setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: weekly,
-      gaps, estimate, ceiling, harvest: current,
+      gaps, estimate, ceiling: "unlimited", harvest: current,
       ...(github ? { reviewRead: true } : {}),
       ...(procedures ? { procedures: true } : {}) });
   } catch (error) {
@@ -771,6 +767,9 @@ async function raiseCeiling(root: string, project: string, write: Print,
     write("There's no learning job waiting for a higher ceiling here."); return;
   }
   const plan = Plan.parse(JSON.parse(job.params));
+  if (plan.ceiling === "unlimited") {
+    write("This analysis has no preset limit to raise."); return;
+  }
   const writer = openRecord();
   let spent: number;
   try { spent = recordedModelSpend(writer, job.id); } finally { writer.close(); }

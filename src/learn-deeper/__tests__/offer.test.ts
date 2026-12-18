@@ -629,8 +629,10 @@ it("retains the recent-decision allowance when switching agents during a deferre
   try {
     const job = reader.get<JobRow>("SELECT * FROM jobs WHERE kind=?", LEARN_KIND)!;
     const reserve = recentReservation("codex");
-    const price = { agent: "codex", estimate: 960_000 + reserve.estimate, ceiling: 1_440_000 + reserve.ceiling };
-    expect(JSON.parse(job.params)).toMatchObject({ ...price, harvest: price });
+    const params = JSON.parse(job.params);
+    expect(params).toMatchObject({ agent: "codex", ceiling: "unlimited",
+      harvest: { agent: "codex", budget: "unlimited", estimate: params.estimate } });
+    expect(params.estimate).toBeGreaterThanOrEqual(reserve.estimate);
   } finally { reader.close(); }
 }, 30_000);
 
@@ -658,8 +660,8 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
     const job = reader.get<JobRow>("SELECT * FROM jobs ORDER BY rowid DESC LIMIT 1")!;
     const params = JSON.parse(job.params) as { reviewRead?: boolean; source?: { slug?: string }; estimate?: number; harvest?: { census?: { agentFiles?: number } } };
     expect(params).toMatchObject({ reviewRead: true, source: { slug: "example/memory" } });
-    // The deferred offer adds the maximum for a recent-decision call to the fixed harvest quote.
-    expect(params.estimate).toBe(960_000 + recentReservation("codex").estimate);
+    expect(params).toMatchObject({ ceiling: "unlimited", harvest: { budget: "unlimited" } });
+    expect(params.estimate).toBeGreaterThanOrEqual(recentReservation("codex").estimate);
     expect(params.harvest?.census?.agentFiles).toBe(0);
     const seeded = readActivity({}, job.id)!;
     expect(seeded.startedAt).toBe(job.created_at);
@@ -667,7 +669,7 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
   } finally { reader.close(); }
 }, 30_000);
 
-it("reads a fork's own reviews when the quote named its upstream", async () => {
+it.each([false, true])("retains the approved scope when a deferred read switches from upstream to a fork (legacy=%s)", async legacy => {
   addRemote();
   const stop = new AbortController();
   const reviewRun: ReviewRun = {
@@ -679,7 +681,15 @@ it("reads a fork's own reviews when the quote named its upstream", async () => {
   const writer = openRecord();
   const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
   const job = saved();
-  expect(JSON.parse(job.params).source.slug).toBe("upstream/memory");
+  const plan = JSON.parse(job.params);
+  expect(plan.source.slug).toBe("upstream/memory");
+  expect(plan).toMatchObject({ ceiling: "unlimited", harvest: { budget: "unlimited" } });
+  if (legacy) {
+    // The same deferred job, approved before the upgrade with numeric limits.
+    plan.ceiling = 180_000;
+    plan.harvest.budget = 120_000;
+    writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(JSON.stringify(plan), job.id);
+  }
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
     githubReadFixture(String(input), init) ?? Response.json({ data: {} })));
   registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
@@ -688,7 +698,9 @@ it("reads a fork's own reviews when the quote named its upstream", async () => {
       expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
       expect(saved().state).not.toBe("done with gaps");
     }
-    expect(JSON.parse(saved().checkpoint!).prepared.source.slug).toBe("example/memory");
+    expect(JSON.parse(saved().checkpoint!).prepared).toMatchObject({
+      source: { slug: "example/memory" }, ceiling: plan.ceiling, harvest: { budget: plan.harvest.budget },
+    });
   } finally {
     registerJobKind(createLearnKind());
     writer.close();
@@ -1148,7 +1160,7 @@ it("offers only Claude Code and Codex, then confirms before anything starts", as
   const question = text.lastIndexOf("Start deep analysis with Codex?");
   expect(question).toBeGreaterThan(0);
   const confirm = text.slice(question);
-  expect(confirm.replace(/\s+/g, " ")).toContain("It uses your ChatGPT plan and runs in the background.");
+  expect(confirm.replace(/\s+/g, " ")).toContain("It uses your ChatGPT plan and runs in the background. Usage depends on how much history mex reads.");
   expect(confirm).toContain("[Enter] start   [b] go back");
   expect(confirm).not.toContain("[s]");
   expect(confirm).not.toContain("[d]");

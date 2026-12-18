@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { nativeBinary, runNative } from "../../knowledge/check.js";
 import { parseWrongReason } from "../../knowledge/agent-report.js";
 import { teamEditRevision, teamRetireRevision } from "../../knowledge/edit-revision.js";
@@ -338,10 +337,11 @@ export class KnowledgeWrites {
         const binary = nativeBinary(options.env);
         if (!binary) throw new HubRequestError(503, "CHECKS_UNAVAILABLE", "Checks are unavailable", "Reinstall mex to restore the check tool.");
         const project = knowledgeProject(options);
-        // Same native evaluation and persistence boundary as mex check.
+        // An explicit check can be the first native write, before any agent session.
+        // The evaluator owns check history and reports if it couldn't save.
         const started = this.now();
         const report = runNative(binary, { action: "evaluate", checkout: project.root, project_id: project.projectId,
-          mex_home: project.location.home, record_directory: project.location.directory, store: existsSync(project.location.hooks) });
+          mex_home: project.location.home, record_directory: project.location.directory, store: true });
         const detail = await this.#detail(key, request.checkout);
         const level = identity.audience === "onlyYou" ? "personal" : identity.audience;
         const checked = report.items?.filter(item => item.id === identity.id) ?? [];

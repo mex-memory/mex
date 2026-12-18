@@ -28,7 +28,7 @@ export function deepCoverageGaps(raw: unknown, interrupted = false) {
       const total = amount(pulls[2]!);
       if (read === undefined || total === undefined || read >= total) { unknown = true; continue; }
       const missed = format(total - read);
-      rows.set("Pull requests", `The run covered the newest ${format(read)} of ${format(total)} pull requests with human comments. The run limit excluded ${missed} older pull ${total - read === 1 ? "request" : "requests"}. Check older decisions before relying on these rules.`);
+      rows.set("Pull requests", `This run covered ${format(read)} of ${format(total)} pull ${total === 1 ? "request" : "requests"} before reaching the old limit. Run Deep analysis again to check any of the remaining ${missed} still in the 18-month window.`);
     } else if (commits || gap === "Local history was limited to the newest commit.") {
       const n = commits ? amount(commits[1]!) : 1;
       if (!n) { unknown = true; continue; }
@@ -55,7 +55,7 @@ export function deepCoverageGaps(raw: unknown, interrupted = false) {
       rows.set("Permissions", "mex couldn’t verify which reviewers had write access in some discussions. Confirm their suggestions reflect team practice.");
     } else if (/^Analyses the newest [\d,]+ pull requests with comments from people; the rest would pass the run's limit\.$/u.test(gap)
       || gap === "Some pull requests with comments from people were left out; they would pass the run's limit.") {
-      rows.set("Pull requests", "The run limit excluded older pull requests with human comments. Check earlier decisions before relying on these rules.");
+      rows.set("Pull requests", "The old limit left out some pull requests. Run Deep analysis again to check those still in the 18-month window.");
     } else if (gap.startsWith("Learning left out ") || gap === "The last batch exceeded the approved limit."
       || gap === "Recent decisions did not fit this week's token allowance.") {
       rows.set("Run limit", "The run reached its approved limit. Check for missing conventions in the original reviews and documentation.");

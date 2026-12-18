@@ -144,10 +144,13 @@ it("confirms the plan before any model call, accounts for doc writing and eviden
   try {
     const job = jobRow(writer), plan = Plan.parse(JSON.parse(job.params));
     expect(job.project_id).toBe(result.projectId);
-    expect(plan.ceiling).toBeGreaterThan(Math.floor(plan.estimate * 1.5));
+    expect(plan).toMatchObject({ ceiling: "unlimited", harvest: { mode: "backfill", budget: "unlimited" } });
+    expect(Plan.safeParse({ ...plan, ceiling: null }).success).toBe(false);
+    expect(Plan.safeParse({ ...plan, harvest: { ...plan.harvest, mode: "weekly" } }).success).toBe(false);
     const done = await advance(writer, job);
     expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1, tokens_used: 2400 });
     expect(state(done).v2.counts).toMatchObject({ "tokens.docs": 1200, "tokens.gate": 1200, saved: 1 });
+    expect(model.mock.calls.map(([request]) => request.consented?.ceiling)).toEqual(["unlimited", "unlimited"]);
     expect(writer.db.prepare("SELECT count(*) n FROM model_batches WHERE job_id=? AND state='done'").get(job.id)?.n).toBe(2);
     const schedule = JSON.parse(weeklySchedule(writer, job.project_id!)!);
     expect(schedule.due).toBeGreaterThanOrEqual(Date.parse(plan.until) + 7 * DAY_MS);
@@ -160,6 +163,29 @@ it("confirms the plan before any model call, accounts for doc writing and eviden
     expect(hook("SessionStart", "new", { source: "startup" })).not.toContain(claim);
     expect(existsSync(join(repo, ".mex", "learned"))).toBe(false);
     expect(git("status", "--porcelain", "--untracked-files=all")).toBe("");
+  } finally { writer.close(); }
+}, 60_000);
+
+it("continues a full run beyond the former allowance while accounting for an interrupted batch", async () => {
+  await accept();
+  const writer = openRecord();
+  try {
+    const job = jobRow(writer);
+    const plan = Plan.parse(JSON.parse(job.params));
+    const interrupted = enqueueModelBatch(writer, {
+      agent: "codex", model: "gpt-6.1-sol", projectPath: repo,
+      consented: { estimate: { ...ZERO, input: 2_000_000 }, ceiling: plan.ceiling },
+      job: { jobId: job.id, projectId: job.project_id, batch: job.batch, stage: "call.previous" },
+    });
+    expect(claimModelBatch(writer, interrupted)).toBeUndefined();
+    recoverModelBatches(writer, Date.now(), () => false);
+    expect(recordedModelSpend(writer, job.id)).toBe(2_000_000);
+    const model = vi.fn<typeof runModel>(async request => docReply(request, sourceId, paraphrase));
+    registerJobKind(createLearnKind({ model }));
+    const done = await advance(writer, job);
+    expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1 });
+    expect(model.mock.calls.map(([request]) => request.consented?.ceiling)).toEqual(["unlimited", "unlimited"]);
+    expect(state(done).gaps).not.toContain("The last batch exceeded the approved limit.");
   } finally { writer.close(); }
 }, 60_000);
 
@@ -720,12 +746,19 @@ it.each([false, true])("does not save a doc draft the guide cannot support (cap=
   const writer = openRecord();
   try {
     const job = jobRow(writer);
+    const ceiling = 100_000;
+    if (capped) {
+      const plan = Plan.parse(JSON.parse(job.params));
+      writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(JSON.stringify({
+        ...plan, ceiling, harvest: { ...plan.harvest, budget: 80_000 },
+      }), job.id);
+    }
     const model = vi.fn<typeof runModel>(async request => {
       if (capped) {
-        const plan = Plan.parse(JSON.parse(job.params));
-        const reserved = { ...ZERO, input: plan.ceiling - 1 };
+        expect(request.consented?.ceiling).toBe(ceiling);
+        const reserved = { ...ZERO, input: ceiling - 1 };
         const spend = enqueueModelBatch(writer, { agent: "codex", model: "gpt-6.1-sol", projectPath: repo,
-          consented: { estimate: reserved, ceiling: plan.ceiling }, job: { jobId: job.id, batch: jobRow(writer).batch,
+          consented: { estimate: reserved, ceiling }, job: { jobId: job.id, batch: jobRow(writer).batch,
             projectId: job.project_id, recordHome: writer.location.home } });
         expect(claimModelBatch(writer, spend)).toBeUndefined();
         recoverModelBatches(writer, Date.now(), () => false);

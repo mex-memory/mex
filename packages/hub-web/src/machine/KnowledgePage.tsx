@@ -276,7 +276,6 @@ function useKnowledgeRoute({ project, projects }: KnowledgeScope) {
   const showList = Boolean(entryKey || params.get("view") === "list" || hasFilters);
   const statusParam = params.get("status");
   const activeStatus = knowledgeStatuses.find(({ slug }) => slug === statusParam);
-  const statusFilter = activeStatus?.slug;
   const audience = params.get("audience");
   const q = params.get("q") ?? "";
   const filters: KnowledgeFilters = {
@@ -290,7 +289,7 @@ function useKnowledgeRoute({ project, projects }: KnowledgeScope) {
     area: params.get("area") || undefined,
     query: q.slice(0, 256),
   };
-  return { entryKey, params, showList, hasFilters, statusFilter, filters, q };
+  return { entryKey, params, showList, hasFilters, activeStatus, filters, q };
 }
 
 type KnowledgeRoute = ReturnType<typeof useKnowledgeRoute>;
@@ -301,7 +300,8 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
   knowledge: KnowledgeActions | KnowledgePreview;
   live?: boolean;
 }) {
-  const { entryKey, params, showList, filters, statusFilter, q } = route;
+  const { entryKey, params, showList, filters, activeStatus, q } = route;
+  const statusFilter = activeStatus?.slug;
   const { items, landing, detail, forgotten, load, detailLoad } = view;
   const narrow = useSyncExternalStore(subscribeToLayout, isNarrow);
   const navigate = useNavigate();
@@ -502,6 +502,7 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
             </Link>}
           </div>}
         </div>}
+        {showList && activeStatus && items.length > 0 && <p className={styles.statusHelp} role="status">{activeStatus.help}</p>}
         {showList && q && !statusFilter && !!view.heldBack && <p className={`${shared.muted} ${styles.heldBack}`} role="status">
           {number.format(view.heldBack)} out-of-date {view.heldBack === 1 ? "item" : "items"}{items.length ? " also" : ""} {view.heldBack === 1 ? "matches" : "match"}. mex holds {view.heldBack === 1 ? "it" : "them"} back from your agents.{" "}
           <button className={shared.textLink} type="button" onClick={() => changeFilter("status", "out-of-date")}>Show {view.heldBack === 1 ? "it" : "them"}</button>

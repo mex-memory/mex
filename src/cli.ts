@@ -470,7 +470,7 @@ program
 // ── Knowledge checks ──
 program
   .command("check")
-  .description("Check every knowledge entry against the code, plus store gates and conformance; read-only, no AI")
+  .description("Check knowledge against the code without AI. Registered repos save results locally.")
   .option("--json", "Output the report as JSON")
   .option("--diff <base>", "Check this branch against <base> for pre-push and CI; needs no graph and stores nothing")
   .option("--legacy", "Run the 0.8 prose checkers on an old scaffold, without the file-age checks")

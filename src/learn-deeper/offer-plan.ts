@@ -2,16 +2,19 @@ import { openHooksReadOnly } from "../record/index.js";
 import type { LocationOptions } from "../record/location.js";
 import { checkoutKey } from "../record/project.js";
 import { repoPath } from "./git.js";
-import { DEFAULT_HARVEST_BUDGET, emptyCensus } from "./harvest/estimate.js";
+import { emptyCensus, estimateHarvest, forecastCounts } from "./harvest/estimate.js";
 import type { HarvestPlan } from "./harvest/types.js";
-import { quoteCeiling } from "./plan.js";
 import { recentReservation } from "./recent-decisions.js";
 
-/** Reserve the same bounded review and recent-decision work on both entry points. */
-export function deferredHarvest(scan: HarvestPlan): HarvestPlan {
-  const recent = recentReservation(scan.agent);
-  return { ...scan, census: emptyCensus(), estimate: DEFAULT_HARVEST_BUDGET + recent.estimate,
-    ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) + recent.ceiling };
+/** Reviews are still being listed. Estimate only the known local work and
+ * recent-decision pass. The job fills in the review inventory when it starts. */
+export function deferredHarvest(scan: HarvestPlan, agent = scan.agent): HarvestPlan {
+  const { revert, cause, adr, doc } = scan.inventory.local;
+  const local = estimateHarvest(forecastCounts({ merged: 0, revert: revert.length, cause: cause.length,
+    adr: adr.length, doc: doc.length }), agent);
+  const recent = recentReservation(agent);
+  return { ...scan, agent, census: emptyCensus(), estimate: local.total + recent.estimate,
+    ceiling: local.ceiling + recent.ceiling };
 }
 
 export function preferredFolders(project: string, checkout: string, location?: LocationOptions): string[] {

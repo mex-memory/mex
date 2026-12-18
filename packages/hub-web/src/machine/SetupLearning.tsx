@@ -285,7 +285,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
         </div>
       </fieldset>}
       {account && <p className={styles.disclosure}>
-        Starting sends selected excerpts to your {account} account and uses your plan.
+        Starting sends selected excerpts to your {account} account. Plan usage depends on how much history mex reads.
         New rules go live only for you. You can pause analysis or stop it to remove what this run added.
       </p>}
       {privateRows.map(({ repo, shown }) => <div className={styles.warning} role="note" key={repo.id}>

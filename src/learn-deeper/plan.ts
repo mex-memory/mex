@@ -34,7 +34,7 @@ const iso = z.string().datetime({ offset: true });
 const slug = z.object({ host: z.enum(["github.com", "gitlab.com"]), slug: z.string() }).strict()
   .refine(value => repository(value.host, value.slug)?.slug === value.slug);
 
-export const Plan = z.object({
+export const PlanFields = z.object({
   checkout: z.string().min(1).max(4096), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
   origin: slug, source: slug, visibility: z.enum(["public", "private"]),
   agent: z.enum(LEARNING_AGENTS), setup: z.enum(["mixed", "best-only"]), since: iso, until: iso,
@@ -47,12 +47,18 @@ export const Plan = z.object({
   refresh: z.boolean().default(false),
   waitForSetup: z.literal(true).optional(),
   gaps: z.array(z.string().max(180)).max(12),
-  estimate: z.number().int().positive(), ceiling: z.number().int().positive(),
+  estimate: z.number().int().positive(),
+  // Preserve the approved scope through pause, replay and upgrade.
+  // An existing numeric ceiling must never acquire broader consent on resume.
+  ceiling: z.union([z.number().int().positive().safe(), z.literal("unlimited")]),
   /** Learn deeper v2: the harvest plan (`harvest/types.ts` HarvestPlan). Its presence selects the v2 pipeline. */
   harvest: z.record(z.string(), z.unknown()).optional(),
   reviewRead: z.literal(true).optional(),
   procedures: z.literal(true).optional(),
 }).strict();
+
+export const Plan = PlanFields.refine(plan => plan.ceiling !== "unlimited"
+  || (plan.harvest?.mode === "backfill" && plan.harvest.budget === "unlimited"));
 export type LearningPlan = z.infer<typeof Plan>;
 
 export function orderBackfillPulls(pulls: readonly Pull[]): Pull[] {

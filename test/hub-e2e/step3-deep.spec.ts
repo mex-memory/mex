@@ -173,6 +173,7 @@ test("shows the private excerpt warning without a duration, then starts with the
   await expect(page.getByRole("heading", { name: heading })).toBeVisible();
   await expect(start(page)).toBeEnabled();
   await expect(page.getByText(/excerpts from this repo to your Claude Code account/)).toBeVisible();
+  await expect(page.getByText(/Plan usage depends on how much history mex reads/)).toBeVisible();
   await expect(page.getByText(/up to five questions/)).toHaveCount(0);
   await expect(page.getByRole("link", { name: "Back", exact: true })).toHaveAttribute("href", "/setup/quick");
   await expect(page.getByRole("navigation", { name: "Setup steps" })).toHaveCount(0);

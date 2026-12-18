@@ -19,6 +19,9 @@ it("retains unfinished groups and ordered ties when continuing a backfill", () =
   const later = pendingReviews(cursor, { ...window, until: "2026-12-01T00:00:00.000Z" });
   expect(["21", "23", "25", "26", "31"].filter(id => later("merged", point(id)))).toEqual(["21", "25", "26"]);
   expect(later("closed", point("31"))).toBe(true);
+  const shifted = pendingReviews(cursor, { since: "2026-11-02T00:00:00.000Z", until: "2026-12-01T00:00:00.000Z" });
+  expect(["21", "23", "25", "26", "31"].filter(id => shifted("merged", point(id)))).toEqual(["21", "25", "26"]);
+  expect(shifted("merged", { id: "26", at: window.since })).toBe(false);
 });
 
 it("does not apply a source cursor to another repository", () => {

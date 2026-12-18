@@ -9,7 +9,7 @@ import { ZERO, warnUsageFailure, type Tokens } from "../record/usage.js";
 import { decideAdmission, subtractHeadless, weightedTokens, type BudgetSnapshot, type PlanWindow } from "./budget-policy.js";
 import { knownPrice, modelWeights, OWN_REFERENCE, PRICE_PROFILE, REFERENCE_BATCH_UNITS } from "./budget-prices.js";
 import { ModelRunError } from "./errors.js";
-import { CEILING_WAIT, recordedModelSpend, tokenCount, tokenReservation, type ConsentedModelBatch } from "./consent.js";
+import { CEILING_WAIT, recordedModelSpend, tokenCount, tokenReservation, validTokenCeiling, type ConsentedModelBatch } from "./consent.js";
 
 export type ModelWaitReason = "cap" | "fallback" | "usage-window" | "off" | "queue" | "storage" | "pricing";
 export const USAGE_WINDOW_WAIT = "Waiting: the selected agent's usage window needs to reset";
@@ -133,9 +133,11 @@ function eligibility(writer: RecordWriter, entry: ModelBatchRow, snapshot: Model
 
 function consentHold(writer: RecordWriter, entry: ModelBatchRow, now: number): ModelWaitReason | undefined {
   const reservation = tokenReservation(entry.pricing);
-  if (!reservation) return undefined;
+  // Only ordinary foreground commands have no reservation in this lane.
+  if (!reservation) return entry.reserved_units > 0 ? "storage" : undefined;
   if (!entry.job_id || !entry.project_id) return "storage";
   if (!automaticWorkEnabled(writer, entry.project_id, now)) return "off";
+  if (reservation.ceiling === "unlimited") return undefined;
   // Approved calls follow the provider's live response. Cached windows protect automatic work.
   if (recordedModelSpend(writer, entry.job_id) > reservation.ceiling - reservation.tokens) {
     // A sibling's actual usage may free space. Recheck when it settles.
@@ -167,8 +169,8 @@ export function enqueueModelBatch(writer: RecordWriter, request: BatchRequest, n
   const job = request.job ?? context.getStore();
   const projectId = job?.projectId ?? writer.checkout(request.projectPath)?.project_id ?? null;
   if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(request.agent) || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(request.model)) throw new ModelWaitError("pricing");
-  if (request.consented && (request.automatic || !job?.jobId || !job.projectId
-    || !Number.isSafeInteger(request.consented.ceiling) || request.consented.ceiling < 1)) throw new ModelWaitError("storage");
+  if (request.consented !== undefined && (request.automatic || !job?.jobId || !job.projectId
+    || !validTokenCeiling(request.consented?.ceiling))) throw new ModelWaitError("storage");
   const estimate = request.automatic?.estimate ?? request.consented?.estimate;
   if (request.automatic && !projectId && !job) throw new ModelWaitError("off");
   if (estimate) {

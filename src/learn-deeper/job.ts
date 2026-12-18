@@ -20,7 +20,7 @@ import { githubRepositoryName } from "./repository-names.js";
 import { clearLearningChecks, origin, PinnedTree } from "./git.js";
 import { hosts } from "./hosts.js";
 import { DEEP_ANALYSIS, LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
-import { planHarvest } from "./harvest/index.js";
+import { DEFAULT_HARVEST_BUDGET, planHarvest } from "./harvest/index.js";
 import { readReviews, reviewReadNotice, savedReviewChange, savedReviewCheckedAt, type ReviewProgress } from "./review-read.js";
 import { REVIEW_FILL_PROGRESS, screenMetaKey, screenReview, ScreenReviewChanged } from "./screen-read.js";
 import { AgentActive, canTakeScreenRead, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, streamedRead } from "./pipeline.js";
@@ -396,7 +396,12 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
               }
               if (screen && screen.checkedAt === read.snapshot.checkedAt) state.prepared = active;
               else {
+                // A deferred GitHub inventory must retain the original approval,
+                // including the finite source budget of pre-upgrade jobs.
+                const originalBudget = quoted?.harvest?.budget;
                 const harvest = await planHarvest({
+                  budget: quoted?.ceiling === "unlimited" ? "unlimited"
+                    : typeof originalBudget === "number" ? originalBudget : DEFAULT_HARVEST_BUDGET,
                   checkout: active.checkout, head: active.head, source: active.source, agent: active.agent,
                   since: active.since, until: active.until, issues: !!active.harvest?.issues,
                   ...(active.harvest?.recentDecisions === true ? { recentDecisions: true } : {}),
@@ -434,7 +439,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
               savedChange: (key: string) => savedReviewChange(writer.db, project, key),
               reviewCheckedAt: () => savedReviewCheckedAt(writer.db, project),
             } : {}) }, weekly: !!weekly, gaps });
-        if (!weekly && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last batch exceeded the approved limit.");
+        if (!weekly && active.ceiling !== "unlimited" && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last batch exceeded the approved limit.");
         // A learned pattern has no count until the index is built with it. The first rules don't wait for the rest.
         if (out.results && !job.results || out.done && job.results + out.results > 0) {
           try { await queuePatternRecount(writer, project, plan.checkout, undefined, out.done && !weekly ? context : undefined); }

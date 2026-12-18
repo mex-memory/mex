@@ -13,9 +13,7 @@ import { refreshRuleFiles } from "../../../knowledge/rule-cache.js";
 import { expand } from "../../../knowledge/store.js";
 import { hosts } from "../../../learn-deeper/hosts.js";
 import { offerLearning } from "../../../learn-deeper/offer.js";
-import { Plan, quoteCeiling, reviewWindow } from "../../../learn-deeper/plan.js";
-import { recentReservation } from "../../../learn-deeper/recent-decisions.js";
-import { DEFAULT_HARVEST_BUDGET } from "../../../learn-deeper/harvest/index.js";
+import { Plan, reviewWindow } from "../../../learn-deeper/plan.js";
 import type { ReviewRun } from "../../../learn-deeper/review-read.js";
 import * as learningQuote from "../../../learn-deeper/quote.js";
 import { LEARNING_DISMISSED } from "../../../learn-deeper/queue.js";
@@ -211,7 +209,9 @@ async function quote(repo: Repo, agent: "claude-code" | "codex" = "codex") {
   const { revision } = await offer(repo);
   const response = await post(setupPath(repo, "quote"), { expectedRevision: revision, agent });
   expect(response.status).toBe(200);
-  const data = MachineSetupLearningSchema.parse(await response.json());
+  const raw = await response.text();
+  expect(raw).not.toMatch(/tokens|ceiling|unlimited|recentUse|seconds|minutes/iu);
+  const data = MachineSetupLearningSchema.parse(JSON.parse(raw));
   if (data.state !== "offered" || !data.quote.revision) throw new Error("Expected a bound quote: " + JSON.stringify(data));
   return { ...data.quote, revision: data.quote.revision };
 }
@@ -430,29 +430,38 @@ describe("learning approval", () => {
     const repo = project();
     const graph = seedJob(repo, "graph-build");
     const access = offerAccess();
+    const prepare = vi.spyOn(learningQuote, "prepareLearningQuote");
     const shown = await quote(repo);
-    const expected = DEFAULT_HARVEST_BUDGET;
-    const recent = recentReservation("codex");
+    const preflight = await prepare.mock.results[0]!.value;
+    expect(preflight).toMatchObject({ state: "offered", plan: {
+      agent: "codex", ceiling: "unlimited", reviewRead: true, harvest: { budget: "unlimited", source },
+    } });
     expect(shown).toMatchObject({ agent: "Codex", privateRepo: true, sources: [
       { kind: "reviews" }, { kind: "docs", count: 1 }, { kind: "fixes", count: 0 }, { kind: "history" },
     ] });
-    expect(JSON.stringify(shown)).not.toMatch(/tokens|ceiling|recentUse|seconds|minutes/iu);
-    expect(consent(repo)).toEqual([]);
     const body = { quoteRevision: shown.revision };
+    expect((await post(setupPath(repo, "learn"), { ...body, ceiling: "unlimited" })).status).toBe(400);
+    expect(consent(repo)).toEqual([]);
+    expect(writer.db.prepare("SELECT id FROM jobs WHERE kind='learn-deeper'").all()).toEqual([]);
     const [response, duplicate] = await Promise.all([post(setupPath(repo, "learn"), body, "learn"), post(setupPath(repo, "learn"), body, "learn")]);
     expect(response.status).toBe(200);
     const raw = await response.text();
     const step = MachineSetupStepSchema.parse(JSON.parse(raw));
-    expect(raw).not.toMatch(/tokens|ceiling|recentUse|cost/iu);
+    expect(raw).not.toMatch(/tokens|ceiling|unlimited|recentUse|cost/iu);
     expect(await duplicate.json()).toEqual(step);
     expect(step).toMatchObject({ state: "queued", kind: "learn-deeper", scope: repo.path });
     expect(await (await post(setupPath(repo, "learn"), body, "learn")).json()).toEqual(step);
     expect(access).toHaveBeenCalledTimes(2);
     expect(writer.db.prepare("SELECT count(*) AS n FROM jobs WHERE kind='learn-deeper'").get()?.n).toBe(1);
-    expect(consent(repo)).toEqual([expect.objectContaining({ version: 1, source: "from the dashboard", at: iso(), checkout: repo.path, jobId: step.jobId,
-      agent: "codex", tokensEstimate: expected + recent.estimate, ceilingTokens: quoteCeiling(expected) + recent.ceiling, revision: shown.revision, weekly: true })]);
     const job = readJob(step.jobId)!;
-    expect(Plan.parse(JSON.parse(job.params))).toMatchObject({ agent: "codex", refresh: true, waitForSetup: true, reviewRead: true, harvest: { budget: expected, source, recentDecisions: true }, head: git(repo.path, "rev-parse", "HEAD") });
+    const plan = Plan.parse(JSON.parse(job.params));
+    expect(plan).toMatchObject({ agent: "codex", refresh: true, waitForSetup: true, reviewRead: true, ceiling: "unlimited",
+      harvest: { budget: "unlimited", source, recentDecisions: true }, head: git(repo.path, "rev-parse", "HEAD") });
+    expect(Number.isSafeInteger(plan.estimate) && plan.estimate > 0).toBe(true);
+    expect(consent(repo)).toEqual([{
+      version: 2, scope: "full-run", ...reviewWindow(new Date(NOW)), source: "from the dashboard", action: "learn-deeper",
+      at: iso(), checkout: repo.path, jobId: step.jobId, agent: "codex", tokensEstimate: plan.estimate, revision: shown.revision, weekly: true,
+    }]);
     const only = new Set([job.id]);
     expect(await runOneBatch(writer, "test", { only })).toBe("idle");
     requestJob(writer, graph, "pause");
@@ -476,6 +485,10 @@ describe("learning approval", () => {
     expect(started.status).toBe(200);
     const { jobId } = await started.json();
     expect(writer.setting(repo.id, "learning.agent")).toBe("claude-code");
+    expect(Plan.parse(JSON.parse(readJob(jobId)!.params))).toMatchObject({
+      agent: "claude-code", ceiling: "unlimited", reviewRead: true, harvest: { budget: "unlimited" },
+    });
+    expect(consent(repo)).toEqual([expect.objectContaining({ agent: "claude-code", scope: "full-run", revision: approved.revision })]);
     writer.db.prepare("UPDATE settings SET value='codex' WHERE scope=? AND key='learning.agent'").run(repo.id);
     const run = MachineDeepRunSchema.parse(await (await request("/repos/" + repo.id + "/deep-analysis")).json()).run;
     expect(run).toMatchObject({ id: jobId, agent: "Claude Code" });
@@ -501,6 +514,26 @@ describe("learning approval", () => {
     expect((await post(setupPath(repo, "learn"), { quoteRevision: shown.revision })).status).toBe(500);
     expect(consent(repo)).toEqual([]);
     expect(writer.db.prepare("SELECT id FROM jobs WHERE kind='learn-deeper'").all()).toEqual([]);
+  });
+
+  it("requires fresh confirmation when a capped quote becomes a full run for the same sources", async () => {
+    const repo = project();
+    offerAccess();
+    const prepare = learningQuote.prepareLearningQuote;
+    vi.spyOn(learningQuote, "prepareLearningQuote").mockImplementationOnce(async (...args) => {
+      const current = await prepare(...args);
+      if (current.state !== "offered") return current;
+      return { ...current, plan: { ...current.plan, ceiling: 1_440_000, harvest: { ...current.plan.harvest, budget: 960_000 } } };
+    });
+    const capped = await quote(repo);
+    const stale = await post(setupPath(repo, "learn"), { quoteRevision: capped.revision });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: "REVISION_CONFLICT" });
+    expect(consent(repo)).toEqual([]);
+    expect(writer.db.prepare("SELECT id FROM jobs WHERE kind='learn-deeper'").all()).toEqual([]);
+    const full = await quote(repo);
+    expect(full.sources).toEqual(capped.sources);
+    expect(full.revision).not.toBe(capped.revision);
   });
 
   it("rejects another session and a quote whose source privacy changed at the same price", async () => {
@@ -600,7 +633,9 @@ describe("learning approval", () => {
       expect.stringContaining("private repo"),
     ]), expect.arrayContaining([expect.stringContaining("nothing is shared")]));
     const queued = writer.db.prepare("SELECT params FROM jobs WHERE project_id=? AND kind='learn-deeper'").get(repo.id);
-    expect(Plan.parse(JSON.parse(String(queued?.params)))).toMatchObject({ refresh: true, reviewRead: true, harvest: { source } });
+    expect(Plan.parse(JSON.parse(String(queued?.params)))).toMatchObject({
+      refresh: true, reviewRead: true, ceiling: "unlimited", harvest: { source, budget: "unlimited" },
+    });
     expect(JSON.parse(String(queued?.params)).waitForSetup).toBeUndefined();
     expect(writer.setting(repo.id, LEARNING_DISMISSED)).toBeUndefined();
     expect(consent(repo)).toEqual([]);
@@ -791,7 +826,7 @@ describe("Deep analysis live read", () => {
     expect(new Set(run?.rules.filter(rule => rule.status === "trial").map(rule => rule.entryId))).toEqual(new Set(rows.map(row => row.entryId)));
     expect(run?.rules.filter(rule => rule.status === "dropped")).toHaveLength(11);
     expect(run?.gaps?.map(row => row.label)).toEqual(["Pull requests", "Commit history", "Permissions", "Privacy", "Process rules", "Page limits"]);
-    expect(run?.gaps?.[0]?.detail).toMatch(/1,625 of 2,089.*464 older/u);
+    expect(run?.gaps?.[0]?.detail).toMatch(/1,625 of 2,089.*old limit.*Run Deep analysis again.*remaining 464.*18-month window/u);
     expect(run?.gaps?.[1]?.detail).toContain("2,000 commits");
     expect(run?.gaps?.[3]?.detail).not.toMatch(/\d/u);
     expect(run?.gaps?.[4]?.detail).toContain("recent merges");

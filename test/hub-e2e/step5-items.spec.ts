@@ -1,7 +1,7 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -383,12 +383,18 @@ test("G1 reruns recorded checks without AI and saves the same status as mex chec
       writeFileSync(join(repo.path, "package.json"), '{"mode":"soft"}\n');
       f.seed(repo, id, text, { mex });
     }
-    f.openHooks().close();
     const base = await f.start(page, browserRepo);
     await page.goto(base + "/items/" + encodeURIComponent(browserRepo.id + ":onlyYou:" + id));
+    await expect(panel(page, text).getByText("Not checked", { exact: true }).first()).toBeVisible();
+    // Viewing the item is read-only, even before the first agent session.
+    expect(existsSync(join(f.home, "hooks.db"))).toBe(false);
     await panel(page, text).getByRole("button", { name: "Check now" }).click();
-    await expect(panel(page, text).getByText("Check finished")).toBeVisible();
+    await expect(panel(page, text).getByText("Check finished")).toBeVisible(afterWrite);
     await expect(panel(page, text).getByText("Out of date", { exact: true }).first()).toBeVisible();
+    await expect(panel(page, text).getByText(/couldn’t save it/)).toHaveCount(0);
+    await page.reload();
+    await expect(panel(page, text).getByText("Out of date", { exact: true }).first()).toBeVisible();
+    await expect(table(page).getByText("Out of date", { exact: true })).toBeVisible();
     const result = f.command(terminalRepo, "check");
     expect(result.entries.find((item: { id: string }) => item.id === id)?.verdict).toBe("broken");
     const db = f.openHooks();

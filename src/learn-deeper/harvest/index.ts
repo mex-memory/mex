@@ -9,7 +9,7 @@ import { addHarvestEvidence, censusFor, censusQuote, DEFAULT_HARVEST_BUDGET, emp
 import { cleanText, Gaps, mergeGapLines, rankCandidates, safeRaw } from "./evidence.js";
 import { templateLines } from "./description.js";
 import { Familiarity } from "./familiarity.js";
-import { byPoint } from "./cursor.js";
+import { byPoint, pendingReviews } from "./cursor.js";
 import { changeCandidates, changes, discussions, fillReviewGroup, observeAuthors, PREVIEW_WIDTH_CAP, PREVIEW_WIDTH_START, readyThreads, recentPull, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
 import { newestRecentPulls, recentInput, recentReservation } from "../recent-decisions.js";
 import { localCandidates, localInventory, readRevert, revertedPulls } from "./local.js";
@@ -42,8 +42,8 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
   const gaps = new Set(plan.gaps);
   const descriptions = { decisions: 0, plain: 0 };
   let final = cursor;
-  // One quote for the walk. Each batch prices the next candidates, not everything already kept.
-  const quote = deps.quote ?? censusQuote(plan.agent);
+  // Only a capped walk needs a running quote. Both get the final census below.
+  const quote = plan.budget === "unlimited" ? undefined : deps.quote ?? censusQuote(plan.agent);
   // A token can keep a few independent pages in flight. Anonymous stays one
   // call at a time: the client already spaces those, and this walk does not change that.
   const paced = deps.client && !deps.client.anonymous
@@ -192,18 +192,28 @@ export async function fillReviewBatch(plan: HarvestPlan, group: ReviewFillGroup,
   return { evidence, gaps: gaps.list() };
 }
 
+// Validate persisted plans as well as new requests. A missing or malformed
+// allowance on a resumed job must never grant unlimited work.
+function checkBudget(mode: HarvestPlan["mode"], budget: HarvestPlan["budget"], requestBudget: number) {
+  if (mode !== "backfill" && mode !== "weekly") throw new Error("Invalid learning harvest mode.");
+  if (budget === "unlimited" ? mode !== "backfill" : !Number.isSafeInteger(budget) || budget < 0) {
+    throw new Error("Invalid learning token budget.");
+  }
+  if (!Number.isSafeInteger(requestBudget) || requestBudget < 0) throw new Error("Invalid learning request budget.");
+}
+
 /** Inventory is measured at the pinned tree and forge. The token quote is a forecast. */
 export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {}, cursor?: HarvestCursor): Promise<HarvestPlan> {
   if (!Number.isFinite(Date.parse(options.since)) || !Number.isFinite(Date.parse(options.until)) || Date.parse(options.since) > Date.parse(options.until)
     || repository(options.source.host, options.source.slug)?.slug !== options.source.slug
     || safeRaw(options.source.slug) !== options.source.slug
     || options.defaultHead !== undefined && !oid.test(options.defaultHead)) throw new Error("Invalid learning harvest window or repository.");
-  const budget = options.budget ?? DEFAULT_HARVEST_BUDGET;
-  if (!Number.isSafeInteger(budget) || budget < 0) throw new Error("Invalid learning token budget.");
-  const requestBudget = options.requestBudget ?? DEFAULT_REQUEST_BUDGET;
-  if (!Number.isSafeInteger(requestBudget) || requestBudget < 0) throw new Error("Invalid learning request budget.");
+  const mode = options.mode === undefined ? "backfill" : options.mode;
+  const budget = options.budget === undefined
+    ? (mode === "weekly" ? DEFAULT_HARVEST_BUDGET : "unlimited") : options.budget;
+  const requestBudget = options.requestBudget === undefined ? DEFAULT_REQUEST_BUDGET : options.requestBudget;
+  checkBudget(mode, budget, requestBudget);
   const normalized = { ...options, since: new Date(options.since).toISOString(), until: new Date(options.until).toISOString() };
-  const mode = options.mode ?? "backfill";
   const prior = cursor?.[mode];
   const sameWindow = prior && matchesWindow(prior, normalized);
   const gaps = new Gaps(), client = clientFor(options, deps);
@@ -252,8 +262,8 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   const recentSources = count("merged") || count("closed") || localCount("revert") || localCount("adr")
     || cursor?.recentRefs?.length || cursor?.recentLocal?.length;
   const reserve = options.recentDecisions && recentSources ? recentReservation(options.agent) : { estimate: 0, ceiling: 0 };
-  const estimate = Math.min(projected.total, budget) + reserve.estimate;
-  const ceiling = Math.min(projected.ceiling, quoteCeiling(budget)) + reserve.ceiling;
+  const estimate = (budget === "unlimited" ? projected.total : Math.min(projected.total, budget)) + reserve.estimate;
+  const ceiling = (budget === "unlimited" ? projected.ceiling : Math.min(projected.ceiling, quoteCeiling(budget))) + reserve.ceiling;
   return { ...normalized, id: randomUUID(), mode, budget, requestBudget, defaultHead, inventory, gaps: gaps.list(), estimate, ceiling };
 }
 
@@ -267,12 +277,25 @@ function scanFor(plan: HarvestPlan, cursor: HarvestCursor): HarvestScan {
   ]));
   const forge: HarvestLane[] = [];
   const totals: HarvestScan["totals"] = {};
+  const partial: HarvestScan["partial"] = [];
   if (plan.inventory.pulls && !sameWindow) {
+    // Select the same reviews as the GitHub read. Carry only partial groups
+    // still in this inventory, with their previously emitted evidence IDs.
+    const pending = plan.mode === "backfill" ? pendingReviews(cursor, plan) : undefined;
     for (const source of ["merged", "closed"] as const) {
       const edge = cursor.sources[source];
-      const ready = plan.inventory.pulls.filter(item => item.source === source && (!edge ||
-        (plan.mode === "weekly" ? item.point.at > edge.newest.at : byPoint(item.point, edge.oldest) < 0))).map(item => item.point);
-      totals[source] = ready.length;
+      const ready: HarvestPoint[] = [];
+      let count = 0;
+      for (const item of plan.inventory.pulls) {
+        if (item.source !== source) continue;
+        const wanted = pending ? pending(source, item.point) : !edge || item.point.at > edge.newest.at;
+        if (!wanted) continue;
+        count++;
+        const started = pending && old?.partial.find(prev => prev.source === source && byPoint(prev.point, item.point) === 0);
+        if (started) partial.push(started);
+        else ready.push(item.point);
+      }
+      totals[source] = count;
       // Keep a few lanes to preserve the regular batch size.
       for (let lane = 0; lane < Math.min(ready.length, FORGE_PER_BATCH); lane++) {
         forge.push({ source, remaining: [], ready: ready.filter((_, index) => index % FORGE_PER_BATCH === lane) });
@@ -304,7 +327,7 @@ function scanFor(plan: HarvestPlan, cursor: HarvestCursor): HarvestScan {
   });
   // Round-robin time bands while making room for local evidence in each batch.
   const lanes = [...forge.filter(lane => lane.source === "merged"), ...local, ...forge.filter(lane => lane.source !== "merged")];
-  return { window: { since: plan.since, until: plan.until }, head: plan.head, lanes, next: 0, partial: [], boundary, completed: {}, totals };
+  return { window: { since: plan.since, until: plan.until }, head: plan.head, lanes, next: 0, partial, boundary, completed: {}, totals };
 }
 
 function matchesWindow(scan: HarvestScan, window: SourceWindow): boolean {
@@ -541,6 +564,7 @@ function noteUnreadLimit(gaps: Gaps, scan: HarvestScan, plan: HarvestPlan): void
 }
 
 export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | undefined, deps: HarvestDeps = {}): Promise<HarvestBatch> {
+  checkBudget(plan.mode, plan.budget, plan.requestBudget);
   const next: HarvestCursor = structuredClone(cursor ?? { sources: {} });
   if (plan.recentDecisions && deps.recentHeaders?.length) {
     const reviewers = new Reviewers(), gaps = new Gaps();
@@ -560,14 +584,16 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   const descriptions = { decisions: 0, plain: 0 };
   const gaps = new Gaps();
   // Plan gaps are recorded once, on the first batch of a run. A resumed cursor already has evidence.
-  const freshRun = projectHarvestSpend(run.evidence, plan.agent) === 0;
-  if (freshRun) for (const gap of plan.gaps) gaps.messages.add(gap);
+  const rawBefore = projectHarvestSpend(run.evidence, plan.agent);
+  if (rawBefore === 0) for (const gap of plan.gaps) gaps.messages.add(gap);
   const candidates: Candidate[] = [];
-  // Agent files are not part of the quote. The stop skips the tree walk.
-  const quote = deps.quote ?? censusQuote(plan.agent);
-  quote.ensure(deps.included ?? []);
-  // Keep the walk on the original harvest pricing when the displayed estimate changes.
-  const already = quote.total("harvest");
+  // An unlimited walk needs only the running evidence counts, not a second
+  // copy of the whole candidate set for repeated pricing and prefix probes.
+  const limit = plan.budget === "unlimited" ? undefined : {
+    tokens: plan.budget, raw: harvestRawCeiling(plan.budget), quote: deps.quote ?? censusQuote(plan.agent),
+  };
+  limit?.quote.ensure(deps.included ?? []);
+  const already = limit?.quote.total("harvest") ?? rawBefore;
   let budgetStopped = false;
   let hitLearningLimit = false;
   let reading: "reviews" | "past fixes" | "docs" | undefined;
@@ -590,10 +616,10 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     if (hitLearningLimit) noteUnreadLimit(gaps, scan, plan);
     const done = budgetStopped || !scanHasWork(scan, plan) && matchesWindow(scan, plan);
     if (done) seenPulls.delete(plan.id);
-    const spentEstimate = quote.total("harvest") - already;
+    const spentEstimate = (limit?.quote.total("harvest") ?? projectHarvestSpend(run.evidence, plan.agent)) - already;
     const ordered = candidates.sort(rankCandidates);
     // The next batch prices this rank order. Several groups in one batch can differ from keep order.
-    quote.align(ordered);
+    limit?.quote.align(ordered);
     return { candidates: ordered, cursor: next, spentEstimate, gaps: gaps.list(), descriptions, done };
   };
   // A finished quote can still name a group it already fetched and put back. Another query would read those pages again.
@@ -601,10 +627,8 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     budgetStopped = scanHasWork(scan, plan);
     return result();
   }
-  const rawCeiling = harvestRawCeiling(plan.budget);
-  const rawNext = projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent);
-  // The evidence estimate bounds the walk. The raw ceiling also stops shapes that estimate underprices.
-  if (scanHasWork(scan, plan) && (already >= plan.budget || rawNext > rawCeiling)) {
+  if (limit && scanHasWork(scan, plan) && (already >= limit.tokens ||
+      projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent) > limit.raw)) {
     hitLearningLimit = true;
     budgetStopped = true;
     return result();
@@ -740,18 +764,20 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     }
     affordable.push(entry);
   }
-  const cache = new Map<number, boolean>();
-  const fits = (n: number) => {
-    const cached = cache.get(n);
-    if (cached !== undefined) return cached;
-    let evidence = run.evidence;
-    for (let i = 0; i < n; i++) evidence = addHarvestEvidence(evidence, affordable[i]!.candidate);
-    const priced = projectHarvestSpend(evidence, plan.agent) <= rawCeiling
-      && quote.total("harvest", affordable.slice(0, n).map(entry => entry.candidate)) <= plan.budget;
-    cache.set(n, priced);
-    return priced;
-  };
-  const keep = prefixThatFits(affordable.length, fits);
+  let keep = affordable.length;
+  if (limit) {
+    const cache = new Map<number, boolean>();
+    keep = prefixThatFits(affordable.length, n => {
+      const cached = cache.get(n);
+      if (cached !== undefined) return cached;
+      let evidence = run.evidence;
+      for (let i = 0; i < n; i++) evidence = addHarvestEvidence(evidence, affordable[i]!.candidate);
+      const priced = projectHarvestSpend(evidence, plan.agent) <= limit.raw
+        && limit.quote.total("harvest", affordable.slice(0, n).map(entry => entry.candidate)) <= limit.tokens;
+      cache.set(n, priced);
+      return priced;
+    });
+  }
   if (keep < affordable.length) {
     hitLearningLimit = true;
     budgetStopped = true;
@@ -765,7 +791,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     keptNow.push(entry.candidate);
   }
   run.evidence = evidence;
-  quote.add(keptNow);
+  limit?.quote.add(keptNow);
   if (deps.reviewFill) {
     const kept = new Set(keptNow.filter(candidate => candidate.kind === "review-thread").map(candidate => candidate.id));
     const group: ReviewFillGroup = [];

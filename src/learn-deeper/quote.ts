@@ -10,7 +10,7 @@ import { planHarvest, previewHarvest } from "./harvest/index.js";
 import { deferredHarvest, preferredFolders } from "./offer-plan.js";
 import { hosts } from "./hosts.js";
 import { savedCursor } from "./harvest/cursor.js";
-import { Plan, quoteCeiling, reviewWindow, type LearningPlan } from "./plan.js";
+import { Plan, reviewWindow, type LearningPlan } from "./plan.js";
 import { procedureEstimate } from "./procedures.js";
 
 export type DeepAgent = "claude-code" | "codex";
@@ -76,7 +76,7 @@ export async function prepareLearningQuote(reader: RecordReader, options: Learni
     const issues = reader.setting(projectId, "learning.deep.issues") === "true";
     const procedures = reader.setting(projectId, "learning.procedures") === "true";
     const cursor = savedCursor(reader, projectId, access.source);
-    const scan = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true }, { tree }, cursor);
+    const scan = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true, budget: "unlimited" }, { tree }, cursor);
     const harvest = reviewRead
       ? deferredHarvest(scan)
       : await previewHarvest(scan, { tree, knownPaths: await knownHotPaths(tree, scan.inventory.hotPaths,
@@ -86,11 +86,10 @@ export async function prepareLearningQuote(reader: RecordReader, options: Learni
     }
     const extra = procedures ? procedureEstimate(agent) : 0;
     const estimate = Math.max(1, harvest.estimate + extra);
-    const ceiling = Math.max(1, harvest.ceiling + quoteCeiling(extra));
     const plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
       setup: "mixed", ...window, preferred: preferredFolders(projectId, root, options.location), pulls: [], docs: [], sessions: [], refresh: true,
       gaps: reviewRead ? [] : harvest.gaps.map(gap => gap.slice(0, 180)).slice(0, 12),
-      estimate, ceiling, harvest, ...(reviewRead ? { reviewRead: true } : {}), ...(procedures ? { procedures: true } : {}) });
+      estimate, ceiling: "unlimited", harvest, ...(reviewRead ? { reviewRead: true } : {}), ...(procedures ? { procedures: true } : {}) });
     const { local, pulls } = harvest.inventory;
     const sources: LearningSource[] = [
       ...(reviewRead ? [{ kind: "reviews" as const, count: pulls?.length }] : []),

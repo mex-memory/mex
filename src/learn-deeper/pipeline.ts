@@ -323,7 +323,8 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
   const estimate = promptEstimate(prompt, plan.agent, role === "cheap" ? 0 : rules);
   // Procedure naming is a trial on the automatic allowance, not part of the consented quote.
   const procedure = name.startsWith("procedure.");
-  const fits = () => tokenCount(estimate) <= plan.ceiling - recordedModelSpend(writer, job.id, undefined, true);
+  const fits = () => plan.ceiling === "unlimited"
+    || tokenCount(estimate) <= plan.ceiling - recordedModelSpend(writer, job.id, undefined, true);
   if (!weekly && !procedure && !fits()) throw new ModelWaitError("cap", CEILING_WAIT);
   if (weekly && sessionsActive(writer, deps.now())) throw new AgentActive();
   const before = Number(writer.db.prepare("SELECT max(id) id FROM model_batches WHERE job_id=?").get(job.id)?.id ?? 0);
@@ -1727,7 +1728,7 @@ async function streamHarvest(input: PipelineInput, state: PipelineState): Promis
   let unpacked = candidates;
   let open: OpenPack = { batch: [], size: 0 };
   let ready: PRUnit[][] = [];
-  const quote = censusQuote(plan.harvest.agent);
+  const quote = plan.harvest.budget === "unlimited" ? undefined : censusQuote(plan.harvest.agent);
   // The first rules still publish before this stream starts. Only sealed packs can
   // be sent early, so the next window can fill the open pack without changing a prompt.
   await sortBatches(input, state, async function* (stopping) {

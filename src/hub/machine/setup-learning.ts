@@ -144,10 +144,15 @@ export class SetupLearning {
         const { job, existing } = queueLearning(writer, repoId, { ...plan, waitForSetup: true }, (db, jobId) => {
           const root = this.#requireOffer(reader, repoId, offerRevision);
           if (root !== plan.checkout || approval.expires <= this.now()) throw staleQuote();
+          // The estimate is for accounting. Consent covers this run’s review window,
+          // independently of the budget used for subsequent weekly refreshes.
+          const scope = plan.ceiling === "unlimited"
+            ? { version: 2, scope: "full-run", since: plan.since, until: plan.until }
+            : { version: 1, ceilingTokens: plan.ceiling };
           db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(
-            repoId, key, JSON.stringify({ version: 1, source: "from the dashboard", action: LEARN_KIND, revision: quoteRevision,
+            repoId, key, JSON.stringify({ ...scope, source: "from the dashboard", action: LEARN_KIND, revision: quoteRevision,
               at: new Date(this.now()).toISOString(), jobId, checkout: root, agent: plan.agent, tokensEstimate: plan.estimate,
-              ceilingTokens: plan.ceiling, weekly: plan.refresh }),
+              weekly: plan.refresh }),
           );
           saveLearningAgent(db, repoId, plan.agent);
         });
