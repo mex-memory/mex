@@ -419,7 +419,7 @@ export function formatStatus(view: StatusView, options: { now?: number; ascii?: 
   const b = view.background, u = view.modelUse;
   lines.push(b ? `  ${b.waiting ? `${b.waiting} ${b.waiting === 1 ? "job" : "jobs"} waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
   if (b?.helper) lines.push(`  ${b.helper}`);
-  lines.push(u ? `  Model use for MEX this week: ${u.runs} runs, ${u.percent === null ? "share of your usage unknown" : `${u.percent.toFixed(1)}% of your usage (estimate)`} (cap ${u.capPercent}%)` : "  Model use: unknown");
+  lines.push(u ? `  Model use for MEX this week: ${u.runs} runs, ${u.percent === null ? "share of your usage unknown" : `about ${u.percent.toFixed(1)}% of your usage`} (cap ${u.capPercent}%)` : "  Model use: unknown");
   const problems = statusProblems(view, now);
   lines.push("", "Problems", ...(problems.length ? problems.map(problem => `  ✗ ${problem}`) : ["  No recorded problems."]));
   if (view.agents.some(agent => agent.agent === "codex" && agent.installed && !agent.lastCall)) lines.push("  Codex hook trust is unknown: open Codex, run /hooks.");

@@ -66,7 +66,7 @@ export function fixtureSetup(now: number): MachineSetup {
         learnDeeper: {
           state: "offered",
           quote: {
-            agent: "Claude Code", seconds: 240, privateRepo: false,
+            agent: "Claude Code", revision: "a".repeat(64), privateRepo: false,
           },
         },
         questions: [
@@ -96,7 +96,6 @@ export function fixtureSetup(now: number): MachineSetup {
         },
         {
           kind: "learn-deeper", jobId: "design-kit-learn", label: "Deep analysis", state: "done",
-          estimate: { tokens: 36_000, seconds: 180 },
           cost: { uncachedInput: 8_400, cacheWrite: 2_400, cacheRead: 16_800, output: 3_600 },
           summary: "Learned 7 rules from past reviews and docs.",
         },
@@ -187,12 +186,12 @@ export function updateFixtureRepo(setup: MachineSetup, repoId: string, update: (
 }
 
 export function startFixtureLearning(repo: MachineRepoSetup, quote: MachineSetupQuote, at: string): MachineRepoSetup {
-  if (repo.learnDeeper?.state !== "offered" || repo.learnDeeper.quote.seconds !== quote.seconds) return repo;
+  if (repo.learnDeeper?.state !== "offered" || !quote.revision || repo.learnDeeper.quote.revision !== quote.revision) return repo;
   return {
     ...repo, learnDeeper: undefined,
     steps: [...repo.steps, {
       kind: "learn-deeper", jobId: repo.repoId + "-learn", label: "Deep analysis", state: "queued",
-      scope: repo.checkout, estimate: { seconds: quote.seconds }, startedAt: at, finishedAt: null,
+      scope: repo.checkout, startedAt: at, finishedAt: null,
     }],
   };
 }

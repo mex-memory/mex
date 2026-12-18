@@ -26,9 +26,9 @@ describe("Setup fixtures", () => {
     const offer = repo.learnDeeper;
     expect(offer?.state).toBe("offered");
     if (offer?.state !== "offered") throw new Error("The fixture needs a quote.");
-    expect(startFixtureLearning(repo, { ...offer.quote, seconds: 1 }, "2026-11-25T00:00:00Z")).toBe(repo);
+    expect(startFixtureLearning(repo, { ...offer.quote, revision: "b".repeat(64) }, "2026-11-25T00:00:00Z")).toBe(repo);
     const queued = startFixtureLearning(repo, offer.quote, "2026-11-25T00:00:00Z");
-    expect(queued.steps.at(-1)).toMatchObject({ kind: "learn-deeper", state: "queued", estimate: { seconds: 240 } });
+    expect(queued.steps.at(-1)).toMatchObject({ kind: "learn-deeper", state: "queued" });
     expect(startFixtureLearning(queued, offer.quote, "2026-11-25T00:00:00Z")).toBe(queued);
   });
 

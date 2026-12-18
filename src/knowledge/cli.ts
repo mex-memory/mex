@@ -3,9 +3,9 @@ import { ENTRY_KINDS, KnowledgeError } from "./contract.js";
 import { buildReviewCommand } from "../review/cli.js";
 
 export function buildKnowledgeCommands(): Command[] {
-  const adviceReport = new Command("report").description("Read local advisories or session cost estimates")
+  const adviceReport = new Command("report").description("Read local advisories or measured session usage")
     .option("--json", "Print the report as JSON")
-    .option("--ledger", "Show session cost, context footprint and holdout comparisons")
+    .option("--ledger", "Show recorded session usage and holdout comparisons")
     .addOption(new Option("--holdout <on|off>", "Set the local randomized holdout study").choices(["on", "off"]))
     .action(async opts => run(opts.json, async () => {
       if (opts.ledger && opts.holdout) throw new KnowledgeError("INVALID_OPTION", "Set the holdout study and read the ledger in separate commands.");
@@ -22,7 +22,9 @@ export function buildKnowledgeCommands(): Command[] {
       if (opts.ledger) {
         const { ledgerReport, formatLedgerReport } = await import("../ledger/report.js");
         const result = ledgerReport(process.cwd());
-        if (opts.json) console.log(JSON.stringify({ ok: true, ...result }));
+        if (opts.json) console.log(JSON.stringify({ ok: true, ...result,
+          sessions: result.sessions.map(({ mexContextTokens: _estimate, ...recorded }) => recorded),
+        }));
         else console.log(formatLedgerReport(result));
         return;
       }
@@ -405,9 +407,9 @@ export function buildKnowledgeCommands(): Command[] {
         return;
       }
       if (!opts.run) {
-        const plan = enrich.planEnrich(options);
-        print(plan, plan.entries.length
-          ? `One AI call would write aliases and asks for ${plan.entries.length} entries${plan.remaining ? ` (${plan.remaining} more need another run)` : ""}, estimated at about ${plan.estimate.input} input and ${plan.estimate.output} output tokens. It runs inside MEX's model cap. Run it with: mex entries enrich --run`
+        const { entries, remaining } = enrich.planEnrich(options);
+        print({ entries, remaining }, entries.length
+          ? `One AI call would write aliases and asks for ${entries.length} entries${remaining ? ` (${remaining} more need another run)` : ""}. It runs inside MEX's model cap. Run it with: mex entries enrich --run`
           : "Every entry already has aliases or asks.");
         return;
       }

@@ -96,12 +96,12 @@ export class SetupLearning {
           if (blocked) return { state: "unavailable", reason: blocked };
           const status = (await this.#agentStatuses()).find(item => item.id === agent)!;
           if (status.reason) return { state: "unavailable", reason: status.reason, retry: true };
-          const current = await prepareLearningQuote(reader, { root, projectId: repoId, agent, env: this.env, now: this.now });
+          const current = await prepareLearningQuote(reader, { root, projectId: repoId, location: this.location, agent, env: this.env, now: this.now });
           if (current.state !== "offered") return current;
-          const { plan, minutes, sources } = current;
+          const { plan, sources } = current;
           const quote = {
             revision: randomBytes(32).toString("hex"), agent: status.name,
-            seconds: minutes * 60, privateRepo: plan.visibility === "private", sources,
+            privateRepo: plan.visibility === "private", sources,
           } satisfies MachineSetupQuote;
           for (const [key, approval] of this.#approvals) if (approval.expires <= this.now()) this.#approvals.delete(key);
           this.#approvals.set(quote.revision, { repoId, session, expires: this.now() + QUOTE_TTL_MS, offerRevision, plan });
@@ -129,7 +129,7 @@ export class SetupLearning {
       await this.#withQuoteSlot(() => this.#read(async reader => {
         const root = this.#requireOffer(reader, repoId, offerRevision);
         if ((await this.#agentStatuses()).find(item => item.id === plan.agent)?.reason) throw staleQuote();
-        const current = await prepareLearningQuote(reader, { root, projectId: repoId, agent: plan.agent as "claude-code" | "codex",
+        const current = await prepareLearningQuote(reader, { root, projectId: repoId, location: this.location, agent: plan.agent as "claude-code" | "codex",
           env: this.env, now: this.now, window: { since: plan.since, until: plan.until } });
         if (current.state !== "offered" || planRevision(current.plan) !== planRevision(plan)) throw staleQuote();
         const [head, remote] = await Promise.all([revision(root), origin(root)]);

@@ -9,7 +9,7 @@ import { displayDeepText } from "../../learn-deeper/activity.js";
 import { WEEKLY_KIND, WEEKLY_SCHEDULE_KEY, WeeklySchedule } from "../../learn-deeper/weekly-schedule.js";
 import { waitClearsAt } from "../../record/wait-hold.js";
 import { weeklyRefreshPreference } from "../../settings/values.js";
-import { deepActivity, deepFailure, deepProgress, deepTimeLeft, deepWaiting, OPENED_DEEP_COMPLETION } from "./deep-analysis.js";
+import { deepActivity, deepFailure, deepProgress, deepWaiting, OPENED_DEEP_COMPLETION } from "./deep-analysis.js";
 import { readStore } from "./read.js";
 
 const JOB_LIMIT = 100;
@@ -196,7 +196,6 @@ function toHubJob(reader: JobRead, job: JobRow): MachineJob {
     started: dateTime(job.created_at), finished: dateTime(job.finished_at),
     agent: deep ? runner(parseJson(job.params)) : undefined,
     startedByYou: job.kind === deepKind,
-    seconds: deep && !finished && !wait && job.state === "running" ? deepTimeLeft(job, activity) : undefined,
     wait,
     resumed: details?.recovered === 1,
     schedule: job.kind === WEEKLY_KIND && !finished ? readSchedule(reader, repoId) : undefined,

@@ -14,6 +14,7 @@ import { expand } from "../../../knowledge/store.js";
 import { hosts } from "../../../learn-deeper/hosts.js";
 import { offerLearning } from "../../../learn-deeper/offer.js";
 import { Plan, quoteCeiling, reviewWindow } from "../../../learn-deeper/plan.js";
+import { recentReservation } from "../../../learn-deeper/recent-decisions.js";
 import { DEFAULT_HARVEST_BUDGET } from "../../../learn-deeper/harvest/index.js";
 import type { ReviewRun } from "../../../learn-deeper/review-read.js";
 import * as learningQuote from "../../../learn-deeper/quote.js";
@@ -429,10 +430,11 @@ describe("learning approval", () => {
     const access = offerAccess();
     const shown = await quote(repo);
     const expected = DEFAULT_HARVEST_BUDGET;
-    expect(shown).toMatchObject({ agent: "Codex", seconds: expect.any(Number), privateRepo: true, sources: [
+    const recent = recentReservation("codex");
+    expect(shown).toMatchObject({ agent: "Codex", privateRepo: true, sources: [
       { kind: "reviews" }, { kind: "docs", count: 1 }, { kind: "fixes", count: 0 }, { kind: "history" },
     ] });
-    expect(JSON.stringify(shown)).not.toMatch(/tokens|ceiling|recentUse/iu);
+    expect(JSON.stringify(shown)).not.toMatch(/tokens|ceiling|recentUse|seconds|minutes/iu);
     expect(consent(repo)).toEqual([]);
     const body = { quoteRevision: shown.revision };
     const [response, duplicate] = await Promise.all([post(setupPath(repo, "learn"), body, "learn"), post(setupPath(repo, "learn"), body, "learn")]);
@@ -446,9 +448,9 @@ describe("learning approval", () => {
     expect(access).toHaveBeenCalledTimes(2);
     expect(writer.db.prepare("SELECT count(*) AS n FROM jobs WHERE kind='learn-deeper'").get()?.n).toBe(1);
     expect(consent(repo)).toEqual([expect.objectContaining({ version: 1, source: "from the dashboard", at: iso(), checkout: repo.path, jobId: step.jobId,
-      agent: "codex", tokensEstimate: expected, ceilingTokens: quoteCeiling(expected), revision: shown.revision, weekly: true })]);
+      agent: "codex", tokensEstimate: expected + recent.estimate, ceilingTokens: quoteCeiling(expected) + recent.ceiling, revision: shown.revision, weekly: true })]);
     const job = readJob(step.jobId)!;
-    expect(Plan.parse(JSON.parse(job.params))).toMatchObject({ agent: "codex", refresh: true, waitForSetup: true, reviewRead: true, harvest: { budget: expected, source }, head: git(repo.path, "rev-parse", "HEAD") });
+    expect(Plan.parse(JSON.parse(job.params))).toMatchObject({ agent: "codex", refresh: true, waitForSetup: true, reviewRead: true, harvest: { budget: expected, source, recentDecisions: true }, head: git(repo.path, "rev-parse", "HEAD") });
     const only = new Set([job.id]);
     expect(await runOneBatch(writer, "test", { only })).toBe("idle");
     requestJob(writer, graph, "pause");
@@ -511,7 +513,8 @@ describe("learning approval", () => {
     expect(await stale.json()).toMatchObject({ code: "REVISION_CONFLICT" });
     expect(consent(repo)).toEqual([]);
     const next = await quote(repo);
-    expect(next.seconds).toBe(shown.seconds);
+    expect(next).not.toHaveProperty("seconds");
+    expect(next.sources).toEqual(shown.sources);
     expect(next.privateRepo).toBe(false);
     expect(next.revision).not.toBe(shown.revision);
   });
@@ -745,7 +748,7 @@ describe("Deep analysis live read", () => {
     expect(run?.rules[1]?.text).toBe("Mark services with @Injectable");
     expect(run?.rules.filter(rule => rule.status === "checking")).toHaveLength(1);
     const jobs = await (await request("/jobs")).text();
-    expect(jobs).not.toMatch(/94832|estimatedTokens|usedTokens/iu);
+    expect(jobs).not.toMatch(/94832|estimatedTokens|usedTokens|"seconds"|"estimate"/iu);
     expect(MachineJobsSchema.parse(JSON.parse(jobs))[0]?.progress).toEqual({ completed: 2, total: 5 });
     writer.db.prepare("UPDATE jobs SET state='done', owner=NULL WHERE id=?").run(id);
     expect((await liveAnalysis(repo))?.rules.filter(rule => rule.status === "checking")).toEqual([]);
@@ -763,7 +766,7 @@ describe("Deep analysis live read", () => {
       return { checkpoint: { gaps: [] }, done: job.batch >= 1, results: 1 };
     } });
     try {
-      expect((await liveAnalysis(second))?.wait).toMatchObject({ position: 2, ahead: { name: source.slug, seconds: expect.any(Number) } });
+      expect((await liveAnalysis(second))?.wait).toMatchObject({ position: 2, ahead: { name: source.slug } });
       const only = new Set([a, b]);
       await runOneBatch(writer, "foreground:" + process.pid + ":before", { only });
       writer.db.prepare("UPDATE jobs SET state='running', owner='background:999999:dead', progress='Reading reviews' WHERE id=?").run(a);

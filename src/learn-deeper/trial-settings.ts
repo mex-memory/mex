@@ -15,7 +15,7 @@ const trials = {
   // Kept so saved settings and scripts still work. Learned rules no longer
   // load at session start: hooks give each one when its files are touched.
   "learning.alwaysOn": ["Saved. This setting no longer changes anything: broad learned rules come at the first read or edit of a file they cover.", "Saved. This setting no longer changes anything: broad learned rules come at the first read or edit of a file they cover."],
-  "learning.deep.issues": ["Deep analysis can read qualifying closed issues within its estimated budget.", "Deep analysis skips closed issues and spends no tokens on them."],
+  "learning.deep.issues": ["Deep analysis can read qualifying closed issues within the approved limit.", "Deep analysis skips closed issues and spends no tokens on them."],
 } as const;
 
 export type LearningTrial = keyof typeof trials;

@@ -194,7 +194,8 @@ describe("machine Agents and Settings", () => {
     expect(settings.hints).toMatchObject({ active: 1, confirmed: 0, expiryMonths: 7, source: "repo" });
     expect(settings.ai.capPercent).toBe(3);
     expect(settings.outbound.telemetry).toEqual([expect.objectContaining({ id: report.uuid, event: "daily", fields: expect.arrayContaining(["counts"]) })]);
-    expect(settings.outbound.modelCalls).toEqual([expect.objectContaining({ purpose: "learn-deeper", tokens: 60, estimated: true })]);
+    expect(settings.outbound.modelCalls).toEqual([expect.objectContaining({ purpose: "learn-deeper" })]);
+    expect(JSON.stringify(settings.outbound.modelCalls)).not.toMatch(/"tokens"|"estimated"/u);
 
     const uninstall = await waitUninstall();
     const installerPaths = new Set([...installationChanges(location()).map(row => row.path), exclude]);

@@ -230,12 +230,11 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       const { outcome, gaps, rawPurged } = checkpoint(job);
       const finalReason = (!outcome || rawPurged) && job.state === "done with gaps" ? latestSummary(reader, job.id) : undefined;
       const action = [rawPurged ? finalReason : undefined, job.reason, ...gaps, finalReason].find(gap => gap &&
-        /sign in|private repo|approved ceiling|run mex learn|paid model reply could not be recovered/iu.test(gap));
+        /sign in|private repo|approved (?:ceiling|limit)|run mex learn|paid model reply could not be recovered/iu.test(gap));
       const summary = outcome ? [`read ${outcome.sources} sources`, `${outcome.learned} ${outcome.learned === 1 ? "rule" : "rules"} learned`,
         ...(outcome.toConfirm ? [`${outcome.toConfirm} to confirm`] : []), ...(action ? [action] : [])].join(" \u00b7 ")
         : action ?? undefined;
-      const plan = weeklyMode ? undefined : Plan.safeParse(JSON.parse(job.params));
-      return { used: Math.max(job.tokens_used, recordedModelSpend(reader, job.id)), ceiling: plan?.data?.ceiling, summary };
+      return { used: Math.max(job.tokens_used, recordedModelSpend(reader, job.id)), summary };
     },
     interrupted(job, writer, backgroundStartup) {
       const resume = (state: Checkpoint) => publishedBatch(writer, job) || !job.progress
@@ -435,7 +434,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
               savedChange: (key: string) => savedReviewChange(writer.db, project, key),
               reviewCheckedAt: () => savedReviewCheckedAt(writer.db, project),
             } : {}) }, weekly: !!weekly, gaps }).finally(() => lookupClient?.close());
-        if (!weekly && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last model batch reported more tokens than the approved ceiling.");
+        if (!weekly && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last batch exceeded the approved limit.");
         // A learned pattern has no count until the index is built with it. The first rules don't wait for the rest.
         if (out.results && !job.results || out.done && job.results + out.results > 0) {
           try { await queuePatternRecount(writer, project, plan.checkout, undefined, out.done && !weekly ? context : undefined); }

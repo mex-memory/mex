@@ -85,12 +85,6 @@ export function repoPower(reader: Source, checkouts: Repo["checkouts"], env: Nod
     revision: revision("repoPower", checkouts.map(checkout => [checkout.path, checkout.revision]).sort(), global.revision) };
 }
 
-export function alwaysOnSetting(reader: Source, repoId: string, hasCheckout: boolean): Toggle {
-  const raw = reader?.setting(repoId, "learning.alwaysOn");
-  return { enabled: raw === "true", source: raw === undefined ? "default" : "repo",
-    disabledReason: hasCheckout ? undefined : "This repo needs an existing checkout.", revision: revision("alwaysOn", repoId, raw) };
-}
-
 export function weeklyRefreshSetting(reader: Source, repoId: string, hasCheckout: boolean): Toggle {
   const raw = reader?.setting(repoId, WEEKLY_REFRESH_KEY);
   return { enabled: weeklyRefreshPreference(reader, repoId) === "on", source: raw === undefined ? "default" : "repo",

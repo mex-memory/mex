@@ -30,8 +30,6 @@ export interface SetupStep {
   scope: string | null;
   state: JobState;
   pending?: "pause" | "cancel";
-  /** Set before a paid step starts; seconds are derived from the tokens at the quote's rate. */
-  estimate?: { tokens?: number; seconds?: number };
   progress?: StepProgress;
   /** The last batch's result line; when the state is "done with gaps", it names the gaps. */
   summary?: string;
@@ -43,9 +41,6 @@ export interface SetupStep {
   error?: string;
   usageLimit?: UsageLimitPause;
 }
-
-/** Learn deeper quotes about 12,000 tokens a minute through the person's agent. */
-export const QUOTE_TOKENS_PER_MINUTE = 12_000;
 
 /** "4,210 of 12,306 files" → done, total and unit; anything else is only a message. */
 export function parseProgress(text: string | null | undefined): StepProgress | undefined {
@@ -86,13 +81,12 @@ export function stepFromRow(reader: Reader, row: JobRow): SetupStep {
   let summary: string | undefined;
   try { summary = jobKind(row.kind)?.display?.(row, reader)?.summary; } catch { /* old jobs may not have a display record */ }
   summary ??= lastSummary(reader, row.id);
-  const estimate = row.tokens_estimate ? { tokens: row.tokens_estimate, seconds: Math.max(1, Math.ceil(row.tokens_estimate / QUOTE_TOKENS_PER_MINUTE)) * 60 } : undefined;
   const progress = terminal ? undefined : parseProgress(row.progress);
   const usageLimit = readUsageLimit(row);
   return {
     kind, jobId: row.id, label: kind === "learn-deeper" ? LABELS[kind] : jobKind(row.kind)?.label ?? LABELS[kind] ?? row.kind, scope, state: row.state,
     ...(row.request && (row.state === "running" || row.state === "queued" && row.request === "cancel") ? { pending: row.request } : {}),
-    ...(estimate ? { estimate } : {}), ...(progress ? { progress } : {}), ...(summary ? { summary } : {}),
+    ...(progress ? { progress } : {}), ...(summary ? { summary } : {}),
     cost: costOf(reader, row.id), startedAt: row.created_at, finishedAt: row.finished_at,
     ...(usageLimit ? { usageLimit } : {}),
     ...(row.reason && (row.state === "failed" || row.state === "waiting" || row.state === "cancelled"

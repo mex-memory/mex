@@ -16,7 +16,7 @@ import { storageSnapshot } from "./machine-storage.js";
 import { boundedSetting } from "./read.js";
 import { detectAgents } from "../../model-runner/agents.js";
 import {
-  alwaysOnSetting, captureSetting, checkoutExists, checkoutPower, deepAgentSetting, deliveryPower, generalSettings, privacySettings, repoPower,
+  captureSetting, checkoutExists, checkoutPower, deepAgentSetting, deliveryPower, generalSettings, privacySettings, repoPower,
   sharingSetting, telemetrySetting, weeklyRefreshSetting, type MachineSettings,
 } from "./settings-values.js";
 
@@ -46,13 +46,13 @@ function readOutbound(reader: RecordReader | undefined): MachineSettings["outbou
   const telemetry = sentReports(reader).reverse().map(report => ({
     id: report.uuid, at: report.timestamp, event: report.event, fields: Object.keys(report.properties).sort(),
   }));
-  const modelCalls = reader.all<{ id: number; ts: string; purpose: string; agent: string; tokens: number; estimated: number }>(`
-    SELECT id,ts,substr(purpose,1,512) purpose,substr(agent,1,512) agent, input+cache_read+cache_write+output tokens,estimated
+  const modelCalls = reader.all<{ id: number; ts: string; purpose: string; agent: string }>(`
+    SELECT id,ts,substr(purpose,1,512) purpose,substr(agent,1,512) agent
     FROM model_calls WHERE kind='headless' ORDER BY ts DESC,id DESC LIMIT 100`).flatMap(row => {
     const at = machineTime(row.ts);
-    if (!at || !Number.isSafeInteger(row.tokens) || row.tokens < 0) return [];
+    if (!at) return [];
     const agent = Object.hasOwn(AGENT_NAMES, row.agent) ? AGENT_NAMES[row.agent as keyof typeof AGENT_NAMES] : row.agent;
-    return [{ id: String(row.id), at, agent: agent || "Unknown", purpose: row.purpose || "Model run", tokens: row.tokens, estimated: row.estimated === 1 }];
+    return [{ id: String(row.id), at, agent: agent || "Unknown", purpose: row.purpose || "Model run" }];
   });
   return { telemetry, modelCalls };
 }
@@ -135,7 +135,7 @@ export async function takeSettingsSnapshot(options: MachineSettingsOptions, sign
       const powers = checkouts.map(checkout => checkoutPower(reader, checkout, now, env));
       repos.push({ id, name, checkouts: powers,
         capture: captureSetting(reader, id, hasCheckout), sharing: sharingSetting(reader, id, hasCheckout), ...weekly(reader, id),
-        power: repoPower(reader, powers, env), alwaysOn: alwaysOnSetting(reader, id, hasCheckout),
+        power: repoPower(reader, powers, env),
         weeklyRefresh: weeklyRefreshSetting(reader, id, hasCheckout), deepAgent: deepAgentSetting(reader, id, hasCheckout) });
     }
     readouts = {
@@ -160,7 +160,7 @@ export async function takeSettingsSnapshot(options: MachineSettingsOptions, sign
   return { settings, issue: scope.partial ? "Some repos or checkouts were omitted because the reading limit was reached." : undefined };
 }
 
-const WATCHED_KEYS = ["enabled", "capture.enabled", "learning.sharing", "learning.weekly", "learning.alwaysOn", "learning.agent",
+const WATCHED_KEYS = ["enabled", "capture.enabled", "learning.sharing", "learning.weekly", "learning.agent",
   "learning.statements", "model.capPercent", "knowledge.agent_memory", "knowledge.hint_expiry_months", "repo.removed"];
 
 /**

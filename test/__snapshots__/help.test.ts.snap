@@ -8,10 +8,9 @@ Learn rules from past reviews, fixes and contributor docs after you start it
 Options:
   --agent <id>           Choose claude-code or codex
   --model-setup <setup>  Choose mixed or best-only
-  --raise-ceiling        Review a higher token ceiling for a waiting learning
-                         job
-  --dry-run              Read the source inventory and show the estimate without
-                         starting a job
+  --raise-ceiling        Review a higher limit for a waiting learning job
+  --dry-run              Preview the sources without starting a job or calling a
+                         model
   --no-weekly            Run once without enrolling in weekly refresh
   --review               List every rule the newest run learned, to keep or drop
   -h, --help             display help for command
@@ -133,8 +132,8 @@ Commands:
   sync [options]                        Run the knowledge judge now
   hints                                 Explicitly refresh or expire read-only
                                         agent-memory hints
-  report [options]                      Read local advisories or session cost
-                                        estimates
+  report [options]                      Read local advisories or measured
+                                        session usage
   alias [options] <id> <action> <text>  Add or remove a short name or symptom
                                         people use for an entry (kept only if it
                                         finds that entry first)

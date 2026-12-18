@@ -134,7 +134,6 @@ export function fixtureSettings(now: number, variant: FixtureVariant, projects: 
       weekly: shared ? { nextRunAt: relative(id === "storefront" ? 7 : 9) } : null,
       power: { enabled: checkouts.some(({ state }) => state !== "off"), source: "checkout",
         disabledReason: checkouts.some(({ exists }) => exists) ? undefined : "No checkout for this repo is on disk. Run mex there to bring it back." },
-      alwaysOn: { enabled: id === "storefront", source: id === "storefront" ? "repo" : "default" },
       weeklyRefresh: { enabled: Boolean(shared), source: "default" },
       deepAgent: { agent: id === "design-kit" ? "codex" : "claude-code", source: id === "design-kit" ? "repo" : "default" },
     })),
@@ -165,10 +164,10 @@ export function fixtureSettings(now: number, variant: FixtureVariant, projects: 
         id: "report-" + index, at: relative(-index - 1), event, fields: [...reportFields, ...fields],
       })),
       modelCalls: [
-        { id: "model-1", at: relative(-0.1), purpose: "Check a learned rule", tokens: 2_940, estimated: false, agent: "Claude Code" },
-        { id: "model-2", at: relative(-0.6), purpose: "Deep analysis", tokens: 16_420, estimated: true, agent: "Codex" },
-        { id: "model-3", at: relative(-1.3), purpose: "Learn from a review", tokens: 8_760, estimated: false, agent: "Claude Code" },
-        { id: "model-4", at: relative(-2.5), purpose: "Check a learned rule", tokens: 2_150, estimated: false, agent: "Codex" },
+        { id: "model-1", at: relative(-0.1), purpose: "Check a learned rule", agent: "Claude Code" },
+        { id: "model-2", at: relative(-0.6), purpose: "Deep analysis", agent: "Codex" },
+        { id: "model-3", at: relative(-1.3), purpose: "Learn from a review", agent: "Claude Code" },
+        { id: "model-4", at: relative(-2.5), purpose: "Check a learned rule", agent: "Codex" },
       ],
     },
     hints: { active: 14, confirmed: 6, expiryMonths: 6, source: "default" },
@@ -244,7 +243,6 @@ export function updateFixtureSettings(settings: MachineSettings, request: Exclud
           : repo),
       };
     case "repoPower":
-    case "alwaysOn":
     case "weeklyRefresh": {
       const key = request.type === "repoPower" ? "power" : request.type;
       return { ...settings, repos: settings.repos.map(repo => repo.id === request.repoId && !repo[key].disabledReason

@@ -57,9 +57,9 @@ function deepRun(state: JobPhase, pending?: MachineDeepRun["pending"]): MachineD
   const question = { id: "question-1", status: "question" as const, text: "Should every route validate a response body?" };
   return {
     id: "analysis", state: state === "limit" || state === "signedOut" || state === "offline" ? "waiting" : state === "stopped" ? "cancelled" : state,
-    pending, agent: "Claude Code", stage: "Reading reviews", progress: { done: 128, total: 212, unit: "pull requests" }, seconds: 540,
+    pending, agent: "Claude Code", stage: "Reading reviews", progress: { done: 128, total: 212, unit: "pull requests" },
     ...(state === "limit" && { wait: { reason: "Limit reached.", until: at(38) } }),
-    ...(state === "queued" && { wait: { reason: "Another repo is first in line.", position: 2, ahead: { name: web.name, seconds: 1080 } } }),
+    ...(state === "queued" && { wait: { reason: "Another repo is first in line.", position: 2, ahead: { name: web.name } } }),
     ...(state === "signedOut" && { wait: { reason: "Sign in to the selected agent to continue." } }),
     ...(state === "offline" && { wait: { reason: "Offline. Deep analysis continues when the connection returns." } }),
     ...(state === "paused" && { wait: { reason: "Paused. Your rules are still saved." } }),
@@ -81,7 +81,7 @@ function job(state: JobPhase, pending?: MachineDeepRun["pending"], completionOpe
       ? { phase, cause: run.error!, identicalFailures: 3 } : phase === "running"
       ? { phase, pausing: pending === "pause", stopping: pending === "cancel" }
       : { phase: state === "stopped" ? "stopped" : state as "queued" | "paused" | "done" },
-    pending, seconds: state === "running" ? run.seconds : undefined,
+    pending,
     progress: { completed: 128, total: 212 }, progressUnit: "pull requests",
     result: state === "stopped" ? undefined : { count: state === "done" ? 31 : 14, unit: "rule", verb: "Learned" },
     wait: state === "queued" ? { reason: "Waiting for acme/web to finish.", position: 2 } : wait,

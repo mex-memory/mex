@@ -77,7 +77,8 @@ describe("General", () => {
 describe("This repo", () => {
   it("W1, L8: repo switches save at once and the deep analysis agent applies to the next run", async () => {
     const user = await open("/repos/storefront/settings/repo?fixture=home", "Storefront");
-    for (const name of ["mex in Storefront", "Save session details", "Give learned rules at every session start", "Weekly refresh"]) {
+    expect(screen.queryByRole("switch", { name: "Give learned rules at every session start" })).toBeNull();
+    for (const name of ["mex in Storefront", "Save session details", "Weekly refresh"]) {
       const control = toggle(name);
       const before = control.getAttribute("aria-checked");
       await user.click(control);

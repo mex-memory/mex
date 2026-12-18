@@ -1,6 +1,6 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { execFileSync, spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -149,9 +149,14 @@ function fixture() {
     try { return { path, id: writer.register(projectIdentity(path)).id }; }
     finally { writer.close(); }
   };
-  const command = (repo: Repo, ...args: string[]) => JSON.parse(execFileSync(process.execPath, [cli, ...args, "--json"], {
-    cwd: repo.path, env, timeout: 12_000, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
-  }).trim().split("\n").at(-1)!);
+  const command = (repo: Repo, ...args: string[]) => {
+    const result = spawnSync(process.execPath, [cli, ...args, "--json"], {
+      cwd: repo.path, env, timeout: 12_000, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) throw new Error("mex " + args[0] + " failed: " + (result.stdout || result.stderr).slice(-800));
+    return JSON.parse(result.stdout.trim().split("\n").at(-1)!);
+  };
 
   const notes = (repo: Repo) => join(home, "projects", repo.id, "notes");
   const seed = (repo: Repo, id: string, text: string, options: { team?: boolean; mex?: Partial<KnowledgeEntry["mex"]> } = {}) => {

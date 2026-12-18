@@ -417,7 +417,6 @@ export const MachineJobSchema = z.object({
   finished: isoTimeSchema.optional(),
   agent: z.enum(["Claude Code", "Codex"]).optional(),
   startedByYou: z.boolean().optional(),
-  seconds: countSchema.optional(),
   progressUnit: z.enum(["pull requests", "sources", "batches"]).optional(),
   wait: z.object({ reason: z.string(), until: isoTimeSchema.optional(), position: countSchema.optional() }).optional(),
   resumed: z.boolean().optional(),
@@ -447,7 +446,6 @@ export const MachineSetupStepSchema = z.object({
   state: setupJobState,
   revision: setupRevision.optional(),
   pending: z.enum(["pause", "cancel"]).optional(),
-  estimate: z.object({ tokens: countSchema.optional(), seconds: countSchema.optional() }).optional(),
   progress: z.object({
     done: countSchema.optional(),
     total: countSchema.optional(),
@@ -477,7 +475,6 @@ export const MachineDeepOfferSchema = z.object({
 export const MachineSetupQuoteSchema = z.object({
   agent: deepAgentName,
   revision: setupRevision.optional(),
-  seconds: z.number().int().positive(),
   privateRepo: z.boolean(),
   sources: z.array(z.object({
     kind: z.enum(["reviews", "docs", "fixes", "issues", "history"]),
@@ -911,8 +908,6 @@ export const MachineOutboundSchema = z.object({
     at: isoTimeSchema,
     purpose: machineLabelSchema,
     agent: machineLabelSchema,
-    tokens: countSchema,
-    estimated: z.boolean(),
   })).max(100),
 });
 
@@ -936,7 +931,6 @@ export const MachineSettingsSchema = z.object({
     weeklyUnavailable: z.boolean().optional(),
     /** MEX in this repo: on when any checkout is on. Changing it changes every checkout. */
     power: machineToggleSchema,
-    alwaysOn: machineToggleSchema,
     weeklyRefresh: machineToggleSchema,
     deepAgent: settingAvailabilitySchema.extend({ agent: MachineDeepAgentIdSchema.nullable() }),
   })).max(128),
@@ -1008,7 +1002,7 @@ export const MachineTelemetryRequestSchema = z.object({
 const repoIdSchema = z.string().regex(/^[gf]-[a-f0-9]{24}$/u);
 export const MachineRepoPowerRequestSchema = z.object({ type: z.literal("repoPower"), repoId: repoIdSchema, enabled: z.boolean() }).strict();
 export const MachineRepoSwitchRequestSchema = z.object({
-  type: z.enum(["alwaysOn", "weeklyRefresh"]), repoId: repoIdSchema, enabled: z.boolean(),
+  type: z.literal("weeklyRefresh"), repoId: repoIdSchema, enabled: z.boolean(),
 }).strict();
 export const MachineDeepAgentRequestSchema = z.object({ type: z.literal("deepAgent"), repoId: repoIdSchema, agent: MachineDeepAgentIdSchema }).strict();
 export const MachineMachineSwitchRequestSchema = z.object({
@@ -1077,10 +1071,10 @@ export const MachineDeepRunSchema = z.object({
     id: z.string(), state: setupJobState, pending: z.enum(["pause", "cancel"]).optional(),
     agent: z.string().optional(), stage: z.string().optional(),
     current: z.object({ subject: z.string(), title: z.string().optional() }).optional(),
-    progress: deepCount.optional(), seconds: countSchema.optional(), resumed: z.boolean().optional(),
+    progress: deepCount.optional(), resumed: z.boolean().optional(),
     wait: z.object({
       reason: z.string(), until: isoTimeSchema.optional(), position: countSchema.optional(),
-      ahead: z.object({ name: z.string(), seconds: countSchema.optional() }).optional(),
+      ahead: z.object({ name: z.string() }).optional(),
     }).optional(),
     error: z.string().optional(), canRetry: z.boolean(),
     rules: z.array(deepRule).max(60),

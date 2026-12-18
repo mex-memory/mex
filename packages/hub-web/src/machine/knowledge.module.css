@@ -409,16 +409,6 @@ div:has(> .page) {
   font-size: 13px;
 }
 
-.confirmNote {
-  display: grid;
-  gap: 4px;
-  margin-top: 12px;
-  padding: 12px;
-  border-inline-start: 3px solid var(--brand);
-  background: var(--primary-soft);
-  font-size: 13px;
-  line-height: 1.55;
-}
 
 .emptyForgotten {
   margin: 0;

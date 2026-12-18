@@ -34,8 +34,8 @@ export function safeSetupLine(value: string) {
 
 export function hubSetupStep(step: SetupStep, row: StepGuard): MachineSetupStep {
   if (step.kind === "learn-deeper") {
-    const { cost: _cost, estimate, error: _error, summary: _summary, progress: _progress, usageLimit: _limit, ...safe } = step;
-    return { ...safe, estimate: estimate?.seconds ? { seconds: estimate.seconds } : undefined,
+    const { cost: _cost, error: _error, summary: _summary, progress: _progress, usageLimit: _limit, ...safe } = step;
+    return { ...safe,
       scope: step.scope && machinePath(step.scope) ? step.scope : null, revision: stepRevision(row, step.pending) };
   }
   const progress = step.progress && safeSetupLine(step.progress.message);

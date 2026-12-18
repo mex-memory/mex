@@ -89,7 +89,13 @@
   border: 1px solid var(--border);
 }
 .repoMenu p { padding: 8px 10px; margin: 0; font-size: 14px; color: var(--muted-foreground); }
-.repoMenu [role="menu"] { overflow-y: auto; overscroll-behavior: contain; }
+.repoMenu [role="menu"] {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  /* Keep the focused edge inside the scrollport when line heights round to a fractional pixel. */
+  padding-block: 2px;
+  scroll-padding-block: 2px;
+}
 .repoMenu [role="separator"] { margin: 4px 6px; border-top: 1px solid var(--border); }
 .repoMenu [role="menuitem"] {
   display: flex;

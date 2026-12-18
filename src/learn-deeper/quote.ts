@@ -2,13 +2,15 @@ import spawn from "cross-spawn";
 import { nativeBinary } from "../knowledge/check.js";
 import { detectAgents } from "../model-runner/agents.js";
 import type { RecordReader } from "../record/index.js";
+import { recordLocation, type LocationOptions } from "../record/location.js";
+import { knownHotPaths } from "./coverage.js";
 import { ForgeClient, hostToken, SourceError } from "./forge.js";
 import { readRemote, PinnedTree, revision } from "./git.js";
-import { DEFAULT_HARVEST_BUDGET, planHarvest, previewHarvest } from "./harvest/index.js";
-import { emptyCensus } from "./harvest/estimate.js";
+import { planHarvest, previewHarvest } from "./harvest/index.js";
+import { deferredHarvest, preferredFolders } from "./offer-plan.js";
 import { hosts } from "./hosts.js";
 import { savedCursor } from "./harvest/cursor.js";
-import { estimateMinutes, Plan, quoteCeiling, reviewWindow, type LearningPlan } from "./plan.js";
+import { Plan, quoteCeiling, reviewWindow, type LearningPlan } from "./plan.js";
 import { procedureEstimate } from "./procedures.js";
 
 export type DeepAgent = "claude-code" | "codex";
@@ -40,6 +42,7 @@ export async function deepAgentStatus(env: NodeJS.ProcessEnv): Promise<DeepAgent
 interface LearningQuoteOptions {
   root: string;
   projectId: string;
+  location?: LocationOptions;
   agent: DeepAgent;
   env?: NodeJS.ProcessEnv;
   now?: () => number;
@@ -49,7 +52,7 @@ interface LearningQuoteOptions {
 export type LearningQuote =
   | { state: "no-review-remote" }
   | { state: "unavailable"; reason: string }
-  | { state: "offered"; plan: LearningPlan; minutes: number; sources: LearningSource[] };
+  | { state: "offered"; plan: LearningPlan; sources: LearningSource[] };
 
 type LearningSource = { kind: "reviews" | "docs" | "fixes" | "issues" | "history"; count?: number };
 
@@ -73,10 +76,11 @@ export async function prepareLearningQuote(reader: RecordReader, options: Learni
     const issues = reader.setting(projectId, "learning.deep.issues") === "true";
     const procedures = reader.setting(projectId, "learning.procedures") === "true";
     const cursor = savedCursor(reader, projectId, access.source);
-    const scan = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues }, { tree }, cursor);
+    const scan = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true }, { tree }, cursor);
     const harvest = reviewRead
-      ? { ...scan, census: emptyCensus(), estimate: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) }
-      : await previewHarvest(scan, { tree }, cursor);
+      ? deferredHarvest(scan)
+      : await previewHarvest(scan, { tree, knownPaths: await knownHotPaths(tree, scan.inventory.hotPaths,
+        recordLocation({ ...options.location, create: false }).home, projectId) }, cursor);
     if (!reviewRead && !procedures && !harvest.census?.triageBatches && !harvest.census?.docBatches) {
       return { state: "unavailable", reason: "Deep analysis found no past fixes or contributor docs it can read in this repo." };
     }
@@ -84,7 +88,7 @@ export async function prepareLearningQuote(reader: RecordReader, options: Learni
     const estimate = Math.max(1, harvest.estimate + extra);
     const ceiling = Math.max(1, harvest.ceiling + quoteCeiling(extra));
     const plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
-      setup: "mixed", ...window, preferred: [], pulls: [], docs: [], sessions: [], refresh: true,
+      setup: "mixed", ...window, preferred: preferredFolders(projectId, root, options.location), pulls: [], docs: [], sessions: [], refresh: true,
       gaps: reviewRead ? [] : harvest.gaps.map(gap => gap.slice(0, 180)).slice(0, 12),
       estimate, ceiling, harvest, ...(reviewRead ? { reviewRead: true } : {}), ...(procedures ? { procedures: true } : {}) });
     const { local, pulls } = harvest.inventory;
@@ -95,6 +99,6 @@ export async function prepareLearningQuote(reader: RecordReader, options: Learni
       ...(issues ? [{ kind: "issues" as const }] : []),
       { kind: "history" },
     ];
-    return { state: "offered", plan, minutes: estimateMinutes(estimate), sources };
+    return { state: "offered", plan, sources };
   } finally { await client.close(); }
 }

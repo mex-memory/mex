@@ -30,7 +30,7 @@ const rules: MachineDeepRun["rules"] = [
   { id: "d", text: "Should queue workers retry a timeout twice?", status: "question", entryId: "mx_trial02" },
 ];
 const running: MachineDeepRun = {
-  id: "analysis", state: "running", agent: "Claude Code", stage: "Read sources", seconds: 18 * 60,
+  id: "analysis", state: "running", agent: "Claude Code", stage: "Read sources",
   current: { subject: "PR #124", title: "<img src=x> Keep HTTP errors consistent" },
   progress: { done: 4, total: 10, unit: "pull requests" }, canRetry: false, rules, questions: [],
 };
@@ -118,7 +118,7 @@ async function fixtures(page: Page, options: Options = {}) {
       if (offline) return json(MachineSetupLearningSchema.parse({ state: "unavailable", retry: true, reason: "Deep analysis needs internet to start. It will check again when the connection returns." }));
       const agent = body.agent === "codex" ? "Codex" : "Claude Code";
       return json(MachineSetupLearningSchema.parse({ state: "offered", quote: {
-        revision: (updated ? "e" : body.agent === "codex" ? "b" : "d").repeat(64), agent, seconds: (updated ? 30 : body.agent === "codex" ? 22 : 25) * 60,
+        revision: (updated ? "e" : body.agent === "codex" ? "b" : "d").repeat(64), agent,
         privateRepo: api.includes(first.id), sources: [{ kind: "reviews", count: 212 }, { kind: "docs", count: 2 }, { kind: "history" }],
       } }));
     }
@@ -357,7 +357,7 @@ const scenes: Array<[string, MachineDeepRun, string]> = [
   ["no new rules", { ...running, state: "done with gaps", current: undefined, progress: undefined,
     outcome: { sources: 391, learned: 0, trials: 0, dropped: 42 },
     rules: Array.from({ length: 42 }, (_, i) => ({ ...rules[2]!, id: "drop-" + i, text: "Keep names short " + i })), questions: [] }, "Deep analysis found no new rules"],
-  ["waiting", { ...running, state: "queued", current: undefined, progress: undefined, rules: [], wait: { reason: "Another repo is first in line.", ahead: { name: "acme/web", seconds: 1080 }, position: 2 } }, "Waiting in line"],
+  ["waiting", { ...running, state: "queued", current: undefined, progress: undefined, rules: [], wait: { reason: "Another repo is first in line.", ahead: { name: "acme/web" }, position: 2 } }, "Waiting in line"],
   ["limit", { ...running, state: "waiting", current: undefined, wait: { reason: "Limit reached.", until: at } }, "Limit reached."],
   ["finished", { ...running, state: "done", current: undefined, progress: undefined, outcome: { sources: 25, learned: 2, trials: 1, dropped: 1 }, rules: rules.slice(1), questions: [rules[3]!],
     wouldFire: [{ entryId: "mx_trial01", path: "src/api.ts", commit: "aabbccd" }] }, "Deep analysis finished: 2 rules"],

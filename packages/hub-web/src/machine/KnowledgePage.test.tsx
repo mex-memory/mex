@@ -477,15 +477,16 @@ function renderLive(request: (url: URL, init?: RequestInit) => Response | Promis
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("Live Knowledge", () => {
-  it("explains the consequences of confirming a note and keeps sharing separate from saving", async () => {
+  it("keeps a note personal when an old review link is opened", async () => {
     const note = item("mx_first123", "Check the payment handler");
     const path = "/repos/" + repoId + "/knowledge/items/" + encodeURIComponent(note.key) + "?reviewForShare=" + note.id;
     const { user, fetch } = renderLive(url => url.pathname.includes("/items/") ? Response.json(note) : livePage([note]), path);
-    expect(await screen.findByText(/This replaces the original evidence and checks/)).toBeVisible();
+    expect(await screen.findByRole("heading", { name: note.oneLine })).toBeVisible();
+    expect(screen.queryByText("Review before sharing")).toBeNull();
     await user.click(detail(note.oneLine).getByRole("button", { name: "Edit" }));
     await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByText("Personal note saved")).toBeVisible();
-    expect(screen.getByRole("link", { name: "Share with team" })).toHaveAttribute("href", "/repos/" + repoId + "/knowledge/share?item=" + note.id);
+    expect(await screen.findByText("Saved")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Share with team" })).toBeNull();
     expect(fetch.mock.calls.some(([url]) => url.includes("/knowledge/share"))).toBe(false);
   });
 

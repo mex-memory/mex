@@ -512,6 +512,8 @@ it("previews a judged team note in its source worktree and retires the exact tea
 });
 
 it("publishes Review and Home changes to both tabs after Review and Knowledge writes", async () => {
+  // Isolate write notifications from the independent polling events covered below.
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   const repo = project("tools");
   const original = entry("fixture", "run the linter.");
   const first = stage(repo, original, at(-1000));

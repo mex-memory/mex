@@ -30,7 +30,7 @@ const graph: MachineSetupStep = {
 };
 const learn: MachineSetupStep = {
   ...graph, kind: "learn-deeper", jobId: "learn-job", label: "Deep analysis", scope: project.checkouts[0].path,
-  state: "queued", progress: undefined, estimate: { tokens: 48_000, seconds: 240 },
+  state: "queued", progress: undefined,
 };
 function setup(changes: Partial<MachineRepoSetup> = {}): MachineRepoSetup {
   return {

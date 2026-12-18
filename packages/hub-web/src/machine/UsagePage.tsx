@@ -90,7 +90,7 @@ export function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: b
         </p>
         {haveWeeks && (table ? <WeeklyTable weeks={weeks} /> : <WeeklyChart weeks={weeks} limitPercent={limitPercent} />)}
         {(haveWeeks || percent !== null) && <p className={styles.note}>
-          {estimated ? "Some runs didn’t report exact use, so these shares are partly estimated."
+          {estimated ? "These shares are approximate because some runs didn’t report exact use."
             : "Counted from your agents’ own usage records after each run."}
           {haveWeeks && <> {utcWeekNote(new Date(usage.asOf))}</>}
         </p>}

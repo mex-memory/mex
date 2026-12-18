@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord, openRecordReadOnly, type RecordWriter, type JobState } from "../index.js";
 import {
-  blockedReason, canTransition, describeJob, enqueueJob, JOB_STATES, JOB_TRANSITIONS, listJobs, recoverInterruptedJobs,
+  blockedReason, canTransition, describeJob, jobTokenDetails, enqueueJob, JOB_STATES, JOB_TRANSITIONS, listJobs, recoverInterruptedJobs,
   registerJobKind, requestJob, requeueReadyJobs, runOneBatch, type BatchResult, type JobRow,
 } from "../jobs.js";
 
@@ -275,7 +275,9 @@ describe("the jobs list", () => {
       expect(text).not.toContain(" tokens");
       expect(text).toContain(`Test batches · repo-a (${join(home, "repo-a")})`);
       const json = JSON.parse(JSON.stringify(items.map(({ id: _id, ...item }) => item)));
-      expect(json[7]).toMatchObject({ position: 8, state: "running", doing: "batch 3 of 10", tokens: { used: 100, estimate: 5000 } });
+      expect(json[7]).toMatchObject({ position: 8, state: "running", doing: "batch 3 of 10", tokens: { used: 100 } });
+      expect(json[7].tokens).toEqual({ used: 100 });
+      expect(jobTokenDetails(items[7]!)).toEqual(["100 tokens"]);
       expect(json[4]).toMatchObject({ state: "done", doing: null });
     } finally { read.close(); }
   });

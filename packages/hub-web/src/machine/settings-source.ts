@@ -16,7 +16,6 @@ export function expectedRevision(settings: MachineSettings, write: SettingChange
     case "sharing": return repo?.sharing.revision;
     case "telemetry": return settings.telemetry.revision;
     case "repoPower": return repo?.power.revision;
-    case "alwaysOn": return repo?.alwaysOn.revision;
     case "weeklyRefresh": return repo?.weeklyRefresh.revision;
     case "deepAgent": return repo?.deepAgent.revision;
     case "background": return settings.general.background.revision;

@@ -9,13 +9,11 @@ import styles from "./knowledge-tools.module.css";
 export type KnowledgeToolsScope = { project?: MachineProject; projects: readonly MachineProject[] };
 
 const emptyText = {
-  share: "Add a repo to share personal notes with your team.",
   rules: "Add a repo to see its rule files.",
   brief: "Add a repo to preview its brief.",
 };
 
 const pickerText = {
-  share: ["Share notes with your team", "Choose a repo to review personal notes and prepare a local Git branch. Nothing is pushed until you open a pull request."],
   rules: ["Agent rule files", "Choose a repo to compare its written instructions with the rules your agents receive."],
   brief: ["Session brief", "Choose a repo to see what an agent receives when a session starts."],
 };

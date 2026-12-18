@@ -108,7 +108,7 @@ function RepoSettings({ settings, repo, edits, action, live }: {
   const run = latest.data?.run;
   const inProgress = run ? ["queued", "running", "waiting", "paused"].includes(run.state)
     : settings.storage.repos?.some(entry => entry.repoId === repo.id && entry.deepAnalysisRunning);
-  const toggle = (type: "repoPower" | "alwaysOn" | "weeklyRefresh") => (enabled: boolean) => edits.save(type + repo.id, { type, repoId: repo.id, enabled });
+  const toggle = (type: "repoPower" | "weeklyRefresh") => (enabled: boolean) => edits.save(type + repo.id, { type, repoId: repo.id, enabled });
   return (
     <>
       <SettingsSection icon={FolderGit2} id="repo" title="In this repo">
@@ -117,8 +117,6 @@ function RepoSettings({ settings, repo, edits, action, live }: {
         <ToggleSetting description="mex keeps what happened in each session here, so it can learn from it." disabled={edits.disabled}
           onChange={(enabled) => edits.save("capture" + repo.id, { type: "capture", repoId: repo.id, enabled })}
           saved={edits.savedFor("capture" + repo.id)} setting={repo.capture} title="Save session details" />
-        <ToggleSetting description="Start every session with all learned rules. This uses more context. Turn off to send only rules relevant to the task."
-          disabled={edits.disabled} onChange={toggle("alwaysOn")} saved={edits.savedFor("alwaysOn" + repo.id)} setting={repo.alwaysOn} title="Give learned rules at every session start" />
         <ToggleSetting description="Once a week, deep analysis reads this repo’s new pull requests while you’re not coding." disabled={edits.disabled}
           onChange={toggle("weeklyRefresh")} saved={edits.savedFor("weeklyRefresh" + repo.id)} setting={repo.weeklyRefresh} title="Weekly refresh" />
         <ChoiceSetting description="A change applies to the next run. A run in progress keeps its agent." disabled={edits.disabled}

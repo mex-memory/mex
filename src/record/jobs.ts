@@ -120,7 +120,7 @@ export interface JobKind<P = unknown, C = unknown> {
    * to drop data the run kept only while it ran. Must be fast; a throw is ignored.
    */
   ended?(job: JobRow, db: DatabaseSync): void;
-  display?(job: JobRow, reader: Pick<RecordReader, "all">): { used?: number; ceiling?: number; summary?: string };
+  display?(job: JobRow, reader: Pick<RecordReader, "all">): { used?: number; summary?: string };
   details?(job: JobRow, reader: Pick<RecordReader, "all">): string | undefined;
   /**
    * Whether this unfinished job already serves a new request, so no second
@@ -652,7 +652,7 @@ export interface JobListItem {
   /** What it's doing; only for queued, running, paused and waiting jobs. */
   doing: string | null;
   batches: number; results: number;
-  tokens: { used: number; estimate: number | null; ceiling?: number };
+  tokens: { used: number };
   summary?: string;
   details?: readonly string[];
   createdAt: string; updatedAt: string; finishedAt: string | null;
@@ -728,7 +728,7 @@ export function jobListItem(reader: Pick<RecordReader, "all">, row: JobRow & { r
       ? "interrupted; resumes from its last batch when the background process starts again"
       : row.progress ?? (options.terminal && row.state === "queued" ? blockedReason(reader, row) ?? null : null),
     batches: row.batch, results: row.results,
-    tokens: { used: detail?.used ?? row.tokens_used, estimate: row.tokens_estimate, ...(detail?.ceiling === undefined ? {} : { ceiling: detail.ceiling }) },
+    tokens: { used: detail?.used ?? row.tokens_used },
     ...(summary ? { summary } : {}),
     ...(notes?.length ? { details: notes } : {}),
     createdAt: row.created_at, updatedAt: row.updated_at, finishedAt: row.finished_at,
@@ -739,9 +739,7 @@ export function jobListItem(reader: Pick<RecordReader, "all">, row: JobRow & { r
 function count(n: number): string { return n.toLocaleString("en-US"); }
 export function jobTokenDetails(item: JobListItem): string[] {
   const parts: string[] = [];
-  if (item.tokens.estimate) parts.push(`${count(item.tokens.used)} of about ${count(item.tokens.estimate)} tokens`);
-  else if (item.tokens.used) parts.push(`${count(item.tokens.used)} tokens`);
-  if (item.tokens.ceiling !== undefined) parts.push(`${count(item.tokens.ceiling)} token ceiling`);
+  if (item.tokens.used) parts.push(`${count(item.tokens.used)} tokens`);
   return [...parts, ...(item.details ?? [])];
 }
 

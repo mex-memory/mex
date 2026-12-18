@@ -228,7 +228,7 @@ it("uses the existing reference-price budget for an estimated usage share", () =
   const view = readStatus(f.options);
   expect(view.modelUse).toMatchObject({ runs: 1, capPercent: 3, estimated: true });
   expect(view.modelUse!.percent).toBeCloseTo(100 * 1_000_000 / 360_000_000);
-  expect(formatStatus(view)).toContain("0.3% of your usage (estimate)");
+  expect(formatStatus(view)).toContain("about 0.3% of your usage");
 });
 
 it("doctor shows the code map line, and only a live map job reads as building", async () => {

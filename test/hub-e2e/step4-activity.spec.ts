@@ -527,7 +527,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
 
     data.usage = { ...sample().usage, estimated: true };
     notify("usage");
-    await expect(page.getByText(/these shares are partly estimated/u)).toBeVisible();
+    await expect(page.getByText(/These shares are approximate/u)).toBeVisible();
     expect(await page.getByRole("main").innerText()).not.toMatch(/\b(?:tokens?|price|savings?|Hub|lease|verdict|receipt|daemon|lane)\b|\$/u);
     expect(external).toEqual([]);
 

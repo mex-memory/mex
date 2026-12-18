@@ -1,6 +1,6 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
 import { ArrowLeft, Check, ChevronDown, Pencil, Trash2, X } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button, buttonVariants } from "../components/primitives/button";
 import { CodeText } from "./CodeText";
@@ -174,8 +174,6 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
   onForgotten: () => void;
 }) {
   const Heading = narrow ? "h1" : "h2";
-  const [params] = useSearchParams();
-  const reviewForShare = item?.audience === "onlyYou" && params.get("reviewForShare") === item.id;
   const titleId = useId();
   const [draft, setDraft] = useState<EditDraft | null>(null);
   const [review, setReview] = useState<EditReview | null>(null);
@@ -361,12 +359,6 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                   </ul>
                 )}
               </header>
-              {reviewForShare && !item.editBlocked && <div className={styles.confirmNote}>
-                <strong>{notice === "Saved" ? "Personal note saved" : "Review before sharing"}</strong>
-                {notice === "Saved"
-                  ? "Choose “Share with team” to check this note and review the changes."
-                  : "If this information is accurate, edit and save the note as your own. This replaces the original evidence and checks. It stays personal until you share it."}
-              </div>}
               {retryRefresh && <div className={styles.refreshError} role="status">
                 Couldn’t refresh this item. You may be seeing an older version.
                 <Button onClick={retryRefresh} size="sm" type="button" variant="outline">Retry</Button>

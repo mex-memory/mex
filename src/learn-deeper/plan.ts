@@ -101,5 +101,3 @@ export function quoteTokens(pulls: number, docs: number, agent: LearningPlan["ag
 }
 
 export function quoteCeiling(estimate: number): number { return Math.floor(estimate * 1.5); }
-
-export function estimateMinutes(tokens: number): number { return Math.max(1, Math.ceil(tokens / 12_000)); }

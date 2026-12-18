@@ -2,7 +2,7 @@ import { MachineDeepRunSchema, type MachineDeepRun } from "@mex/hub-contracts/ma
 import { DEEP_STAGES, activityKey, displayDeepText, displayDeepTitle, readDeepRules, type DeepActivity, type DeepOutcome, type DeepRule } from "../../learn-deeper/activity.js";
 import { deepQueueAhead } from "../../learn-deeper/job.js";
 import { reviewRowsKey, type ReviewRow } from "../../learn-deeper/pipeline.js";
-import { ASK_LIMIT, estimateMinutes, LEARN_KIND } from "../../learn-deeper/plan.js";
+import { ASK_LIMIT, LEARN_KIND } from "../../learn-deeper/plan.js";
 import { readUsageLimit } from "../../learn-deeper/usage-limit.js";
 import { CEILING_WAIT } from "../../model-runner/consent.js";
 import { openRecordReadOnly, type RecordReader } from "../../record/index.js";
@@ -41,25 +41,15 @@ export function deepFailure(reason: string | null): string {
   return "mex couldn’t finish checking or saving the last batch.";
 }
 
-export function deepTimeLeft(row: JobRow, activity: Partial<DeepActivity>): number | undefined {
-  if (!row.tokens_estimate) return;
-  const progress = deepProgress(activity);
-  const stage = activity.stage ?? 0;
-  const fraction = progress?.total ? Math.min(1, progress.done / progress.total) : 0;
-  const share = Math.min(0.95, (stage + fraction) / DEEP_STAGES.length);
-  return Math.max(1, Math.ceil(estimateMinutes(row.tokens_estimate) * (1 - share))) * 60;
-}
-
 export function deepWaiting(reader: Pick<RecordReader, "get" | "all" | "setting">, row: JobRow, activity: Partial<DeepActivity>): MachineDeepRun["wait"] {
   if (row.state === "queued" && !row.request) {
     const first = deepQueueAhead(reader, row);
     if (first) {
       const plan = decode<{ origin: { slug: string } }>(first.params);
       const name = displayDeepText(plan.origin?.slug, 180) ?? displayDeepText(projectName(first.root_path)) ?? "the earlier repo";
-      const seconds = deepTimeLeft(first, deepActivity(reader, first.project_id!, first.id));
       const position = reader.get<{ n: number }>(`SELECT count(*) AS n FROM jobs
         WHERE kind=? AND state IN ('running','queued') AND (state='running' OR rowid<=(SELECT rowid FROM jobs WHERE id=?))`, LEARN_KIND, row.id)?.n;
-      return { reason: "Another repo is first in line.", ahead: { name, seconds }, position };
+      return { reason: "Another repo is first in line.", ahead: { name }, position };
     }
     if (decode<{ waitForSetup: boolean }>(row.params).waitForSetup && reader.get(`SELECT 1 FROM jobs
       WHERE project_id=? AND kind IN ('file-index','code-facts','graph-build')
@@ -132,7 +122,7 @@ export function readDeepAnalysis(location: LocationOptions, repoId: string, jobI
       agent: agent === "codex" ? "Codex" : agent === "claude" || agent === "claude-code" ? "Claude Code" : undefined,
       stage: activity.stage === undefined ? undefined : DEEP_STAGES[activity.stage],
       current: current ? { subject: current, title: displayDeepTitle(source?.title) } : undefined,
-      progress: deepProgress(activity), seconds: deepTimeLeft(row, activity), wait: deepWaiting(reader, row, activity),
+      progress: deepProgress(activity), wait: deepWaiting(reader, row, activity),
       resumed: checkpoint.recovered === 1,
       error: row.state === "failed" ? deepFailure(row.reason) : undefined,
       canRetry: row.state === "failed" && row.failures >= MAX_SAME_FAILURES,

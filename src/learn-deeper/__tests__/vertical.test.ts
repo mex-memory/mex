@@ -88,7 +88,7 @@ it("publishes the current repository name while preserving the old name in the c
   } finally { writer.close(); }
 }, 60_000);
 
-it("quotes the ceiling before any model call, accounts for doc writing and evidence, and saves a private process rule", async () => {
+it("confirms the plan before any model call, accounts for doc writing and evidence, and saves a private process rule", async () => {
   const model = vi.fn<typeof runModel>(async request => runModel({ ...request, __internal: { spawn: (_file, _args, options) => {
     expect(options.env?.GH_TOKEN).toBeUndefined();
     return spawn(process.execPath, ["-e", `process.stdin.resume(); process.stdin.on("end", () => {
@@ -99,8 +99,7 @@ it("quotes the ceiling before any model call, accounts for doc writing and evide
   } } }));
   registerJobKind(createLearnKind({ model }));
   const confirm = vi.fn(async (lines: readonly string[], details: readonly string[] = []) => {
-    expect(details.join("\n")).not.toMatch(/Usage:|tokens of your plan|token ceiling|% of your recorded/u);
-    expect(details.join("\n")).toMatch(/Time: about .+ \(estimated\)/u);
+    expect(details.join("\n")).not.toMatch(/Usage:|ceiling|% of your recorded|Time:|estimate|tokens?/iu);
     expect(lines.join("\n")).toContain("private repo");
     expect(model).not.toHaveBeenCalled();
     return true;

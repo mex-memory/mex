@@ -9,11 +9,10 @@ import { HubRequestError } from "./security.js";
 import { cliTelemetryHome } from "./settings-snapshot.js";
 import { setPolicy } from "../../controls/index.js";
 import { saveLearningAgent } from "../../learn-deeper/queue.js";
-import { ensureBackground, queueJob } from "../../record/background.js";
 import { setSetting } from "../../settings/index.js";
 import { AGENT_MEMORY_KEY, BACKGROUND_KEY, HINT_EXPIRY_KEY, MODEL_CAP_KEY, parseHintExpiryMonths, parseModelCap, WEEKLY_REFRESH_KEY } from "../../settings/values.js";
 import {
-  alwaysOnSetting, captureSetting, checkoutExists, checkoutPower, deepAgentSetting, deliveryPower, generalSettings, privacySettings, repoPower,
+  captureSetting, checkoutExists, checkoutPower, deepAgentSetting, deliveryPower, generalSettings, privacySettings, repoPower,
   sharingSetting, telemetrySetting, weeklyRefreshSetting, type MachineSettings, type SettingsApply,
 } from "./settings-values.js";
 
@@ -109,16 +108,6 @@ export async function applyRecordSetting(
         checkSetting(expected, repoPower(writer, rows.map(row => checkoutPower(writer, row, now, env)), env));
         for (const path of paths) setCheckoutEnabled(writer, path, change.enabled);
         return paths;
-      }
-      case "alwaysOn": {
-        projectCheckout(writer, change.repoId);
-        setPolicy(writer, change.repoId, "learning.alwaysOn", change.enabled, () => checkSetting(expected, alwaysOnSetting(writer, change.repoId, true)));
-        // As `mex config set learning.alwaysOn --project`: rewrite this repo's rule files in the background.
-        for (const checkout of writer.db.prepare("SELECT path FROM checkouts WHERE project_id=?").all(change.repoId)) {
-          queueJob(writer, { kind: "native-files", projectId: change.repoId, manual: true, params: { checkout: String(checkout.path), local: true } });
-        }
-        ensureBackground({ home: writer.location.home, env });
-        return;
       }
       case "deepAgent": {
         projectCheckout(writer, change.repoId);
