@@ -4,7 +4,7 @@
 export const windowsFolderPicker = String.raw`
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -TypeDefinition @'
+Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
@@ -39,6 +39,35 @@ public static class MexFolderPicker {
         void GetDisplayName(uint kind, [MarshalAs(UnmanagedType.LPWStr)] out string path);
     }
 
+    [DllImport("user32.dll")]
+    static extern bool SetForegroundWindow(IntPtr window);
+    [DllImport("user32.dll")]
+    static extern bool SetWindowPos(IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+
+    // The browser owns the last click, so Windows may start the helper
+    // behind it. Raise only our own dialog once its window actually exists.
+    static int ShowPicker(IFileDialog dialog) {
+        using (var timer = new System.Windows.Forms.Timer { Interval = 200 })
+        using (var process = System.Diagnostics.Process.GetCurrentProcess()) {
+            timer.Tick += delegate {
+                const uint KeepBoundsAndShow = 0x01 | 0x02 | 0x40; // SWP_NOSIZE | SWP_NOMOVE | SWP_SHOWWINDOW
+                var topmost = new IntPtr(-1);
+                var notTopmost = new IntPtr(-2);
+                process.Refresh();
+                var picker = process.MainWindowHandle;
+                if (picker == IntPtr.Zero) return;
+                timer.Stop();
+                // A background application cannot assume it can take keyboard focus.
+                // Move only this new dialog to the front and leave it unpinned.
+                SetWindowPos(picker, topmost, 0, 0, 0, 0, KeepBoundsAndShow);
+                SetWindowPos(picker, notTopmost, 0, 0, 0, 0, KeepBoundsAndShow);
+                SetForegroundWindow(picker);
+            };
+            timer.Start();
+            return dialog.Show(IntPtr.Zero);
+        }
+    }
+
     public static string Pick() {
         if (!Environment.UserInteractive) throw new InvalidOperationException();
         var clsid = new Guid("DC1C5A9C-E88A-4DDE-A5A1-60F82A20AEF7");
@@ -51,7 +80,7 @@ public static class MexFolderPicker {
         // The background helper has no visible owner. An invisible WinForms
         // parent hides the shell dialog from the taskbar and Alt+Tab.
         // Let the picker be its own top-level window.
-        int result = dialog.Show(IntPtr.Zero);
+        int result = ShowPicker(dialog);
         if (result == unchecked((int)0x800704C7)) return ""; // Cancel
         Marshal.ThrowExceptionForHR(result);
         IShellItem folder;
