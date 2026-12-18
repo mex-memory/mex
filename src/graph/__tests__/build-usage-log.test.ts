@@ -54,7 +54,7 @@ function rows(root: string): BuildUsageRow[] {
 describe("graph usage log", () => {
   it("does not repeat a skipped graph check at each launch, but retries after an hour or a new graph", async () => {
     const root = fixture();
-    const writer = openRecord();
+    const writer = openRecord({ home: temporary("graph-retry-home-"), isNetwork: () => false });
     try {
       const { id } = writer.register(projectIdentity(root));
       const pointers = join(writer.location.directory, "projects", id, "index", "graph-checkouts");
