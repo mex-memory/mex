@@ -22,7 +22,7 @@ export function analysisResultDetail(run: MachineDeepRun) {
   if (!run.outcome) return "";
   const { sources, trials } = run.outcome;
   return [
-    trials && `${trials.toLocaleString()} live ${trials === 1 ? "rule" : "rules"}`,
+    trials && `${trials.toLocaleString()} ${trials === 1 ? "rule" : "rules"} added automatically`,
     sources && `${sources.toLocaleString()} ${sources === 1 ? "source" : "sources"} read`,
   ].filter(Boolean).join(" · ");
 }

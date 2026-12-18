@@ -456,7 +456,7 @@ for (const [name, run, label] of scenes) {
       await expect(page.getByRole("region", { name: "Rules from this run" })).toHaveCount(0);
     }
     if (name === "finished") {
-      await expect(page.getByText("1 live rule · 25 sources read")).toBeVisible();
+      await expect(page.getByText("1 rule added automatically · 25 sources read")).toBeVisible();
       await expect(page.getByRole("main")).not.toContainText(/not added|weren’t added|Keep names short|Run Deep analysis again/iu);
       const questions = page.getByRole("region", { name: "1 suggestion needs your input" });
       await expect(questions.getByRole("link", { name: /Should queue workers retry a timeout twice.*Review/ })).toHaveAttribute("href", /mx_trial02\?status=proposed$/);
@@ -485,7 +485,7 @@ test("offers review for the three pending suggestions without asking about rejec
   } });
   await open(page, livePath);
   const report = page.getByRole("article", { name: "Deep analysis" });
-  await expect(report.getByText("44 live rules · 887 sources read")).toBeVisible();
+  await expect(report.getByText("44 rules added automatically · 887 sources read")).toBeVisible();
   const review = report.getByRole("region", { name: "3 suggestions need your input" });
   await expect(review.getByRole("link")).toHaveCount(3);
   for (const [index, rule] of pending.entries()) {
@@ -514,7 +514,7 @@ test("keeps internal exclusions out of completed runs and links to the available
   } });
   await open(page, livePath);
   const report = page.getByRole("article", { name: "Deep analysis" });
-  await expect(report.getByText("70 live rules · 125 sources read")).toBeVisible();
+  await expect(report.getByText("70 rules added automatically · 125 sources read")).toBeVisible();
   await expect(report.getByRole("progressbar")).toHaveCount(0);
   await expect(report).not.toContainText(/with gaps|this run has gaps/iu);
   await expect(report.getByText(/Only part of this run’s rule list/)).toBeVisible();

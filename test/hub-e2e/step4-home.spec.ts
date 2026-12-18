@@ -475,7 +475,7 @@ test("G5 G6 L1 L6 M7 shares live action reasons, Stop confirmation and finished-
   data.state = "done";
   await refresh(page, "jobs");
   await expect(page.getByRole("heading", { name: "Deep analysis finished" })).toBeVisible();
-  await expect(page.getByText("30 live rules · 212 sources read")).toBeVisible();
+  await expect(page.getByText("30 rules added automatically · 212 sources read")).toBeVisible();
   await expect(page.getByText("Where these rules would have applied")).toBeVisible();
   await expect(page.getByText("Should every route validate a response body?")).toHaveCount(0);
   await expect(page.getByRole("listitem").filter({ hasText: "abcdef1" })).toContainText(ruleText);
