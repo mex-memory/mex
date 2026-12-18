@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { MachineKnowledgeRulesSchema, type MachineKnowledgeCheckout, type MachineKnowledgeRules, type MachineRuleUpdate } from "@mex/hub-contracts/machine";
+import { automaticCheckoutEnabled } from "../../controls/index.js";
 import { KnowledgeError } from "../../knowledge/contract.js";
 import { currentVerdicts } from "../../knowledge/check.js";
 import { liveSessions } from "../../knowledge/agents-in-use.js";
@@ -8,7 +9,7 @@ import { readBoundedTextFile, containedDirectory } from "../../knowledge/files.j
 import { hasSecret, stripHidden } from "../../knowledge/gates.js";
 import { personalNotes, rebuildNative } from "../../knowledge/native.js";
 import { LOCAL_MANIFEST, readNativeManifest, SHARED_MANIFEST, type NativeWritePreview } from "../../knowledge/native-write.js";
-import { saveRuleScan } from "../../knowledge/rule-cache.js";
+import { readRuleFiles, saveRuleScan } from "../../knowledge/rule-cache.js";
 import { listRepositoryFilesAsync, scanRuleFiles, type ReviewItem } from "../../knowledge/rule-files.js";
 import { fileHash } from "../../knowledge/sections.js";
 import { openRecord } from "../../record/index.js";
@@ -24,7 +25,7 @@ export const RULES_UNAVAILABLE = "Rule files couldn’t be read.";
 type Scope = MachineKnowledgeCheckout & { home: string; cache?: string };
 type Answer = { id: string; revision: string; choice: "1" | "2" };
 export type RulesOperation = { scope: Scope; now: number } & (
-  { action: "read" | "preview" } | { action: "apply"; expected: string; force: boolean; waiting?: boolean } | { action: "answer"; answer: Answer }
+  { action: "read" | "preview" | "refresh" } | { action: "apply"; expected: string; force: boolean; waiting?: boolean } | { action: "answer"; answer: Answer }
 );
 export type RulesResult = { rules: MachineKnowledgeRules } | { update: Omit<MachineRuleUpdate, "revision">; digest: string } | { answer: string };
 
@@ -97,6 +98,40 @@ export async function performRules(operation: RulesOperation): Promise<RulesResu
     staleLine: (item, line) => stale.set(item, line),
   });
   const hashes = new Map(scan.files.map(({ path, hash }) => [path, hash]));
+  // Only the local scan can be refreshed automatically. In particular, an empty
+  // visible diff isn't permission to apply native writes to manifests or Git.
+  const verifySources = () => {
+    for (const [path, hash] of hashes) {
+      if (fileHash(readBoundedTextFile(join(root, path), 256 << 10) ?? "") !== hash) throw changed();
+    }
+  };
+  const signature = (data: typeof scan) => digest([data.files, data.review]);
+  const refreshKey = () => {
+    if (listed.note || unreadable.size) return;
+    const previous = readRuleFiles({ home: location.home, projectId });
+    // Two open worktrees must not keep replacing the same project cache.
+    if (previous && previous.root !== root) return;
+    const key = signature(scan);
+    if (previous ? signature(previous) !== key : scan.files.length > 0) return key;
+  };
+  const saveScan = async () => {
+    if (unreadable.size) return;
+    await withWriter(scope, writer => {
+      writer.db.exec("BEGIN IMMEDIATE");
+      try {
+        if (operation.action !== "refresh" || (automaticCheckoutEnabled(writer, projectId, root, now) && refreshKey())) {
+          verifySources();
+          saveRuleScan(options, root, scan, { writer, projectId });
+        }
+        writer.db.exec("COMMIT");
+      } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
+    });
+  };
+  if (operation.action === "refresh") {
+    if (listed.note || unreadable.size) throw new HubRequestError(503, "RULE_FILES_UNAVAILABLE", "Rule files unavailable", RULES_UNAVAILABLE);
+    await saveScan();
+    return { update: { state: "updated", files: [], agents: [] }, digest: "" };
+  }
   const input = { root, location, projectId, scan, ruleHistory: false, now: date };
   const saved = readAnswers(location, projectId).answers;
   const gaps = ruleConflicts(input).slice(0, 200).map(gap => {
@@ -140,7 +175,7 @@ export async function performRules(operation: RulesOperation): Promise<RulesResu
     });
     const files = [...scan.files.map(({ path }) => ({ path: safe(path), rules: counts.get(path) ?? 0, findings: byPath.get(path) ?? [] })),
       ...[...unreadable].map(path => ({ path: safe(path), unreadable: true, rules: 0, findings: [] }))].slice(0, 200);
-    const rules = { files, generated, conflicts, issue };
+    const rules = { files, generated, conflicts, issue, refreshKey: issue ? undefined : refreshKey() };
     if (Buffer.byteLength(JSON.stringify(rules)) > 512 << 10) throw new Error(RULES_UNAVAILABLE);
     return { rules: MachineKnowledgeRulesSchema.parse(rules) };
   }
@@ -175,7 +210,7 @@ export async function performRules(operation: RulesOperation): Promise<RulesResu
         view = { state: apply && apply.expected !== revision ? "changed" : "preview",
           files: reviewedFiles(root, preview), agents: [],
           ...(apply && apply.expected !== revision && { message: "The files changed. Check the new changes before updating." }) };
-        if (!apply || apply.expected !== revision || view.files.some(file => file.masked)) return false;
+        if (!apply || !view.files.length || apply.expected !== revision || view.files.some(file => file.masked)) return false;
         return true;
       },
       beforeWrite() {
@@ -185,24 +220,21 @@ export async function performRules(operation: RulesOperation): Promise<RulesResu
           throw new Error("waiting");
         }
         registeredKnowledgeCheckout(scope, scope);
-        for (const [path, hash] of hashes) {
-          if (fileHash(readBoundedTextFile(join(root, path), 256 << 10) ?? "") !== hash) throw changed();
-        }
+        verifySources();
       },
     } });
   } catch (error) {
     if (view.state === "waiting") return { update: view, digest: revision };
     throw error;
   }
-  if (apply && view.state === "preview" && !view.files.some(file => file.masked)) {
-    await withWriter(scope, writer => {
-      writer.db.exec("BEGIN IMMEDIATE");
-      try {
-        saveRuleScan(options, root, scan, { writer, projectId });
-        writer.db.exec("COMMIT");
-      } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
-    });
-    view = { state: "updated", files: [], agents: [], message: view.files.length ? "Rule files updated." : "Saved rules refreshed." };
+  if (!view.files.length) {
+    await saveScan();
+    view = { state: "updated", files: [], agents: [], message: unreadable.size
+      ? "No changes to apply. Some instruction files couldn’t be read."
+      : view.state === "changed" ? "The files changed. No updates are needed now." : "Your instruction files are up to date." };
+  } else if (apply && view.state === "preview" && !view.files.some(file => file.masked)) {
+    await saveScan();
+    view = { state: "updated", files: [], agents: [], message: "Rule files updated." };
   }
   return { update: view, digest: revision };
 }

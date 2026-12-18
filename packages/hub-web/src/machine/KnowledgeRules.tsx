@@ -116,22 +116,19 @@ function UpdateCard({ update, pending, act }: {
   const heading = useId();
   const reasonId = useId();
   const waiting = update?.state === "waiting";
-  const reviewing = update?.state === "preview" || update?.state === "changed";
-  const refreshOnly = reviewing && !update.files.length;
+  const reviewing = (update?.state === "preview" || update?.state === "changed") && update.files.length > 0;
   const reason = pending ? "Wait for the current action to finish."
     : reviewing && update.files.some(({ masked }) => masked) ? "A change is hidden. Review it in your editor first." : undefined;
   return <section className={styles.updateCard} aria-labelledby={heading}>
     <div className={styles.updateIntro}>
       <div>
         <h2 id={heading}><RefreshCw aria-hidden />Update rule files</h2>
-        {!waiting && <p role={refreshOnly ? "status" : undefined}>{refreshOnly
-          ? "No file changes needed. You can refresh the instructions mex saved from this folder."
-          : reviewing ? "Review the changes below before saving them to this folder."
+        {!waiting && <p>{reviewing ? "Review the changes below before saving them to this folder."
           : "Preview what mex would write to your agent instructions. The preview leaves your files unchanged."}</p>}
       </div>
       {!waiting && <Button type="button" disabled={Boolean(reason)} focusableWhenDisabled aria-describedby={reason ? reasonId : undefined}
         onClick={() => act(reviewing ? "apply" : "preview", update?.revision)}>
-        {refreshOnly ? "Refresh saved rules" : reviewing ? "Apply update" : "Preview changes"}
+        {reviewing ? "Apply update" : "Preview changes"}
       </Button>}
       {reason && <span className={styles.small} id={reasonId}>{reason}</span>}
     </div>
@@ -157,8 +154,22 @@ function RulesCheckout({ scope, rules, retryRead, writeRules }: {
   const [preview, setPreview] = useState<MachineRuleUpdate>();
   const [expired, setExpired] = useState<string>();
   const [message, setMessage] = useState("");
-  const current = preview?.state === "preview" || preview?.state === "changed" ? preview : rules?.update ?? preview;
+  const current = preview?.state === "waiting" ? rules?.update ?? preview : preview ?? rules?.update;
   const update = expired && current?.revision === expired ? undefined : current;
+
+  // A fresh scan can arrive on opening the tab or after a file changes.
+  // Never turn a background refresh into approval of an outstanding diff.
+  const requested = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (!rules || rules.updatingSince || rules.issue || retryRead || write.pending || update?.state === "waiting") return;
+    if (!rules.refreshKey) { requested.current = undefined; return; }
+    if (requested.current === rules.refreshKey) return;
+    requested.current = rules.refreshKey;
+    void write.run(retry => writeRules({ ...scope, action: "refresh" }, retry), () => {
+      setPreview(previous => previous?.state === "updated" ? undefined : previous);
+    },
+      () => setMessage("Couldn’t refresh your saved instructions. Preview changes to try again."));
+  }, [rules, scope, retryRead, update?.state, write, writeRules]);
 
   function act(action: MachineRuleWrite, done?: () => void) {
     setMessage("");

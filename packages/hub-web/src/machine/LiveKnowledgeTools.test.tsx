@@ -108,12 +108,24 @@ it("separates existing, personal and team files and lets a user restart an expir
   expect(screen.getByRole("button", { name: "Preview changes" })).toBeEnabled();
 });
 
-it("loads Rule files per checkout and posts a revisioned update", async () => {
+it("refreshes a changed scan once without requesting a file update", async () => {
+  const stale = { ...sample("AGENTS.md"), refreshKey: "b".repeat(64) };
+  const { fetch, client } = app(knowledge + "/rule-files", url => {
+    if (url.startsWith(rulesApi + "?")) return Response.json(stale);
+    if (url === rulesApi) return Response.json({ state: "updated", files: [], agents: [] });
+  });
+  const writes = () => fetch.mock.calls.filter(([url]) => url === rulesApi);
+  await waitFor(() => expect(writes()).toHaveLength(1));
+  expectPost(writes()[0][1], { repoId, checkout: path, action: "refresh" });
+  await act(async () => { await client.invalidateQueries({ queryKey: ["knowledge", "rules"] }); });
+  expect(writes()).toHaveLength(1);
+  expect(screen.queryByRole("button", { name: "Apply update" })).toBeNull();
+});
+
+it("finishes an empty preview in one request for the selected checkout", async () => {
   const user = userEvent.setup();
-  const { fetch } = app(knowledge + "/rule-files", (url, init) => {
-    if (url === rulesApi) return Response.json(JSON.parse(String(init?.body)).action === "preview"
-      ? { state: "preview", revision, files: [], agents: [] }
-      : { state: "updated", files: [], agents: [], message: "Saved rules refreshed." });
+  const { fetch } = app(knowledge + "/rule-files", url => {
+    if (url === rulesApi) return Response.json({ state: "updated", files: [], agents: [], message: "Your instruction files are up to date." });
     if (!url.startsWith(rulesApi + "?")) return;
     const scope = new URL(url, window.location.origin).searchParams;
     expect(scope.get("repo")).toBe(repoId);
@@ -125,14 +137,12 @@ it("loads Rule files per checkout and posts a revisioned update", async () => {
   await user.selectOptions(screen.getByRole("combobox", { name: "Checkout" }), worktree);
   expect(await screen.findByText("No rule files found.")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Preview changes" }));
-  expect(await screen.findByText(/No file changes/)).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Apply update" })).toBeNull();
-  await user.click(await screen.findByRole("button", { name: "Refresh saved rules" }));
-  expect(await screen.findByText("Saved rules refreshed.")).toBeVisible();
+  expect(await screen.findByText("Your instruction files are up to date.")).toBeVisible();
+  expect(screen.queryByRole("button", { name: /Apply update|Refresh saved rules/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Preview changes" })).toBeEnabled();
   const writes = fetch.mock.calls.filter(([url]) => url === rulesApi);
-  expect(writes).toHaveLength(2);
+  expect(writes).toHaveLength(1);
   expectPost(writes[0][1], { repoId, checkout: worktree, action: "preview" });
-  expectPost(writes[1][1], { repoId, checkout: worktree, action: "apply", revision });
 });
 
 it("retries a failed read and clears an answer if the rule options change", async () => {

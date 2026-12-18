@@ -1224,6 +1224,7 @@ const ruleUpdate = z.object({
 });
 export const MachineRuleWriteSchema = z.discriminatedUnion("action", [
   MachineKnowledgeCheckoutSchema.extend({ action: z.literal("preview") }),
+  MachineKnowledgeCheckoutSchema.extend({ action: z.literal("refresh") }),
   MachineKnowledgeCheckoutSchema.extend({ action: z.enum(["apply", "now"]), revision: z.string().uuid() }),
   MachineKnowledgeCheckoutSchema.extend({ action: z.literal("answer"), id: z.string().regex(/^[a-f0-9]{24}$/u),
     revision: z.string().regex(/^[a-f0-9]{64}$/u), choice: z.enum(["1", "2"]) }),
@@ -1231,6 +1232,7 @@ export const MachineRuleWriteSchema = z.discriminatedUnion("action", [
 export const MachineRuleUpdateSchema = ruleUpdate;
 export const MachineRuleWriteReplySchema = z.union([ruleUpdate, z.object({ answer: z.string() })]);
 export const MachineKnowledgeRulesSchema = z.object({
+  refreshKey: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
   files: z.array(ruleFile).max(200),
   generated: z.array(z.object({ path: knowledgePathSchema, sharing: z.enum(["shared", "local"]) })),
   conflicts: z.array(z.object({

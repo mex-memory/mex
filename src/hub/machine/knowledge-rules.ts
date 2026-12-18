@@ -127,10 +127,16 @@ export class RuleFilesData {
     const key = keyOf(scope);
     const now = this.now();
 
-    if (request.data.action === "preview") {
-      const result = await this.#run({ action: "preview", scope: target, now });
-      if (!("update" in result)) throw failed();
-      return this.#approve(key, session, result);
+    if (request.data.action === "preview" || request.data.action === "refresh") {
+      if (this.#writes.has(repoId) || this.#waiting.has(key)) throw busy();
+      this.#writes.add(repoId);
+      try {
+        const result = await this.#run({ action: request.data.action, scope: target, now });
+        if (!("update" in result)) throw failed();
+        if (result.update.state === "preview") return this.#approve(key, session, result);
+        this.#snapshots.get(key)?.refresh();
+        return result.update;
+      } finally { this.#writes.delete(repoId); }
     }
     if (request.data.action === "answer") {
       if (this.#writes.has(repoId) || this.#waiting.has(key)) throw busy();
@@ -187,10 +193,7 @@ export class RuleFilesData {
       if (this.#waiting.has(key)) this.#forget(scope.repoId, waitingKey(scope.checkout));
       this.#clearWait(key);
       this.#approvals.delete(approval.view.revision!);
-      // A restart after the files were written leaves nothing to change: that update is done.
-      const finished = approval.session === RESTORED && result.update.state === "changed" && !result.update.files.length;
-      const view = finished ? { state: "updated" as const, files: [], agents: [], message: "Rule files updated." }
-        : result.update.state === "changed" ? this.#approve(key, approval.session, result) : result.update;
+      const view = result.update.state === "changed" ? this.#approve(key, approval.session, result) : result.update;
       this.#publish(key, view);
       this.#refresh();
       return view;
