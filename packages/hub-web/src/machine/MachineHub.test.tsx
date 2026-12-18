@@ -267,7 +267,9 @@ describe("mex dashboard", () => {
     expect(await screen.findByRole("heading", { name: "Project memory for every agent." })).toBeVisible();
     expect(screen.getByText("mex remembers the decisions, conventions and lessons behind your code and brings them into every agent session.")).toBeVisible();
     expect(screen.queryByText(/Found on this computer:|Claude Code|Codex/)).not.toBeInTheDocument();
-    expect(screen.getByText("mex", { selector: "strong" })).toBeVisible();
+    const header = within(screen.getByRole("banner"));
+    expect(header.getByText("mex", { selector: "strong" })).toBeVisible();
+    expect(header.getByRole("button", { name: /^Theme:/ })).toBeVisible();
     await user.click(screen.getByRole("link", { name: "Choose repositories" }));
     expect(window.location.pathname).toBe("/setup/choose");
     expect(await screen.findByRole("heading", { name: "Choose repositories" })).toBeVisible();
