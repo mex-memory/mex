@@ -362,6 +362,13 @@ describe("rescore saved notes", () => {
         tree: { read: async (path: string) => path === "pyproject.toml" ? '[tool.towncrier]\ndirectory = "changes"' : undefined },
         client: { anonymous: false, repo: { host: "github.com" as const, slug: "acme/app" }, graphql: async () => { calls += 1; throw new Error("stop"); } },
       };
+      const stop = new AbortController();
+      await expect(refreshLearnedPractice({ ...input, signal: stop.signal, client: async () => {
+        stop.abort();
+        return input.client;
+      } })).rejects.toThrow();
+      expect(gaps.size).toBe(0);
+      expect(calls).toBe(0);
       await refreshLearnedPractice(input);
       expect(calls).toBeGreaterThan(0);
       expect(gaps.size).toBeGreaterThan(0);
@@ -372,7 +379,9 @@ describe("rescore saved notes", () => {
         verdict: "unchecked", check: { form: "co-change", also: ["**/changes/**"], addedOnly: true },
       });
       const seen = calls;
-      await refreshLearnedPractice(input);
+      let reopened = false;
+      await refreshLearnedPractice({ ...input, client: async () => { reopened = true; return input.client; } });
+      expect(reopened).toBe(false);
       expect(calls).toBe(seen);
     } finally {
       writer.close();

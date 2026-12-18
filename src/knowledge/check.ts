@@ -284,7 +284,9 @@ export function runCheck(options: CheckOptions): CheckReport {
   if (binary) {
     const native = runNative(binary, {
       action: "evaluate", checkout: root, project_id: project.projectId, mex_home: project.location.home,
-      record_directory: project.location.directory, store: !diff && homeExists && existsSync(project.location.hooks), team_only: !!diff,
+      record_directory: project.location.directory, team_only: !!diff,
+      // The first local check can precede the first session. Never provision a store for CI or a standalone repo.
+      store: !diff && homeExists && (project.registered || existsSync(project.location.hooks)),
     });
     report.source = "native";
     const checks = new Map((native.results ?? []).map(r => [r.entry_id, r.checks]));

@@ -1,6 +1,8 @@
 package check
 
 import (
+	"strings"
+
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/graph"
 	"github.com/mex-memory/mex/native/index"
@@ -217,6 +219,32 @@ func (p *LearnedProof) decide(item *entries.Item, rel string) LearnedVerdict {
 	// This includes an old crossing whose exception no longer applies.
 	p.NeedsStage = true
 	return LearnedVerdict{Verdict: res.Verdict, Model: res.Label != "", Result: &res}
+}
+
+// NoteScopes reuses the checkout's lazy index for a person's path-only note.
+// An indexed path must still be a file on disk. Isolate this evidence from
+// learned delivery, its cached results and its per-call evaluation limit.
+func (p *LearnedProof) NoteScopes(note *entries.Entry) Result {
+	unknown := Result{EntryID: note.ID, Verdict: Unknown}
+	if p == nil || note.Learned() || note.Source.Type != "person" || len(note.Checks) == 0 {
+		return unknown
+	}
+	p.ensureIndex()
+	if p.index == nil || p.ev.indexBehindHead() {
+		return unknown
+	}
+	ev := *p.ev
+	ev.deliveryScopes = make(map[string]bool)
+	for _, c := range note.Checks {
+		glob := str(c.Target, "glob")
+		path := strings.TrimSuffix(glob, "/**")
+		if c.Kind != "scope" || c.Role != Supporting || !pathscope.Literal(path) || !safeRelative(path) ||
+			strings.HasPrefix(path, ".") || strings.Contains(path, "/.") || !ev.liveIndexedPath(glob) {
+			return unknown
+		}
+		ev.deliveryScopes[glob] = true
+	}
+	return ev.EvaluateItem(note)
 }
 
 // proveScopes finds one live file for each scope check, the cheapest proof a

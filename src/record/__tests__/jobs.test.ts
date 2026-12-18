@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord, openRecordReadOnly, type RecordWriter, type JobState } from "../index.js";
 import {
-  blockedReason, canTransition, describeJob, enqueueJob, JOB_STATES, JOB_TRANSITIONS, listJobs, recoverInterruptedJobs,
+  blockedReason, canTransition, describeJob, jobTokenDetails, enqueueJob, JOB_STATES, JOB_TRANSITIONS, listJobs, recoverInterruptedJobs,
   registerJobKind, requestJob, requeueReadyJobs, runOneBatch, type BatchResult, type JobRow,
 } from "../jobs.js";
 
@@ -275,7 +275,9 @@ describe("the jobs list", () => {
       expect(text).not.toContain(" tokens");
       expect(text).toContain(`Test batches · repo-a (${join(home, "repo-a")})`);
       const json = JSON.parse(JSON.stringify(items.map(({ id: _id, ...item }) => item)));
-      expect(json[7]).toMatchObject({ position: 8, state: "running", doing: "batch 3 of 10", tokens: { used: 100, estimate: 5000 } });
+      expect(json[7]).toMatchObject({ position: 8, state: "running", doing: "batch 3 of 10", tokens: { used: 100 } });
+      expect(json[7].tokens).toEqual({ used: 100 });
+      expect(jobTokenDetails(items[7]!)).toEqual(["100 tokens"]);
       expect(json[4]).toMatchObject({ state: "done", doing: null });
     } finally { read.close(); }
   });
@@ -283,5 +285,63 @@ describe("the jobs list", () => {
     writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,owner,tokens_used,created_at,updated_at)
       VALUES('j',NULL,'test-machine','running','batch 2 of 3','background:999999:x',0,'2026','2026')`).run();
     expect(listJobs(reader())[0]!.doing).toBe("interrupted; resumes from its last batch when the background process starts again");
+  });
+});
+
+describe("seeding a queued job", () => {
+  const setting = (key: string) => writer.db.prepare("SELECT value FROM settings WHERE scope='seed' AND key=?").get(key) as { value: string } | undefined;
+  const seedRow = (db: import("node:sqlite").DatabaseSync, jobId: string, createdAt: string) =>
+    db.prepare("INSERT INTO settings(scope,key,value) VALUES('seed',?,?)").run(jobId, createdAt);
+
+  it("writes the seed in the insert transaction with the new job's id and time", () => {
+    const projectId = project("seeded");
+    const { job: queued, existing } = enqueueJob(writer, { kind: "test-batches", projectId, seed: seedRow });
+    expect(existing).toBe(false);
+    expect(setting(queued.id)?.value).toBe(queued.created_at);
+  });
+
+  it("rolls the job back with a seed that throws, and skips the seed for a job already open", () => {
+    const projectId = project("refused");
+    expect(() => enqueueJob(writer, { kind: "test-batches", projectId, seed: (db, jobId, createdAt) => {
+      seedRow(db, jobId, createdAt);
+      throw new Error("approval expired");
+    } })).toThrow("approval expired");
+    expect(writer.db.prepare("SELECT count(*) AS n FROM jobs WHERE project_id=?").get(projectId)).toEqual({ n: 0 });
+    expect(writer.db.prepare("SELECT count(*) AS n FROM settings WHERE scope='seed'").get()).toEqual({ n: 0 });
+
+    const first = enqueueJob(writer, { kind: "test-batches", projectId });
+    const seed = vi.fn(seedRow);
+    const again = enqueueJob(writer, { kind: "test-batches", projectId, seed });
+    expect(again).toMatchObject({ existing: true, job: { id: first.job.id } });
+    expect(seed).not.toHaveBeenCalled();
+  });
+
+  it("queueJob passes the seed through and leaves the pending marker only for a queued job", async () => {
+    const { queueJob } = await import("../background.js");
+    const { existsSync, rmSync: remove } = await import("node:fs");
+    const marker = join(writer.location.home, "jobs-pending");
+    remove(marker, { force: true });
+    const projectId = project("queued");
+    expect(() => queueJob(writer, { kind: "test-batches", projectId, seed: () => { throw new Error("stale quote"); } })).toThrow("stale quote");
+    expect(existsSync(marker)).toBe(false);
+    const { job: queued } = queueJob(writer, { kind: "test-batches", projectId, seed: seedRow });
+    expect(setting(queued.id)?.value).toBe(queued.created_at);
+    expect(existsSync(marker)).toBe(true);
+  });
+});
+
+describe("queueing deep analysis", () => {
+  it("clears a skipped offer in the same transaction as the job, and keeps it when the caller's seed refuses", async () => {
+    const { queueLearning, dismissLearning, learningDismissed } = await import("../../learn-deeper/queue.js");
+    const projectId = project("learning");
+    const plan = { checkout: join(home, "learning"), agent: "codex", estimate: 10 } as never;
+    dismissLearning(writer, projectId, "2026-12-01T00:00:00Z");
+    expect(() => queueLearning(writer, projectId, plan, () => { throw new Error("stale quote"); })).toThrow("stale quote");
+    expect(learningDismissed(writer, projectId)).toBe(true);
+    expect(writer.db.prepare("SELECT count(*) AS n FROM jobs WHERE project_id=?").get(projectId)).toEqual({ n: 0 });
+    const seen: string[] = [];
+    const { job: queued } = queueLearning(writer, projectId, plan, (_db, jobId) => { seen.push(jobId); });
+    expect(seen).toEqual([queued.id]);
+    expect(learningDismissed(writer, projectId)).toBe(false);
   });
 });

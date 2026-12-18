@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
+import { Stopped } from "../forge.js";
 import { Gaps } from "../harvest/evidence.js";
 import { reviewedFiles } from "../harvest/forge.js";
 import { commitRegions, RegionReader, reviewRegions, reviewSuggestion } from "../harvest/regions.js";
@@ -187,7 +188,91 @@ it("falls back to alignment on files over 20,000 lines", async () => {
   expect(result.code?.after).toEqual(region(merge, 1, after.slice(0, 17)));
 });
 
-it.each(["github.com", "gitlab.com"] as const)("recovers missing blobs on %s within the historical request budget", async host => {
+it("matches a single unchanged hunk with no flank, but never guesses between repeated copies", async () => {
+  const hunk = "@@ -0,0 +1,1 @@\n+startAdapter();";
+  const single = await review(undefined, ["setup();", "startAdapter();", "stop();"], 1, { hunk });
+  expect(single.actedOn).toBe(false);
+  expect(single.code?.after?.text).toContain("startAdapter();");
+  expect(single.gaps).toEqual([]);
+  const repeated = await review(undefined, ["startAdapter();", "startAdapter();"], 1, { hunk });
+  expect(repeated.code?.after).toBeUndefined();
+  expect(repeated.gaps).toEqual([gap]);
+  const structural = await review(undefined, ["}"], 1, { hunk: "@@ -0,0 +1,1 @@\n+}" });
+  expect(structural.code?.after).toBeUndefined();
+});
+
+it("uses the pinned first parent for an exact left-side hunk after a squash, never a guessed fork point", async () => {
+  const parent = "d".repeat(40), reader = new RegionReader(".");
+  const before = ["openAdapter();", "oldCall();", "closeAdapter();"];
+  const after = ["// main branch", before[0]!, "newCall();", before[2]!];
+  let current = ["// main branch", ...before];
+  vi.spyOn(reader, "git").mockResolvedValue(undefined);
+  vi.spyOn(reader, "read").mockImplementation(async commit => commit === parent ? current : commit === merge ? after : undefined);
+  const where = { path, original, merge, mergeParent: parent, head: merge, side: "LEFT", first: 2, last: 2,
+    hunk: "@@ -1,3 +1,3 @@\n openAdapter();\n-oldCall();\n+newCall();\n closeAdapter();", changedPaths: [path] };
+  const gaps = new Gaps();
+  const result = await reviewRegions(where, reader, gaps);
+  expect(result).toMatchObject({ actedOn: true, code: { before: { commit: parent }, anchor: "oldCall();", after: { commit: merge } } });
+  expect(gaps.list()).toEqual([]);
+  current = [...before, ...before];
+  expect((await reviewRegions(where, reader, gaps)).code).toBeUndefined();
+  expect(gaps.list()).toContain("Some left-side review bases did not match the recorded hunk.");
+  current = ["openAdapter();", "unrelatedCall();", "closeAdapter();"];
+  expect((await reviewRegions(where, reader, gaps)).code).toBeUndefined();
+  expect((await reviewRegions({ ...where, mergeParent: undefined }, reader, gaps)).code).toBeUndefined();
+  expect(gaps.list()).toContain("Some left-side review bases could not be recovered.");
+});
+
+it("matches a left-side comment with a renamed source file only when the source is unique", async () => {
+  const parent = "e".repeat(40), reader = new RegionReader(".");
+  const before = ["openAdapter();", "oldCall();", "closeAdapter();"];
+  const after = ["openAdapter();", "newCall();", "closeAdapter();"];
+  const sources = ["src/old.ts"];
+  vi.spyOn(reader, "git").mockResolvedValue(parent);
+  vi.spyOn(reader, "read").mockImplementation(async (commit, file) => commit === merge ? after : file === path ? undefined : before);
+  vi.spyOn(reader, "absent").mockResolvedValue(true);
+  vi.spyOn(reader, "paths").mockResolvedValue(sources);
+  const where = { path, original, merge, mergeParent: parent, head: merge, side: "LEFT", first: 2, last: 2,
+    hunk: "@@ -1,3 +1,3 @@\n openAdapter();\n-oldCall();\n+newCall();\n closeAdapter();", changedPaths: [path] };
+  expect(await reviewRegions(where, reader, new Gaps())).toMatchObject({
+    actedOn: true, code: { before: { path: "src/old.ts", commit: parent }, after: { path, commit: merge } },
+  });
+  sources.push("src/other.ts");
+  expect((await reviewRegions(where, reader, new Gaps())).code).toBeUndefined();
+});
+
+it("checks renamed files beyond the first twelve and rejects a second match anywhere in the list", async () => {
+  const reader = new RegionReader(".");
+  const before = ["openAdapter();", "oldCall();", "closeAdapter();"];
+  const after = [before[0]!, "newCall();", before[2]!];
+  const changedPaths = Array.from({ length: 18 }, (_, index) => "src/file" + index + ".ts");
+  const matches = new Set([changedPaths.at(-1)!]);
+  vi.spyOn(reader, "read").mockImplementation(async (commit, file) =>
+    commit === original ? before : file === path ? undefined : matches.has(file) ? after : ["somethingElse();"]);
+  vi.spyOn(reader, "absent").mockResolvedValue(true);
+  vi.spyOn(reader, "paths").mockResolvedValue([]);
+  const where = { path, original, merge, head: merge, side: "RIGHT", first: 2, last: 2,
+    hunk: "@@ -1,3 +1,3 @@\n " + before.join("\n "), changedPaths };
+  const gaps = new Gaps();
+  expect((await reviewRegions(where, reader, gaps)).code?.after?.path).toBe(changedPaths.at(-1));
+  expect(gaps.list()).toEqual([]);
+  matches.add(changedPaths[0]!);
+  expect((await reviewRegions(where, reader, gaps)).code?.after).toBeUndefined();
+  expect(gaps.list()).toContain("Some merged review files were unavailable and had no unique rename.");
+});
+
+it("evicts cached blobs without skipping later reads and stops on cancellation", async () => {
+  const reader = new RegionReader(".");
+  const read = vi.spyOn(reader, "git").mockResolvedValue("someCode();");
+  for (let i = 0; i < 110; i++) expect(await reader.read(merge, "file" + i + ".ts")).toEqual(["someCode();"]);
+  await reader.read(merge, "file0.ts");
+  expect(read).toHaveBeenCalledTimes(111);
+  const stop = new AbortController();
+  stop.abort();
+  await expect(new RegionReader(".", undefined, stop.signal).read(merge, path)).rejects.toBeInstanceOf(Stopped);
+});
+
+it.each(["github.com", "gitlab.com"] as const)("recovers missing blobs on %s beyond eight requests while honoring explicit request limits", async host => {
   const dir = mkdtempSync(join(tmpdir(), "mex-review-blobs-"));
   const partial = join(dir, "partial");
   const git = (cwd: string, ...args: string[]) => execFileSync("git", args, {
@@ -243,20 +328,27 @@ it.each(["github.com", "gitlab.com"] as const)("recovers missing blobs on %s wit
       expect(result.code?.after?.text).toContain(`connectSecurely(${i});`);
     }
     expect(get).toHaveBeenCalledTimes(9); // One shared original blob and eight merged blobs.
-    const unread = await reviewFile(files.at(-1)!);
+    const last = await reviewFile(files.at(-1)!);
+    expect(last.code?.after?.text).toContain("connectSecurely(8);");
+    expect(last.actedOn).toBe(true);
+    expect(gaps.list()).toEqual([]);
+    expect(get).toHaveBeenCalledTimes(10);
+
+    const blocked = new RegionReader(partial, reviewedFiles({ repo: { host, slug }, get }, () => false, gaps));
+    const unread = await reviewRegions({ ...where, path: files.at(-1)! }, blocked, gaps);
     expect(unread.code?.before).toBeDefined();
     expect(unread.actedOn).toBe(false);
     expect(unread.code?.after).toBeUndefined();
     expect(gaps.list()).toContain("Some reviewed files exceeded the forge request budget.");
     expect(gaps.list()).toContain("Some merged review files were unavailable and had no unique rename.");
-    expect(get).toHaveBeenCalledTimes(9);
+    expect(get).toHaveBeenCalledTimes(10);
 
     const commitReader = new RegionReader(partial, reviewedFiles({ repo: { host, slug }, get }, () => true, gaps));
     const change = await commitRegions(commitReader, files[0]!, original, merged, gaps);
     expect(change).toMatchObject({ anchor: "connectInsecurely();", after: { commit: merged, text: expect.stringContaining("connectSecurely(0);") } });
 
     const renameLocation = { ...where, path: files[0]!, merge: renamedMerge, head: renamedMerge, changedPaths: [renamed] };
-    const renamedResult = await reviewRegions(renameLocation, commitReader, new Gaps());
+    const renamedResult = await reviewRegions({ ...renameLocation, changedPaths: [] }, commitReader, new Gaps());
     expect(renamedResult).toMatchObject({ actedOn: true, code: { after: { path: renamed } } });
     const unknownBlob = git(dir, "rev-parse", `${renamedMerge}:${files[1]}`);
     const incomplete = new RegionReader(partial, reviewedFiles({

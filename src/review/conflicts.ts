@@ -3,6 +3,7 @@ import { EntrySchema, EntryIdSchema } from "../knowledge/entry.js";
 import type { RecordWriter } from "../record/index.js";
 import type { ReviewReader } from "./state.js";
 import { hash } from "../judge/evidence.js";
+import { claimHash } from "../knowledge/state.js";
 
 export const ConflictItem = z.object({
   entry: EntrySchema,
@@ -12,6 +13,13 @@ export const ConflictItem = z.object({
   conflicts: z.array(z.object({ id: EntryIdSchema, level: z.enum(["personal", "team", "hint"]), revision: z.string() }).strict()).min(1).max(10000),
 }).strict();
 export type StoredConflict = z.infer<typeof ConflictItem>;
+
+export function conflictIdentity({ entry, conflicts, replaces }: StoredConflict) {
+  return hash(JSON.stringify([claimHash(entry.text), entry.mex.kind, [...new Set(entry.mex.scope)].sort(), replaces,
+    conflicts.map(({ id, level, revision }) => JSON.stringify([id, level, revision])).sort()]));
+}
+
+export const conflictDecision = (item: StoredConflict) => "review.conflict.answered." + conflictIdentity(item).slice(7);
 
 const settingKey = (id: string) => `review.conflict.${id}`;
 export function readConflict(reader: ReviewReader, project: string, id: string): StoredConflict | undefined {

@@ -30,7 +30,7 @@ describe("the daily front-door update notice", () => {
     expect(await showUpdateNotice({ readVersion })).toBe(false);
     expect(readVersion).not.toHaveBeenCalled(); expect(existsSync(join(root,".mex"))).toBe(false);
   });
-  it("stays silent for the current or an older release, invalid response or failure", async () => {
+  it("E2 stays silent for the current or an older release, invalid response or failure", async () => {
     const write = vi.fn();
     expect(await showUpdateNotice({ now: 0, readVersion: async () => "0.9.0-beta.1.1", write })).toBe(false);
     expect(await showUpdateNotice({ now: 3*86400000, readVersion: async () => "0.9.0-beta.2", write })).toBe(false);

@@ -426,14 +426,19 @@ function allTypeScriptFiles(): string[] {
  * checks complement this dependency guard: command names are a closed catalog,
  * and no event accepts query text, paths, artifact IDs, or arbitrary properties.
  */
-const TELEMETRY_COMPOSITION_ROOTS = ["src/cli.ts", "src/hub/command.ts"];
+const TELEMETRY_COMPOSITION_ROOTS = ["src/cli.ts"];
 // The machine worker and its existing writer use the counter/reporting layers;
 // neither accepts Wiki arguments. The update notice is a separate bounded
-// network operation at the bare interactive CLI entry point.
-const TELEMETRY_INFRASTRUCTURE_IMPORTS: Readonly<Record<string, string>> = {
-  "src/cli.ts": "src/telemetry/updates.js",
-  "src/record/background.ts": "src/telemetry/reporting.js",
-  "src/record/jobs.ts": "src/telemetry/store.js",
+// network operation at the bare interactive CLI entry point. The terminal and
+// the Hub's Settings page share the on/off switch; Settings also reads the
+// policy and the acknowledged reports. None of these can capture an event.
+const TELEMETRY_INFRASTRUCTURE_IMPORTS: Readonly<Record<string, readonly string[]>> = {
+  "src/cli.ts": ["src/telemetry/updates.js", "src/telemetry/preference.js"],
+  "src/record/background.ts": ["src/telemetry/reporting.js"],
+  "src/record/jobs.ts": ["src/telemetry/store.js"],
+  "src/hub/machine/settings-writes.ts": ["src/telemetry/preference.js"],
+  "src/hub/machine/settings-values.ts": ["src/telemetry/policy.js"],
+  "src/hub/machine/settings-snapshot.ts": ["src/telemetry/store.js"],
 };
 
 function findTelemetryLeaks(path: string, source: string): string[] {
@@ -443,7 +448,7 @@ function findTelemetryLeaks(path: string, source: string): string[] {
   for (const specifier of importSpecifiers(code)) {
     const resolved = resolveSpecifier(path, specifier);
     if (!resolved.startsWith("src/telemetry/") || resolved === "src/telemetry/schema.js") continue;
-    if (TELEMETRY_INFRASTRUCTURE_IMPORTS[path] === resolved) continue;
+    if (TELEMETRY_INFRASTRUCTURE_IMPORTS[path]?.includes(resolved)) continue;
     if (resolved !== "src/telemetry/index.js" || !TELEMETRY_COMPOSITION_ROOTS.includes(path)) {
       violations.push(`${path} imports ${resolved}; telemetry must use the CLI/Hub projection`);
     }
@@ -462,7 +467,8 @@ describe("telemetry keeps Wiki arguments behind the shared projection", () => {
   });
 
   it("checks the real production capture entry points", () => {
-    const callers = FILES.filter((path) => importSpecifiers(withoutComments(read(path)))
+    // Telemetry's own modules are exempt here, as in findTelemetryLeaks.
+    const callers = FILES.filter((path) => !path.startsWith("src/telemetry/") && importSpecifiers(withoutComments(read(path)))
       .some((specifier) => resolveSpecifier(path, specifier) === "src/telemetry/index.js"));
     expect(callers.sort()).toEqual([...TELEMETRY_COMPOSITION_ROOTS].sort());
     expect(read("src/cli.ts")).toContain("createCliTelemetry(captureEvent, flush,");
@@ -806,7 +812,9 @@ describe("no unscoped scaffold writes", () => {
       "src/hooks/shim/launcher.ts": "writes only the hook launcher file under the machine MEX home bin folder, and only when that home exists; never a repo file",
       "src/install/files.ts": "atomically writes byte-rechecked regular files from install, setup and generated-rule journals; callers check ownership and redirected paths are refused",
       "src/install/index.ts": "purges only the resolved machine record/home trees after settings restoration, stopped-background checks and a complete link/junction inspection; never Wiki content",
-      "src/hub/setup/commit.ts": "manages temporary and preserved Git indexes for explicit revision-reviewed setup commits; never edits Wiki content",
+      "src/install/purge-home.ts": "deletes only the resolved MEX home and data folders after a bounded link/junction inspection, and writes the purge-on-exit marker inside that home; never Wiki content",
+      "src/hub/machine/repo-data.ts": "deletes only one repo's index or projects folder inside the MEX home after its jobs stop and a link/junction check; never a repo file",
+      "src/hub/machine/secret.ts": "creates or replaces only the per-home Hub secret (0600) in the MEX home, via temp file plus link or rename; never a repo file",
       "src/config.ts": "writes config.json",
       "src/global-config.ts": "writes the global config and telemetry id",
       "src/events.ts": "appends to events/decisions.jsonl",
@@ -819,7 +827,7 @@ describe("no unscoped scaffold writes", () => {
       "src/review/daily-receipt.ts": "claims one private UTC-day receipt per project in existing local record storage; prunes only bounded, proved regular receipts; never writes repository files or opens a record writer",
       "src/knowledge/native-pending.ts": "removes only the hook's bounded rule-file rebuild requests under the record directory's native-pending folder after queueing them; never a repository file",
       "src/repo-start/refresh.ts": "removes only the hook's bounded refresh requests under the record directory's refresh-pending folder and writes empty per-checkout stamp files under refresh-stamps; never a repository file",
-      "src/knowledge/share.ts": "writes team entries, .mex/config.json, .mex/sources.json and rule files only inside its own temporary share worktree, and on discard deletes only the files it wrote there; never your branch or working tree",
+      "src/knowledge/share.ts": "writes team entries, .mex/config.json, .mex/sources.json and rule files only inside its own temporary share worktree or private preview clone; removes the preview clone after use, and on discard deletes only the files it wrote there; never your branch or working tree",
       "src/knowledge/share-state.ts": "writes and removes only the share.json progress record under the MEX project-data home",
       "src/knowledge/rule-cache.ts": "writes only the derived rule-file scan (rule-files.json) under the MEX project-data home; never a repository file",
       "src/knowledge/enrich.ts": "writes and removes only its own enrich-preview.json under the MEX project-data home; entry changes go through files.ts and the team write path",
@@ -833,7 +841,8 @@ describe("no unscoped scaffold writes", () => {
       "src/file-index/shifts.ts": "writes and removes only line-shift files under the machine record's project index folder; never a repo file",
       "src/working-set/job.ts": "removes and restores only the working-set-pending marker and request files in the machine record directory; never a repo file",
       "src/file-index/store.ts": "writes only immutable index snapshots, their pointers, patterns.json and checkout locators under the machine record directory, and removes snapshots nothing points at; never a repo file",
-      "src/record/background.ts": "writes only the background process's own log, the jobs-pending marker and the lease row in the machine record home; never a repo file",
+      "src/record/background-lease.ts": "writes only the background process's own log, the jobs-pending marker and the lease row in the machine record home; never a repo file",
+      "src/record/backups.ts": "publishes verified daily copies and attempt receipts in the machine record's own backup folder and removes only its own older ones; never a repo file",
       "src/record/hook-checkouts.ts": "writes and removes only the hook checkout mirrors under the machine record directory; never a repo file",
       "src/record/job-kinds.ts": "appends only to the trace file a demo job is given (demo and test runs); never a repo file",
       "src/record/location.ts": "publishes only the machine record location pointer and creates machine/project data directories; never Wiki Markdown",
@@ -841,6 +850,7 @@ describe("no unscoped scaffold writes", () => {
       "src/repo-start/folder.ts": "creates only .mex/project.json (and the .mex folder when absent) in a folder without git that the person turned on, journaled, and removes exactly that on uninstall; never overwrites an existing marker",
       "src/repo-start/offers.ts": "writes only the file MEX_TEST_FAKE_OFFER names, for the test-only fake offer; never a repo file",
       "src/repo-start/facts.ts": "atomically writes only the derived setup facts files (setup.json, recipes.json, code-facts.json) under the machine record's project folder; never a repo file",
+      "src/record/restore.ts": "replaces the machine record with a checked daily copy only on an explicit restore, keeping the replaced files beside it; never a repo file",
       "src/setup/anchor.ts": "edits root tool configs only, never .mex/, and only inside its own markers",
       "src/setup/global-install.ts": "removes only the private temporary npm working directory after the owned global installation finishes",
       "src/setup/headless-population.ts": "creates and removes only its own byte-exact Cursor permission file while background sessions run; never a user's file",

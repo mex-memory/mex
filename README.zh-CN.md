@@ -21,7 +21,7 @@
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
 [![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
 
-[安装](#install) · [你能得到什么](#what-you-get) · [实际效果](#see-it-work) · [工作原理](#how-it-works) · [命令](#everyday-commands) · [团队](#working-with-a-team) · [常见问题](#faq) · [从 0.8 升级](#upgrading-from-08)
+[安装](#install) · [你能得到什么](#what-you-get) · [实际效果](#see-it-work) · [工作原理](#how-it-works) · [命令](#everyday-commands) · [交接](#handoffs) · [常见问题](#faq) · [从 0.8 升级](#upgrading-from-08)
 
 </div>
 
@@ -85,11 +85,9 @@ mex note "Dates are stored in UTC because the reports job compares them across r
 <a id="how-it-works"></a>
 ## 工作原理
 
-<p align="center"><img src="docs/diagrams/readme/how-it-works.png" alt="你把一条笔记告诉 MEX 一次，代码发生变化，下一个 Claude Code 或 Codex 会话只会得到仍然成立的笔记。团队通过经过审查的 git 分支共享笔记。" width="1000"></p>
-
 - **你的笔记留在你的机器上。** 每条笔记都会对照代码检查，被代码证伪的笔记会被扣下。
 - **每个新会话都会得到仍然成立的笔记**，通过 Claude Code 和 Codex 自己的钩子和规则文件送达。即使 MEX 出错，你的会话也照常进行、不受影响。
-- **MEX 从不编辑你的 `CLAUDE.md` 或 `AGENTS.md`。** 它自己的规则文件在你共享之前都被 git 忽略（见[常见问题](#faq)）。
+- **MEX 从不编辑你的 `CLAUDE.md` 或 `AGENTS.md`。** 它自己的规则文件默认被 git 忽略（见[常见问题](#faq)）。
 
 <a id="everyday-commands"></a>
 ## 常用命令
@@ -103,7 +101,6 @@ mex note "Dates are stored in UTC because the reports job compares them across r
 | `mex check` | 检查哪些笔记仍然成立。只读，不用 AI。 |
 | `mex check --diff <base>` | 对一个分支做同样的检查，用于 pre-push 或 CI。不存储任何内容。 |
 | `mex edit` · `mex wrong` · `mex forget` | 修正一条笔记、撤下一条错误的笔记（保留原因），或删掉它。 |
-| `mex share` | 预览在新的 git 分支上共享你的笔记和规则文件。 |
 | `mex handoff "<line>"` | 给这个分支上的下一个人留一份交接。 |
 | `mex doctor` | MEX 在这里做什么，以及它记录到的每个问题的解决办法。 |
 | `mex off` · `mex on` | 在这个仓库关闭或开启 MEX（`--all` 作用于所有仓库，`--for 2h` 暂停）。 |
@@ -115,41 +112,8 @@ mex note "Dates are stored in UTC because the reports job compares them across r
 
 每个会话都会请智能体用 `mex note` 记下你说出的长期有效的事实、规则或决定。智能体会像对待其他命令一样请你批准这个命令，MEX 不会预先批准它。智能体保存的笔记会标为 `[Claude Code noted, …]` 或 `[Codex noted, …]`，直到你用 `mex edit` 修改它们。想直接保存你自己的原话，在会话里输入 `mex note: …`。
 
-<a id="working-with-a-team"></a>
-## 团队协作
-
-在你共享之前，笔记都是个人的。共享就是一个像代码一样审查的 git 分支：
-
-```sh
-mex share                               # 预览：一个包含你的笔记和规则文件的新分支
-mex share --apply --expect <rev>        # 创建你预览过的分支
-mex share --apply --expect <rev> --pr   # 同时推送并发起 pull request
-```
-
-你当前的分支不受影响，不加 `--pr` 就不会推送任何内容。每条共享的笔记在 PR 中是一个 Markdown 文件：
-
-```markdown
-<!-- .mex/learned/mx_f5a7ede674674894feeb10b3.md -->
----
-mex:
-  id: mx_f5a7ede674674894feeb10b3
-  kind: rule
-  scope:
-    - "**"
-  source:
-    type: person
-    ref: mex note 2026-11-18
-    quote: apps/api tests use mocha, not jest, despite the root jest.config.js
-  evidence: person
-  one_line: apps/api tests use mocha, not jest, despite the root jest.config.js
-  checks: []
-  status: active
-  created: 2026-11-18
----
-apps/api tests use mocha, not jest, despite the root jest.config.js
-```
-
-带检查的笔记还会列出它对照检查过的内容及文件哈希。MEX 在初始化时找到的测试和构建命令也以同样方式共享，每条一个文件。同一个 PR 还包含生成的规则文件：`.claude/rules/mex.md`；对已有自己 `AGENTS.md` 的文件夹，生成 `.claude/rules/mex-area-*.md`；对其他需要命令的文件夹，各生成一个新的 `AGENTS.md`。它还包含 `.mex/config.json`、`.mex/sources.json` 和 `.mex/native.json`。合并之后，队友的 Claude Code 或 Codex 会话就会得到团队笔记。每台机器各自保留自己的数据库。
+<a id="handoffs"></a>
+## 交接
 
 `mex handoff` 给这个分支上的下一个人留下：
 - 分支；
@@ -162,7 +126,7 @@ apps/api tests use mocha, not jest, despite the root jest.config.js
 
 ## 隐私、遥测与费用
 
-- **你的笔记留在你的机器上**，直到你通过经过审查的 git 分支共享它们。MEX 没有托管服务，不需要 MEX 账号或 API 密钥。
+- **你的个人笔记保存在本机。** MEX 没有托管服务，不需要 MEX 账号或 API 密钥。
 - **遥测默认开启。** MEX 发送匿名的使用计数：从不包含代码、文件路径、提示词或仓库名。用 `mex telemetry off` 或 `DO_NOT_TRACK=1` 关闭，用 `mex telemetry inspect` 查看发送的内容。详情：[TELEMETRY.md](TELEMETRY.md)。
 - **费用：** `mex` 和首屏都是 $0。一些后台工作（比如重新检查笔记）会在你自己的套餐内使用智能体最小的模型，并受 MEX 强制执行的上限约束。`mex doctor` 显示本周的用量。从你输入的内容中学习默认**关闭**，直到你运行 `mex config set learning.statements on`。
 
@@ -176,7 +140,7 @@ apps/api tests use mocha, not jest, despite the root jest.config.js
 - **它生成的规则文件**，如上所述。git 通过 `.git/info/exclude` 中的一个 MEX 区块忽略它们。
 - **`.mex/` 下的本地文件**，同样被忽略。
 
-在你运行 `mex share` 之前，什么都不会被跟踪；`mex share` 会在新分支上提交 `.mex/learned/*.md`、生成的规则文件，以及 `.mex/config.json`、`sources.json` 和 `native.json`。`mex handoff` 写入 `.mex/handoffs/`，由你提交。你的笔记和 MEX 的数据库保存在仓库之外的 MEX 主目录中。
+MEX 仍可读取 `.mex/learned/` 中已有的仓库笔记。`mex handoff` 写入 `.mex/handoffs/`，由你提交。你的笔记和 MEX 的数据库保存在仓库之外的 MEX 主目录中。
 
 **Hub、Wiki 和 MCP 去哪了？**
 它们不在这个 beta 里。重建的 Hub 计划在 0.9.0 推出，beta 没有 MCP 服务器。MEX 0.8.5 仍在 npm 的 `latest` 标签上，见它的 [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md)。在 0.8 的仓库里，`mex hub` 仍会打开你的 0.8 页面。
@@ -193,7 +157,7 @@ apps/api tests use mocha, not jest, despite the root jest.config.js
 
 - **从历史中学习：** 从 pull request、代码审查、CI 和提交历史中提炼笔记，而不只是来自你说的话。
 - **更深入的检查：** 对照代码的含义检查笔记，从 TypeScript 开始，从而发现更多过时的笔记。
-- **Hub：** 用于查看你和团队笔记的本地界面。
+- **Hub** 提供本地界面，方便你查看个人笔记和仓库笔记。
 - **更多智能体：** 在 Claude Code 和 Codex 之外，支持 Cursor 等。
 
 <a id="upgrading-from-08"></a>

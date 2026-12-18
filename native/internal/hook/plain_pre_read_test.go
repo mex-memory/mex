@@ -149,7 +149,7 @@ func TestSlowHandoffPreservesStep(t *testing.T) {
 		Budget:   350 * time.Millisecond,
 		SlowMark: time.Millisecond,
 		Slow:     a.Slow,
-		Note: func(d, agent, event, step string) {
+		Note: func(d, agent, event, step string, _ *rapid.Activity) {
 			// Consume the callback registered by the full command on handoff.
 			if <-a.Reporter != nil && d == h.mex && agent == "claude-code" && event == "PreToolUse" {
 				forced <- step

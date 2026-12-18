@@ -1,0 +1,363 @@
+import { AxeBuilder } from "@axe-core/playwright";
+import { expect, test } from "@playwright/test";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { freePort, signIn, stop } from "./live-mex.js";
+
+const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
+
+function removeTestHome(root: string) {
+  // Windows can hold the child’s working directory briefly after process exit.
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+}
+
+test("B2 opens mex, keeps bookmarks signed in across restarts, and rejects a used link", async ({ page, browser }) => {
+  const root = mkdtempSync(join(tmpdir(), "mex-machine-hub-e2e-"));
+  const env = {
+    ...process.env,
+    ...isolatedHome(root),
+    MEX_BACKGROUND: "",
+    MEX_TELEMETRY: "0",
+    MEX_OFF: "0",
+    DO_NOT_TRACK: "1",
+    GIT_CEILING_DIRECTORIES: root,
+    GIT_CONFIG_GLOBAL: join(root, "empty-gitconfig"),
+    GIT_CONFIG_NOSYSTEM: "1",
+    MEX_HOOK_BINARY: join(root, "missing-evaluator"),
+  };
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+
+  try {
+    writeFileSync(env.GIT_CONFIG_GLOBAL, "");
+    registerRepo(root, "alder", env);
+    registerRepo(root, "birch", env);
+    const port = await freePort();
+    hub = await startHub(root, env, port);
+    const usedLink = hub.link;
+    const origin = new URL(usedLink).origin;
+    expect(origin).toBe(`http://127.0.0.1:${port}`);
+
+    const pageErrors: string[] = [];
+    page.on("pageerror", (error) => pageErrors.push(error.message));
+    await page.goto(usedLink);
+    const switcher = page.getByRole("button", { name: /^Repo switcher:/u });
+    await expect(page.getByRole("heading", { name: "Workspace", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
+    await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();
+    await expect(page).toHaveURL(`${origin}/`);
+    await switcher.click();
+    const repos = page.getByRole("menu");
+    await expect(repos.getByRole("menuitem")).toHaveText([/Workspace/, "alder", "birch", /Add repo/]);
+    await page.keyboard.press("Escape");
+    const logo = page.locator('img[src*="mex-mascot"]:visible');
+    await expect(logo).toBeVisible();
+    await expect.poll(() => logo.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    await expect(page.getByText("Running from this terminal. Closing it stops mex’s page.")).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+    await page.setViewportSize({ width: 360, height: 780 });
+    await expect(page.getByRole("link", { name: "Home" })).toBeHidden();
+    const menu = page.getByRole("button", { name: "Open menu" });
+    await menu.focus();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(switcher).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(menu).toBeFocused();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+
+    await menu.click();
+    await switcher.click();
+    await repos.getByRole("menuitem", { name: "birch" }).click();
+    await expect(page).toHaveURL(/\/repos\/g-[a-f0-9]{24}$/);
+    const repoName = page.getByRole("heading", { level: 1, name: "birch", exact: true });
+    await expect(repoName).toBeVisible();
+    expect(await repoName.locator("code").evaluate((code) => getComputedStyle(code).fontFamily)).toContain("IBM Plex Mono");
+    await page.reload();
+    await expect(repoName).toBeVisible();
+
+    writeFileSync(join(root, "birch", "AGENTS.md"), "# Testing\n\nKeep fixtures local to the feature.\n");
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole("link", { name: "Knowledge", exact: true }).click();
+    const rulesResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/knowledge/rules");
+    await page.getByRole("link", { name: "Rule files" }).click();
+    expect((await rulesResponse).status()).toBe(200);
+    await expect(page.getByRole("table", { name: "Rule files" })).toContainText("AGENTS.md");
+    await expect(page.getByRole("row", { name: /AGENTS.md/u })).toContainText("Agrees with mex");
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+    const briefResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/knowledge/brief");
+    await page.getByRole("navigation", { name: "Knowledge" }).getByRole("link", { name: "Brief preview" }).click();
+    const brief = page.getByRole("main");
+    expect((await briefResponse).status()).toBe(424);
+    await expect(brief.getByRole("alert")).toHaveText("The native check evaluator is missing. Reinstall mex or set MEX_HOOK_BINARY.");
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+    await stop(hub.child);
+    hub = await startHub(root, env, port);
+    expect(new URL(hub.link).origin).toBe(origin);
+    await page.goto(`${origin}/`);
+    await expect(page.getByRole("heading", { name: "Workspace", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
+    await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();
+    await expect(switcher).toHaveAccessibleName("Repo switcher: Workspace");
+    expect(pageErrors).toEqual([]);
+
+    const freshContext = await browser.newContext();
+    try {
+      const freshPage = await freshContext.newPage();
+      await freshPage.goto(usedLink);
+      await expect(freshPage.getByRole("heading", { name: "Open mex from the terminal" })).toBeVisible();
+      await expect(freshPage.getByText("That sign-in link was already used or has expired.")).toBeVisible();
+      await expect(freshPage).toHaveURL(`${origin}/`);
+      expect((await new AxeBuilder({ page: freshPage }).analyze()).violations).toEqual([]);
+    } finally {
+      await freshContext.close();
+    }
+  } finally {
+    try { if (hub) await stop(hub.child); }
+    finally { removeTestHome(root); }
+  }
+});
+
+test("reads every main page from a real empty mex home with no accessibility violations", async ({ page }) => {
+  const root = mkdtempSync(join(tmpdir(), "mex-empty-hub-e2e-"));
+  const env = {
+    ...process.env, ...isolatedHome(root), MEX_BACKGROUND: "", MEX_TELEMETRY: "0", MEX_OFF: "0", DO_NOT_TRACK: "1",
+    PATH: join(root, "empty-bin"),
+    COPILOT_HOME: join(root, "copilot"), XDG_CONFIG_HOME: join(root, "config"),
+  };
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+  try {
+    hub = await startHub(root, env, await freePort());
+    const outbound: string[] = [];
+    const fonts: string[] = [];
+    const origin = new URL(hub.link).origin;
+    await page.route("**/*", (route) => {
+      const request = route.request();
+      if (new URL(request.url()).origin !== origin) {
+        outbound.push(request.url());
+        return route.abort("internetdisconnected");
+      }
+      if (request.resourceType() === "font") fonts.push(request.url());
+      return route.continue();
+    });
+    await page.goto(hub.link);
+    await expect(page.getByRole("heading", { name: "Project memory for every agent." })).toBeVisible();
+    await expect(page.getByText("Found on this computer:")).toHaveCount(0);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    const capabilities = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/setup/candidates");
+    await page.getByRole("link", { name: "Choose repositories" }).click();
+    await expect(page).toHaveURL(`${origin}/setup/choose`);
+    await expect(page.getByRole("heading", { name: "Choose repositories" })).toBeVisible();
+    await expect(page.getByText(/No repos from recent sessions yet/)).toBeVisible();
+    const { nativePicker } = await (await capabilities).json();
+    if (nativePicker) {
+      await expect(page.getByRole("button", { name: "Browse…" })).toBeEnabled();
+      await expect(page.getByRole("region", { name: "Folder browser" })).toHaveCount(0);
+    } else {
+      await expect(page.getByRole("region", { name: "Folder browser" })).toBeVisible();
+    }
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+    await page.goto(`${origin}/activity/jobs`);
+    await expect(page.getByRole("heading", { name: "Activity", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByText("No jobs to show.")).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.getByRole("link", { name: "Knowledge", exact: true }).click();
+    await page.getByRole("link", { name: "Review", exact: true }).click();
+    await expect(page).toHaveURL(`${origin}/knowledge/review`);
+    await expect(page.getByRole("heading", { name: "Nothing to review.", exact: true })).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.getByRole("link", { name: "Knowledge", exact: true }).click();
+    await expect(page).toHaveURL(`${origin}/knowledge`);
+    await expect(page.getByRole("heading", { name: "Knowledge", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByText("Set up a repo to see its commands, rules and notes.")).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+    await page.getByRole("link", { name: "Rule files" }).click();
+    await expect(page.getByRole("heading", { name: "Knowledge", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByText("Add a repo to see its rule files.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Add a repo", exact: true })).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.getByRole("navigation", { name: "Knowledge" }).getByRole("link", { name: "Brief preview" }).click();
+    await expect(page.getByText("Add a repo to preview its brief.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Add a repo", exact: true })).toBeVisible();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "Agents", exact: true }).click();
+    await expect(page).toHaveURL(`${origin}/settings/agents`);
+    const claude = page.getByRole("article", { name: "Claude Code" });
+    await expect(claude.getByText("Not installed", { exact: true })).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await expect(page.getByRole("region", { name: "Other agents" }).getByRole("listitem")).toHaveCount(7);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    // An agent that isn't installed has nothing to detail; it offers Check again instead.
+    await expect(claude.getByRole("link", { name: "Details for Claude Code" })).toHaveCount(0);
+    await expect(claude.getByRole("button", { name: "Check again" })).toBeEnabled();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await expect(page).toHaveURL(`${origin}/settings/general`);
+    const limit = page.getByRole("radiogroup", { name: "Limit for mex’s own AI use" });
+    await limit.getByRole("radio", { name: "5%" }).click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(limit.getByRole("radio", { name: "5%" })).toBeChecked();
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    const tabs = page.getByRole("navigation", { name: "Settings", exact: true });
+    await tabs.getByRole("link", { name: "Privacy" }).click();
+    await expect(page.getByRole("switch", { name: "Anonymous usage stats" })).toHaveAttribute("aria-disabled", "true");
+    await tabs.getByRole("link", { name: "Storage" }).click();
+    await expect(page.getByRole("region", { name: /used by mex$/u })).toBeVisible();
+    await tabs.getByRole("link", { name: "Health" }).click();
+    await expect(page.getByRole("region", { name: "Checks" })).toContainText("Its database reads and writes fine");
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await tabs.getByRole("link", { name: "Uninstall" }).click();
+    await page.getByRole("button", { name: "See every change" }).click();
+    const uninstall = page.getByRole("dialog", { name: "Uninstall preview" });
+    await expect(uninstall.getByText("No installation changes to undo.")).toBeVisible();
+    await expect(uninstall).toHaveCSS("opacity", "1");
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    expect(outbound).toEqual([]);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    expect(fonts.some(url => /\/assets\/[^/]+-[A-Za-z0-9_-]+\.woff2$/u.test(url))).toBe(true);
+  } finally {
+    try { if (hub) await stop(hub.child); }
+    finally { removeTestHome(root); }
+  }
+});
+
+test("R1 R5 R9 finds first-install session repos through the production routes and opens a real junction or link", async ({ page }) => {
+  // Keep the disposable repo outside the OS temp directories, which the
+  // suggestions intentionally omit. Windows uses a real directory junction.
+  const results = fileURLToPath(new URL("../../test-results/", import.meta.url));
+  mkdirSync(results, { recursive: true });
+  const root = realpathSync(mkdtempSync(join(results, "mex-first-session-")));
+  const env = {
+    ...streamEnvironment(root), GIT_CEILING_DIRECTORIES: root,
+    TMPDIR: join(root, "os-temp"), TEMP: join(root, "os-temp"), TMP: join(root, "os-temp"),
+  };
+  const repo = join(root, "session-repo");
+  const nested = join(repo, "src");
+  const alias = join(root, "link-to-repo");
+  const transcripts = join(root, "claude", "projects", "opaque-folder");
+  const canary = "MEX_FIXTURE_TRANSCRIPT_CONTENT_MUST_STAY_PRIVATE";
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+  const logs: string[] = [];
+  page.on("console", message => logs.push(message.text()));
+  try {
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(env.TMPDIR);
+    execFileSync("git", ["-C", repo, "init", "-q"], { env, timeout: 5000, windowsHide: true });
+    symlinkSync(repo, alias, process.platform === "win32" ? "junction" : "dir");
+    mkdirSync(transcripts, { recursive: true });
+    writeFileSync(join(transcripts, "made-up.jsonl"), JSON.stringify({
+      type: "user", cwd: nested, entrypoint: "cli", message: { content: canary },
+    }) + "\n");
+    hub = await startHub(root, env, await freePort());
+    for (const stream of [hub.child.stdout, hub.child.stderr]) stream?.on("data", chunk => logs.push(String(chunk)));
+    await page.goto(hub.link);
+    const suggestions = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/setup/candidates");
+    await page.getByRole("link", { name: "Choose repositories" }).click();
+    const response = await suggestions;
+    expect(response.status()).toBe(200);
+    expect(await response.text()).not.toContain(canary);
+    expect(await response.json()).toMatchObject({ candidates: [{ path: repo, agents: [{ agent: "claude-code" }] }] });
+    const row = page.getByRole("checkbox", { name: /session-repo.*Claude Code/ });
+    await expect(row).toBeVisible();
+    await expect(row).not.toBeChecked();
+    await page.getByRole("textbox", { name: "Folder path" }).fill(alias);
+    await page.getByRole("button", { name: "Add path" }).click();
+    await expect(row).toBeChecked();
+    expect(logs.join("\n")).not.toContain(canary);
+  } finally {
+    try { if (hub) await stop(hub.child); }
+    finally { removeTestHome(root); }
+  }
+});
+
+test("recovers after an interrupted stream and recognizes when the listener stops", async ({ page }) => {
+  const root = mkdtempSync(join(tmpdir(), "mex-stream-reconnect-"));
+  const env = streamEnvironment(root);
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+  try {
+    hub = await startHub(root, env, await freePort());
+    let restored = false;
+    let refreshed = 0;
+    page.on("request", (request) => {
+      if (restored && new URL(request.url()).pathname === "/api/v1/agents") refreshed++;
+    });
+    await page.route("**/api/v1/events", route => restored ? route.continue() : route.fulfill({
+      status: 200, contentType: "text/event-stream", body: "retry: 200\n\n",
+    }));
+    await page.goto(hub.link);
+    await expect(page.getByText(/^Reconnecting to mex…/u)).toBeVisible();
+
+    restored = true;
+    await expect.poll(() => refreshed).toBeGreaterThan(0);
+    await expect(page.getByText(/^Reconnecting to mex…/u)).toBeHidden();
+    await stop(hub.child);
+    await expect(page.getByText(/mex stopped running/u)).toBeVisible({ timeout: 10_000 });
+  } finally {
+    try { if (hub) await stop(hub.child); }
+    finally { removeTestHome(root); }
+  }
+});
+
+test("polls a reachable dashboard when only the event stream is blocked", async ({ page }) => {
+  const root = mkdtempSync(join(tmpdir(), "mex-stream-blocked-"));
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+  try {
+    hub = await startHub(root, streamEnvironment(root), await freePort());
+    await page.route("**/api/v1/events", route => route.abort("blockedbyclient"));
+    await page.goto(hub.link);
+    await expect(page.getByRole("heading", { name: "Project memory for every agent." })).toBeVisible();
+    await expect(page.getByText(/Live updates are off/iu)).toBeVisible({ timeout: 15_000 });
+    const poll = await page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/agents" && response.ok());
+    expect(poll.status()).toBe(200);
+    await expect(page.getByText(/mex stopped running/u)).toBeHidden();
+  } finally {
+    try { if (hub) await stop(hub.child); }
+    finally { removeTestHome(root); }
+  }
+});
+
+function streamEnvironment(root: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env, ...isolatedHome(root), MEX_BACKGROUND: "", MEX_TELEMETRY: "0", MEX_OFF: "0", MEX_OFFLINE: "1", DO_NOT_TRACK: "1",
+  };
+}
+
+
+function isolatedHome(root: string): NodeJS.ProcessEnv {
+  return {
+    HOME: root, USERPROFILE: root, MEX_HOME: join(root, "home"),
+    CLAUDE_CONFIG_DIR: join(root, "claude"), CODEX_HOME: join(root, "codex"),
+  };
+}
+
+function registerRepo(root: string, name: string, env: NodeJS.ProcessEnv) {
+  const cwd = join(root, name);
+  mkdirSync(cwd);
+  const git = (args: string[]) => execFileSync("git", args, { cwd, env, timeout: 5_000, windowsHide: true });
+  git(["init", "--quiet"]);
+  git(["-c", "user.name=MEX Test", "-c", "user.email=mex@example.test", "-c", "commit.gpgsign=false",
+    "commit", "--quiet", "--allow-empty", "-m", `Create ${name}`]);
+  execFileSync(process.execPath, [cli, "index", "status", "--json"], { cwd, env, timeout: 10_000, windowsHide: true });
+}
+
+async function startHub(root: string, env: NodeJS.ProcessEnv, port: number) {
+  const child = spawn(process.execPath, [cli, "hub", "--foreground", "--no-open", "--port", String(port)], {
+    cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+  });
+  try {
+    return { child, link: await signIn(child, 10_000) };
+  } catch (error) {
+    await stop(child);
+    throw error;
+  }
+}

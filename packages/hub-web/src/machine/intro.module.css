@@ -1,0 +1,145 @@
+.intro {
+  --ground: #fcfcfd;
+  --ink: #19191b;
+  --copy: #56565d;
+  --copper: #a84419;
+  --rim: #cb5821;
+  --shine: #ed8a4d;
+  --bronze: #b74812;
+  --strand: #c77c51;
+  --fade: #efd7c7;
+  --inset: max(14vw, 50vw - 550px);
+  position: relative;
+  background: var(--ground);
+  color: var(--ink);
+}
+
+:global([data-theme="dark"]) .intro {
+  --ground: #121214;
+  --ink: #f4f3f1;
+  --copy: #bcbcc2;
+  --copper: #b25526;
+  --rim: #ee904e;
+  --shine: #ffdead;
+  --bronze: #fe9153;
+  --strand: #854628;
+  --fade: #391f15;
+}
+
+.header {
+  position: absolute;
+  inset: clamp(24px, 3.6svh, 42px) var(--inset) auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  z-index: 1;
+}
+.header > div { gap: 8px; color: inherit; font-size: 22px; letter-spacing: -.05em; }
+.header img { width: 36px; height: 36px; margin-bottom: -7px; }
+.header button { width: 36px; height: 36px; border: none; color: var(--muted-foreground); }
+.header button svg { width: 18px; height: 18px; }
+
+.main {
+  isolation: isolate;
+  overflow: clip;
+  min-height: 100dvh;
+  display: grid;
+  align-content: center;
+  padding-block: 90px;
+}
+.main:focus { outline: none; }
+.notices, .start {
+  width: min(42vw, 500px);
+  min-width: 0;
+  margin-left: var(--inset);
+  overflow-wrap: anywhere;
+}
+.notices > :not(:empty) { margin-bottom: 24px; }
+/* Connection and folder notices move the copy and the illustration together. */
+.welcome { position: relative; }
+.start { padding-bottom: min(1vw, 16px); }
+.start h1 {
+  font-size: clamp(44px, 4.28vw, 68px);
+  letter-spacing: -.048em;
+  line-height: 1.072;
+  font-weight: 505;
+  text-wrap: balance;
+  margin: 0;
+}
+.description {
+  color: var(--copy);
+  font-size: clamp(16px, 1.19vw, 18px);
+  line-height: 1.57;
+  margin: 23px 0 0;
+  max-width: 24em;
+  text-wrap: balance;
+  letter-spacing: -.012em;
+}
+.choose {
+  display: inline-flex;
+  align-items: center;
+  gap: 15px;
+  margin-top: 31px;
+  padding: 10px 17px;
+  min-height: 43px;
+  font-size: 14px;
+  letter-spacing: -.021em;
+  font-weight: 560;
+  border-radius: 8px;
+  text-decoration: none;
+  color: var(--ground);
+  background: var(--ink);
+}
+.choose svg { width: 16px; height: 16px; }
+.choose:hover { background: var(--primary-hover); }
+
+/* The knot is anchored by its center. Its open ends extend outside the SVG
+   and fade out below the action, clipped only by the edge of the page. */
+.art {
+  position: absolute;
+  z-index: -1;
+  pointer-events: none;
+  top: 50%;
+  left: min(73%, 50% + 350px);
+  width: min(50vw, clamp(400px, 87svh, 664px));
+  transform: translate(-50%, -50%);
+}
+.art svg { display: block; width: 100%; overflow: visible; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .choose svg { transition: transform .18s ease-out; }
+  .choose:hover svg { transform: translateX(2px); }
+}
+@media (max-width: 1200px) {
+  .intro { --inset: 9vw; }
+  .start h1 { font-size: 4.65vw; }
+  .art { left: 72%; top: calc(50% + 1svh); width: min(48vw, 85svh); }
+}
+@media (max-width: 960px) {
+  .intro { --inset: 7vw; }
+  .notices, .start { width: 44vw; }
+  .start h1 { font-size: 4.9vw; }
+  .description { font-size: 15px; max-width: 22em; }
+  .art { left: 74%; top: calc(50% + 4svh); width: min(49vw, 80svh); }
+}
+@media (max-width: 760px) {
+  .intro { --inset: max(24px, 50vw - 215px); }
+  .header { top: 16px; }
+  .header > div { font-size: 20px; }
+  .header img { width: 32px; height: 32px; }
+  .header button { width: 44px; height: 44px; }
+  .main { display: block; padding: clamp(96px, 16svh, 155px) 0 0; }
+  .notices, .start { width: auto; margin-inline: var(--inset); }
+  .start { padding-bottom: 0; }
+  .start h1 { font-size: clamp(32px, 10vw, 46px); }
+  .description { margin-top: 18px; max-width: 100%; text-wrap: pretty; }
+  .choose { margin-top: 24px; }
+  .art {
+    position: relative;
+    top: auto;
+    left: 59%;
+    width: min(82vw, 45svh, 405px);
+    margin-top: 24px;
+    transform: translateX(-50%);
+  }
+}

@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto";
-import { associatedWriter, object, positive, rows, SourceError } from "../forge.js";
+import { associatedWriter, object, positive, SourceError } from "../forge.js";
 import { Reviewers } from "../reviewers.js";
 import { repository, validAt, type SourceWindow } from "../source.js";
 import { trivialDiscussion } from "../chatter.js";
 import { beforeRecentCutoff, type RecentPull, type RecentText } from "../recent-decisions.js";
 import { authored, decides, decisionsFirst, hasDecisionsSection } from "./description.js";
 import { human, privateText } from "./github-listing.js";
+import { completeChangePages, connection, type Connection, type PageField } from "./github-pages.js";
 import { cleanText, contrastive, evidenceDigest, excerpt, Gaps, newCandidate, PR_BYTES, PROPOSAL_BYTES, reviewerKey, safePath, safeRaw } from "./evidence.js";
 import type { Familiarity } from "./familiarity.js";
 import { MAX_BLOB, oid, reviewRegions, reviewSuggestion, type ReadReviewedFile, type RegionReader } from "./regions.js";
@@ -19,38 +20,53 @@ const THREAD_PAGE = 12;
  */
 export const PREVIEW_WIDTH_START = 8;
 export const PREVIEW_WIDTH_CAP = 12;
-// Beyond this a change is mostly a bot's remarks.
-const THREAD_PAGES = 5;
 const COMMENT_PAGE = 12;
 const REPLIES = 4;
 const FILE_PAGE = 24;
 const SEARCH_PAGE = 32;
-const MAX_PERMISSION_READS = 12;
+// Bound resident blob data without limiting which files the run can read.
+const CACHED_REVIEW_FILES = 96;
 const CLOSE_REASON_BYTES = 800;
 const CLOSE_REASONS = 2;
-// Share these reads across all threads in a batch. Allow a few missing fork
-// objects without turning a busy review into a long chain of requests.
-const MAX_REVIEWED_FILE_REQUESTS = 8;
-// A four-change batch can recover two merged files per change without consuming
-// the allowance for the original review versions.
-const MAX_HISTORICAL_FILE_REQUESTS = 8;
 const actor = "author{__typename login ... on User{name}}";
 const common = `id fullDatabaseId body createdAt updatedAt lastEditedAt isMinimized authorAssociation ${actor}`;
 // Compact rows leave every text out: bots write most of it. People's text is read by node id afterwards.
 const compactCommon = `id fullDatabaseId updatedAt createdAt isMinimized authorAssociation ${actor}`;
-const discussionFields = (compact: boolean) => `comments(last:${COMMENT_PAGE}){pageInfo{hasPreviousPage} nodes{${compact ? compactCommon : common}}}
-reviews(last:${COMMENT_PAGE},states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
-  pageInfo{hasPreviousPage} nodes{${compact ? compactCommon : common} state submittedAt authorCanPushToRepository isCopilotCodeReview}
-}`;
-const threadFields = (compact: boolean) => `id path isOutdated line originalLine startLine originalStartLine diffSide startDiffSide isResolved
-comments(first:${REPLIES}){totalCount pageInfo{hasNextPage} nodes{
-  ${compact ? compactCommon : `${common} diffHunk`} originalLine originalStartLine originalCommit{oid} commit{oid} isCopilotCodeReview
-  pullRequestReview{authorCanPushToRepository author{login}}
-}}`;
+// The same selections are used on the first request and on every continuation.
+// In particular, compact reads still leave all comment bodies for the privacy pass.
+function connectionField(field: PageField, compact: boolean, closed: boolean, width: number, cursor = "", nestedWidth = REPLIES): string {
+  const backward = field === "comments" || field === "reviews";
+  const direction = backward ? "last" : "first";
+  const page = backward ? "hasPreviousPage startCursor" : "hasNextPage endCursor";
+  const states = field === "reviews" ? ",states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]" : "";
+  const member = field === "replies" ? "comments" : field;
+  const prose = compact ? compactCommon : common;
+  let selection: string;
+  switch (field) {
+    case "files": selection = "path"; break;
+    case "labels": selection = "name"; break;
+    case "comments": selection = prose; break;
+    case "reviews": selection = `${prose} state submittedAt authorCanPushToRepository isCopilotCodeReview`; break;
+    case "reviewThreads": {
+      const position = closed ? "" : "line originalLine startLine originalStartLine diffSide startDiffSide ";
+      selection = `id path isOutdated ${position}isResolved
+        ${connectionField("replies", compact, closed, nestedWidth)}`;
+      break;
+    }
+    case "replies":
+      selection = `${prose} ${compact ? "" : "diffHunk"} isCopilotCodeReview ${closed ? "" : `originalLine originalStartLine
+        originalCommit{oid} commit{oid} pullRequestReview{authorCanPushToRepository author{login}}`}`;
+      break;
+  }
+  return `${member}(${direction}:${width}${cursor ? `,${backward ? "before" : "after"}:${cursor}` : ""}${states}){
+    totalCount pageInfo{${page}} nodes{${selection}}}`;
+}
+const discussionFields = (compact: boolean, width = COMMENT_PAGE) =>
+  `${connectionField("comments", compact, false, width)} ${connectionField("reviews", compact, false, width)}`;
 // The "who spoke" probe: enough rows that a long bot thread rarely hides a person.
 const PROBE_REVIEWS = 50;
 const PROBE_COMMENTS = 100;
-const closureFields = `labels(first:30){pageInfo{hasNextPage} nodes{name}}
+const closureFields = (width: number) => `${connectionField("labels", false, false, width)}
 timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{__typename login ... on User{name}}}}}`;
 const inactivity = /\b(?:stale|inactiv(?:e|ity)|no (?:recent )?activity)\b/iu;
 const rootCause = /\b(?:root cause|regression (?:from|in|since)|caused by|broken by)\b/iu;
@@ -96,13 +112,6 @@ function person(value: unknown, reviewers?: Reviewers): Person | undefined {
   return { login: login.toLowerCase(), human: user?.__typename === "User" && !bot(user) };
 }
 
-interface Connection { nodes: Raw[]; more: boolean; end?: string; total?: number; }
-function connection(value: unknown): Connection {
-  const body = object(value), page = object(body?.pageInfo), count = body?.totalCount;
-  return { nodes: body?.nodes == null ? [] : rows(body.nodes), more: page?.hasNextPage === true || page?.hasPreviousPage === true,
-    end: string(page?.endCursor), total: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : undefined };
-}
-
 function queryTooLarge(error: unknown): boolean {
   return error instanceof SourceError && error.problem === "limit";
 }
@@ -144,10 +153,9 @@ function contentsText(value: unknown, path: string, blob?: string): string | und
 
 export function reviewedFiles(client: Pick<Client, "repo" | "get">, canRequest: () => boolean, gaps: Gaps): ReadReviewedFile {
   const cache = new Map<string, Promise<string | undefined>>();
-  const remaining = { reviewed: MAX_REVIEWED_FILE_REQUESTS, historical: MAX_HISTORICAL_FILE_REQUESTS };
   let unavailable = false;
 
-  async function read(commit: string, path: string, budget: keyof typeof remaining, headRepo?: string, blob?: string): Promise<string | undefined> {
+  async function read(commit: string, path: string, headRepo?: string, blob?: string): Promise<string | undefined> {
     if (unavailable) return undefined;
     const github = client.repo.host === "github.com";
     // A GitLab history read comes from its pinned local tree. GitHub review
@@ -157,11 +165,10 @@ export function reviewedFiles(client: Pick<Client, "repo" | "get">, canRequest: 
     const repos = [client.repo.slug];
     if (fork && fork.slug.toLowerCase() !== client.repo.slug.toLowerCase() && safeRaw(fork.slug) === fork.slug) repos.unshift(fork.slug);
     for (const repo of repos) {
-      if (!canRequest() || !remaining[budget]) {
+      if (!canRequest()) {
         gaps.messages.add("Some reviewed files exceeded the forge request budget.");
         return undefined;
       }
-      remaining[budget]--;
       const endpoint = !github ? `/projects/${encodeURIComponent(repo)}/repository/blobs/${blob}`
         : blob ? `/repos/${repo}/git/blobs/${blob}`
         : `/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`;
@@ -171,7 +178,8 @@ export function reviewedFiles(client: Pick<Client, "repo" | "get">, canRequest: 
         if (text !== undefined) return text;
       } catch (error) {
         if (!(error instanceof SourceError)) throw error;
-        unavailable = error.problem === "offline" || error.problem === "rate-limit";
+        if (error.problem === "rate-limit") throw error;
+        unavailable = error.problem === "offline";
         if (unavailable) break;
       }
     }
@@ -179,12 +187,13 @@ export function reviewedFiles(client: Pick<Client, "repo" | "get">, canRequest: 
     return undefined;
   }
 
-  return (commit, path, headRepo, blob, historical) => {
+  return (commit, path, headRepo, blob) => {
     if (!oid.test(commit) || !safePath(path) || (blob !== undefined && !oid.test(blob))) return Promise.resolve(undefined);
     const key = blob ?? `${commit}:${path}`;
     let reply = cache.get(key);
     if (!reply) {
-      reply = read(commit, path, historical ? "historical" : "reviewed", headRepo, blob);
+      reply = read(commit, path, headRepo, blob);
+      if (cache.size >= CACHED_REVIEW_FILES) cache.delete(cache.keys().next().value!);
       cache.set(key, reply);
     }
     return reply;
@@ -268,7 +277,6 @@ function directPermission(row: Raw, login: string): boolean | undefined {
 export class ReviewRead {
   readonly reviewers = new Reviewers();
   private readonly observed = new Map<string, boolean>();
-  private permissionReads = 0;
 
   /** `access`: what the run has learned so far, by hashed login. A review row outranks an earlier refused lookup. */
   constructor(private readonly client: Client, private readonly gaps: Gaps, private readonly access: Record<string, boolean | null> = {}) {}
@@ -288,15 +296,16 @@ export class ReviewRead {
   private async writer(row: Raw, login: string): Promise<boolean | null> {
     const known = directPermission(row, login) ?? this.access[this.key(login)];
     if (known !== undefined) return known;
-    if (this.permissionReads >= MAX_PERMISSION_READS) {
-      this.gaps.messages.add("Some author permissions exceeded the lookup limit.");
-      return false;
+    let permission: string | undefined;
+    try {
+      const reply = await this.client.get(`/repos/${this.client.repo.slug}/collaborators/${encodeURIComponent(login)}/permission`, true);
+      permission = string(object(reply?.value)?.permission);
+    } catch (error) {
+      if (!(error instanceof SourceError) || error.problem !== "unavailable") throw error;
     }
-    this.permissionReads++;
-    const reply = await this.client.get(`/repos/${this.client.repo.slug}/collaborators/${encodeURIComponent(login)}/permission`, true);
-    const permission = string(object(reply?.value)?.permission);
-    if (!permission) this.gaps.messages.add("Some authors' write access could not be verified.");
-    const writer = permission ? ["write", "maintain", "admin"].includes(permission) : null;
+    const writer = !permission ? null : ["write", "maintain", "admin"].includes(permission) ? true
+      : ["read", "triage", "none"].includes(permission) ? false : null;
+    if (writer === null) this.gaps.messages.add("Some authors' write access could not be verified.");
     this.access[this.key(login)] = writer;
     return writer;
   }
@@ -354,11 +363,6 @@ export class ReviewRead {
 
 export interface Change { item: ForgeItem; row: Raw; threads: Raw[]; }
 
-function addDiscussionGaps(row: Raw, gaps: Gaps): void {
-  if (connection(row.comments).more || connection(row.reviews).more) gaps.messages.add("Some discussion comments or reviews exceeded the page limit.");
-  if (connection(row.files).more) gaps.messages.add("Some changed paths exceeded the file page limit.");
-}
-
 const changeKey = (item: ForgeItem) => `${item.source}:${item.point.id}`;
 
 function shrinkPreviewWidth(client: Client): void {
@@ -373,36 +377,38 @@ function growPreviewWidth(client: Client, items: number): void {
   cache.width = Math.min(PREVIEW_WIDTH_CAP, cache.width + 1);
 }
 
-function closedThreadFields(compact: boolean): string {
-  return `id path isOutdated isResolved
-    comments(first:${REPLIES}){pageInfo{hasNextPage} nodes{${compact ? compactCommon : `${common} diffHunk`} isCopilotCodeReview}}`;
-}
-
-function changeFields(items: ForgeItem[], compact: boolean, threadWidth?: number): string {
+function changeFields(items: ForgeItem[], compact: boolean, width = 100): string {
   return items.map(({ source, point }, i) => {
     const number = Number(point.id);
     if (!positive(number) || String(number) !== point.id) throw new SourceError("unavailable");
+    const comments = Math.min(width, COMMENT_PAGE);
     if (source === "issue") return `p${i}:issue(number:${number}){id number title body lastEditedAt stateReason closedAt ${actor}
-      ${closureFields} comments(last:${COMMENT_PAGE}){pageInfo{hasPreviousPage} nodes{${common}}}}`;
-    // A merged change needs its merge and head commits for code anchors; a closed one its state for the closure check.
-    const state = source === "closed" ? "closedAt state" : "mergeCommit{oid} headRefOid";
-    const threads = source === "closed"
-      ? `reviewThreads(first:${threadWidth ?? 4}){pageInfo{hasNextPage ${threadWidth ? "endCursor" : ""}} nodes{${closedThreadFields(compact)}}}`
-      : `reviewThreads(first:${threadWidth ?? THREAD_PAGE}){totalCount pageInfo{hasNextPage endCursor} nodes{${threadFields(compact)}}}`;
+      ${closureFields(Math.min(width, 30))} ${connectionField("comments", compact, false, comments)}}`;
+    const closed = source === "closed";
+    const state = closed ? "closedAt state" : "mergeCommit{oid parents(first:1){nodes{oid}}} headRefOid";
+    const threads = connectionField("reviewThreads", compact, closed, Math.min(width, closed ? 4 : THREAD_PAGE), "", Math.min(width, REPLIES));
     return `p${i}:pullRequest(number:${number}){id number title body lastEditedAt mergedAt ${state}
-      changedFiles authorAssociation ${actor} files(first:${FILE_PAGE}){pageInfo{hasNextPage} nodes{path}}
-      ${discussionFields(compact)} ${source === "closed" ? closureFields : "headRepository{nameWithOwner}"}
+      changedFiles authorAssociation ${actor} ${connectionField("files", compact, closed, Math.min(width, FILE_PAGE))}
+      ${discussionFields(compact, comments)} ${closed ? closureFields(Math.min(width, 30)) : "headRepository{nameWithOwner}"}
       ${threads}}`;
   }).join("\n");
 }
 
-async function queryRows(client: Client, items: ForgeItem[], threadWidth?: number): Promise<Map<string, Raw | null>> {
+async function queryRows(client: Client, items: ForgeItem[]): Promise<Map<string, Raw | null>> {
   const [owner, name] = client.repo.slug.split("/");
-  const data = object((await client.graphql(`query HarvestChanges($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-    ${changeFields(items, !!client.compact, threadWidth)}
-  }}`, { owner, name })).repository);
-  if (!data) throw new SourceError("unavailable");
-  return new Map(items.map((item, index) => [changeKey(item), object(data[`p${index}`]) ?? null]));
+  // Split a large batch at the caller. On a single very large pull, shrink
+  // the initial connections instead and let the normal cursors read the rest.
+  for (let width = 100; ; width = width === 100 ? THREAD_PAGE / 2 : Math.ceil(width / 2)) {
+    try {
+      const data = object((await client.graphql(`query HarvestChanges($owner:String!,$name:String!){repository(owner:$owner,name:$name){
+        ${changeFields(items, !!client.compact, width)}
+      }}`, { owner, name })).repository);
+      if (!data) throw new SourceError("unavailable");
+      return new Map(items.map((item, index) => [changeKey(item), object(data[`p${index}`]) ?? null]));
+    } catch (error) {
+      if (items.length !== 1 || !queryTooLarge(error) || width === 1) throw error;
+    }
+  }
 }
 
 /** One query for these rows. A timeout or resource limit splits the query and tries each half. The client has already repeated that query once. */
@@ -465,78 +471,21 @@ export async function warmChanges(client: Client, items: ForgeItem[]): Promise<v
   if (items.length) await loadRows(client, items);
 }
 
-type ThreadRequest = { index: number; number: number; after: string };
-
-async function threadPages(client: Client, requests: ThreadRequest[], first: number, closed = false): Promise<Map<number, Connection>> {
-  const [owner, name] = client.repo.slug.split("/");
-  const selection = closed ? closedThreadFields(!!client.compact) : threadFields(!!client.compact);
-  const query = requests.map(({ index, number }) => `p${index}:pullRequest(number:${number}){
-    reviewThreads(first:${first},after:$a${index}){${closed ? "" : "totalCount"} pageInfo{hasNextPage endCursor} nodes{${selection}}}
-  }`).join("\n");
-  const args = requests.map(({ index }) => `$a${index}:String!`).join(",");
-  const vars = Object.fromEntries(requests.map(({ index, after }) => [`a${index}`, after]));
-  const data = object((await client.graphql(`query HarvestThreadPages($owner:String!,$name:String!,${args}){
-    repository(owner:$owner,name:$name){${query}}
-  }`, { owner, name, ...vars })).repository);
-  return new Map(requests.map(({ index }) => {
-    const row = object(data?.[`p${index}`]);
-    if (!row?.reviewThreads) throw new SourceError("unavailable");
-    return [index, connection(row.reviewThreads)];
-  }));
-}
-
-async function reviewThreadPages(client: Client, requests: ThreadRequest[]): Promise<Map<number, Connection>> {
-  if (requests.length === 1) {
-    const request = requests[0]!;
-    return new Map([[request.index, await smallerPages(async (first, after) =>
-      (await threadPages(client, [{ ...request, after: after! }], first)).get(request.index)!, THREAD_PAGE, request.after)]]);
-  }
-  try { return await threadPages(client, requests, THREAD_PAGE); }
-  catch (error) {
-    if (!queryTooLarge(error)) throw error;
-    const mid = Math.ceil(requests.length / 2);
-    return new Map([...await reviewThreadPages(client, requests.slice(0, mid)), ...await reviewThreadPages(client, requests.slice(mid))]);
-  }
-}
-
 export async function changes(client: Client, items: ForgeItem[], gaps: Gaps, pageMore: () => boolean,
   capturedRows?: Map<string, Raw | null>): Promise<Change[]> {
   if (!items.length) return [];
   const rows = capturedRows ?? await loadRows(client, items);
-  let extra: ThreadRequest[] = [];
-  const result = items.flatMap((item, index) => {
-    const row = rows.get(changeKey(item)) ?? undefined;
+  const found = items.flatMap(item => {
+    const row = rows.get(changeKey(item));
     const at = timestamp(item.source === "merged" ? row?.mergedAt : row?.closedAt);
     if (!row || !positive(row.number) || String(row.number) !== item.point.id || at !== item.point.at) {
       gaps.messages.add("Some changes were no longer readable at the inventoried time.");
       return [];
     }
-    addDiscussionGaps(row, gaps);
-    const page = connection(row.reviewThreads);
-    if (item.source === "merged" && page.more && page.end) extra.push({ index, number: row.number, after: page.end });
-    return [{ item, row, threads: page.nodes }];
+    return [{ item, source: item.source, number: row.number, row }];
   });
-  for (let pages = 1; extra.length && pages < THREAD_PAGES && pageMore(); pages++) {
-    const more = capturedRows ? await reviewThreadPages(client, extra) : await threadPages(client, extra, THREAD_PAGE);
-    const read = extra;
-    extra = [];
-    for (const { index, number, after } of read) {
-      const change = result.find(({ item }) => item.point.id === String(number) && item.source === "merged");
-      if (!change) throw new SourceError("unavailable");
-      const page = more.get(index)!;
-      change.threads.push(...page.nodes);
-      if (page.more && page.end && page.end !== after) extra.push({ index, number, after: page.end });
-    }
-  }
-  let cut = 0;
-  for (const change of result) {
-    const page = connection(change.row.reviewThreads);
-    if (change.item.source === "merged" && page.more) cut += Math.max(0, (page.total ?? change.threads.length + 1) - change.threads.length);
-    if (positive(change.row.harvestThreadsCut)) cut += change.row.harvestThreadsCut;
-    if (change.item.source === "merged" && change.threads.some(thread => connection(thread.comments).more)) gaps.messages.add("Some thread replies exceeded the reply limit.");
-  }
-  if (cut) gaps.messages.add(`The thread page limit left ${cut} review threads unread.`);
-  return result;
+  await completeChangePages(client, found, gaps, pageMore, connectionField);
+  return found.map(({ item, row }) => ({ item, row, threads: connection(row.reviewThreads).nodes }));
 }
 
 /** Project team prose out of the rows already read. No permission or file lookups. */
@@ -703,40 +652,25 @@ export async function captureChanges(client: Client, items: ForgeItem[]): Promis
   rows: Map<string, Raw | null>; spoken: Map<string, Raw>; textIds: Map<string, string[]>;
 }> {
   const compact = { ...client, compact: true };
-  let initial: Map<string, Raw | null>;
-  try { initial = await queryRows(compact, items); }
-  catch (error) {
-    if (!queryTooLarge(error) || items.length !== 1 || items[0]!.source === "issue") throw error;
-    const item = items[0]!, key = changeKey(item), closed = item.source === "closed";
-    const max = closed ? 4 : THREAD_PAGE;
-    for (let width = Math.ceil(max / 2); ; width = Math.ceil(width / 2)) {
-      try { initial = await queryRows(compact, items, width); break; }
-      catch (failure) { if (!queryTooLarge(failure) || width === 1) throw failure; }
-    }
-    const row = initial.get(key), page = connection(row?.reviewThreads);
-    if (row && page.more && page.nodes.length < max) {
-      if (!page.end) throw new SourceError("unavailable");
-      const rest = await smallerPages(async (first, after) =>
-        (await threadPages(compact, [{ index: 0, number: Number(item.point.id), after: after! }], first, closed)).get(0)!,
-        max - page.nodes.length, page.end);
-      row.reviewThreads = { nodes: [...page.nodes, ...rest.nodes], totalCount: page.total,
-        pageInfo: { hasNextPage: rest.more, endCursor: rest.end } };
-    }
-  }
+  const initial = await queryRows(compact, items);
   const rows = new Map<string, Raw | null>(items.map(item => [changeKey(item), null]));
   const captured = await changes(compact, items, new Gaps(), () => true, initial);
   const spoken = new Map<string, Raw>();
   const textIds = new Map<string, string[]>();
   for (const { row, threads, item } of captured) {
     const page = connection(row.reviewThreads);
-    if (page.more) row.harvestThreadsCut = Math.max(0, (page.total ?? threads.length + 1) - threads.length);
     // Only a person's words can be evidence or context, so bots' threads and remarks are not kept. On novu they
     // were most of the saved size.
     const people = threads.filter(thread => connection(thread.comments).nodes.some(node => human(node.author)));
-    if (row.reviewThreads) row.reviewThreads = { nodes: people, totalCount: page.total };
+    if (row.reviewThreads) row.reviewThreads = { nodes: people, totalCount: page.total, harvestJoined: true };
     for (const list of [row.comments, row.reviews]) {
-      const nodes = object(list)?.nodes;
-      if (Array.isArray(nodes)) object(list)!.nodes = nodes.filter(node => human(object(node)?.author));
+      const value = object(list);
+      if (value && Array.isArray(value.nodes)) {
+        const people = value.nodes.filter(node => human(object(node)?.author));
+        // A filtered page intentionally contains fewer nodes than totalCount.
+        if (people.length !== value.nodes.length) value.harvestJoined = true;
+        value.nodes = people;
+      }
     }
     row.body = human(row.author) ? privateText(row.body) : undefined;
     const key = changeKey(item), ids = new Set<string>();
@@ -787,17 +721,20 @@ export async function revertDiscussion(client: Client, pulls: number[], gaps: Ga
 Promise<Map<number, Raw>> {
   if (!pulls.length) return new Map();
   const [owner, name] = client.repo.slug.split("/");
-  const fields = pulls.map(pull => `p${pull}:pullRequest(number:${pull}){${discussionFields(false)}}`).join("\n");
+  if (!pulls.every(positive)) throw new SourceError("unavailable");
+  const fields = pulls.map(pull => `p${pull}:pullRequest(number:${pull}){
+    id number body createdAt updatedAt lastEditedAt authorAssociation ${actor} mergeCommit{oid} ${discussionFields(false)}
+  }`).join("\n");
   const data = object((await client.graphql(`query HarvestRevertDiscussion($owner:String!,$name:String!){repository(owner:$owner,name:$name){
     ${fields}
   }}`, { owner, name })).repository);
   if (!data) throw new SourceError("unavailable");
-  return new Map(pulls.flatMap(pull => {
-    const row = object(data[`p${pull}`]);
-    if (!row) return [];
-    addDiscussionGaps(row, gaps);
-    return [[pull, row] as const];
-  }));
+  const found = pulls.flatMap(number => {
+    const row = object(data[`p${number}`]);
+    return row ? [{ number, source: "merged" as const, row }] : [];
+  });
+  await completeChangePages(client, found, gaps, () => true, connectionField);
+  return new Map(found.map(({ number, row }) => [number, row]));
 }
 
 export function discussions(row: Raw): Raw[] {
@@ -807,14 +744,18 @@ export function discussions(row: Raw): Raw[] {
 export function observeAuthors(read: ReviewRead, items: Change[], related: ReadonlyMap<number, Raw>): void {
   for (const { item, row, threads } of items) {
     read.observe(row);
-    for (const comment of [...discussions(row), ...(item.source === "merged" ? threads.flatMap(thread => connection(thread.comments).nodes) : [])]) read.observe(comment);
-    // Register closed-thread identities for redaction before cleaning any PR text.
-    if (item.source === "closed") for (const thread of threads) {
-      for (const comment of connection(thread.comments).nodes) person(comment.author, read.reviewers);
+    for (const comment of discussions(row)) read.observe(comment);
+    for (const thread of threads) for (const comment of connection(thread.comments).nodes) {
+      // A closed thread contributes names for redaction, not a permission grant.
+      if (item.source === "merged") read.observe(comment);
+      else person(comment.author, read.reviewers);
     }
     for (const event of connection(row.timelineItems).nodes) person(event.actor, read.reviewers);
   }
-  for (const row of related.values()) for (const comment of discussions(row)) read.observe(comment);
+  for (const row of related.values()) {
+    read.observe(row);
+    for (const comment of discussions(row)) read.observe(comment);
+  }
 }
 
 interface ReadyThread { row: Raw; root: Raw; path: string; id: string; comments: Comment[]; }
@@ -871,6 +812,7 @@ async function threadEvidence(plan: HarvestPlan, row: Raw, point: HarvestPoint, 
   const location = comments[0]?.id === root.id && hunk && original && side && positive(first) && positive(last)
     && (position.startDiffSide == null || position.startDiffSide === side)
     ? await reviewRegions({ path, side, first, last, original, hunk, merge: gitId(object(row.mergeCommit)?.oid),
+      mergeParent: gitId(connection(object(row.mergeCommit)?.parents).nodes[0]?.oid),
       head: plan.head, changedPaths, headRepo: string(object(row.headRepository)?.nameWithOwner),
       suggestion: reviewSuggestion(string(root.body) ?? ""),
       continuations: orig ? () => continuations(row, path, orig, plan.until) : undefined }, reader, gaps) : { actedOn: false };
@@ -972,10 +914,7 @@ export async function changeCandidates(plan: HarvestPlan, change: Change, thread
     }
     if (closer && !closer.human) return [];
     const labels = connection(row.labels);
-    if (labels.more) {
-      gaps.messages.add("Some closed changes exceeded the label page limit.");
-      return [];
-    }
+    if (labels.more || Array.isArray(row.harvestIncomplete) && row.harvestIncomplete.includes("labels")) return [];
     const facts = discussions(row).filter(fact => !commentAfter(fact, timestamp(fact.submittedAt ?? fact.createdAt) ?? "", plan.until))
       .sort((a, b) => (timestamp(b.submittedAt ?? b.createdAt) ?? "")
       .localeCompare(timestamp(a.submittedAt ?? a.createdAt) ?? ""));

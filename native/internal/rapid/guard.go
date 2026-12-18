@@ -3,6 +3,7 @@
 package rapid
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -20,7 +21,15 @@ import (
 //     writes the empty reply itself, records why within a bound, and exits.
 
 // Note records where the hook exceeded its deadline.
-type Note func(directory, agent, event, step string)
+type Note func(directory, agent, event, step string, activity *Activity)
+
+// Activity links a slow hook or a failure to its session without storing inputs.
+type Activity struct {
+	Session  string    `json:"session"`
+	Project  string    `json:"project"`
+	StepAt   time.Time `json:"step_at"`
+	Subagent bool      `json:"subagent,omitempty"`
+}
 
 // Config describes one invocation. Exit is set only by the executable.
 // Slow, when supplied, is closed once to unblock normal initialization.
@@ -53,6 +62,7 @@ type runGuard struct {
 	trace     func(string, time.Duration)
 
 	mu        sync.Mutex
+	activity  *Activity
 	step      string
 	dir       string
 	mark      string // the mark's path, once written
@@ -120,8 +130,37 @@ func (g *runGuard) recordDirectory() string {
 	return dir
 }
 
+// SetActivity attaches session details after the full handler decodes the event.
+func (g *runGuard) SetActivity(activity *Activity) {
+	if g == nil || activity == nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.activity = activity
+	if g.mark != "" && !g.finished {
+		g.saveMark()
+	}
+}
+
+// Activity returns the session details, if known, for a failure report.
+func (g *runGuard) Activity() *Activity {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.activity
+}
+
 func (g *runGuard) markBody() []byte {
-	return []byte(g.agent + "\t" + g.event + "\t" + g.started.UTC().Format(time.RFC3339Nano) + "\t" + g.step + "\n")
+	body := g.agent + "\t" + g.event + "\t" + g.started.UTC().Format(time.RFC3339Nano) + "\t" + g.step
+	if g.activity != nil {
+		if data, err := json.Marshal(g.activity); err == nil {
+			body += "\t" + string(data)
+		}
+	}
+	return []byte(body + "\n")
 }
 
 // saveMark rewrites the mark with the current step. Callers hold mu.
@@ -221,7 +260,7 @@ func (g *runGuard) forceGiveUp() {
 		done := make(chan struct{})
 		go func() {
 			if dir := g.recordDirectory(); dir != "" {
-				g.cfg.Note(dir, g.agent, g.event, step)
+				g.cfg.Note(dir, g.agent, g.event, step, g.Activity())
 			}
 			close(done)
 		}()
@@ -243,6 +282,9 @@ func (g *runGuard) forceGiveUp() {
 
 // Guard is shared until the one owner of the reply finishes the call.
 type Guard = runGuard
+
+// Elapsed measures this invocation from the original process start.
+func (g *runGuard) Elapsed() time.Duration { return time.Since(g.started) }
 
 // At names the active step in the slow-hook mark.
 func (g *runGuard) At(s string) { g.at(s) }

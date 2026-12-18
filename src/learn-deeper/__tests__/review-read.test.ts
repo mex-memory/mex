@@ -139,6 +139,7 @@ it("continues a list in a new segment at GitHub's page cap, replaying the bounda
   expect(listingPage(rows, true, start, PAGE_CAP - 1)).toEqual({ rows, done: false });
   expect(listingPage(rows, true, start, PAGE_CAP)).toMatchObject({ done: false, boundary: "2025-01-20T10:00:04.000Z" });
   expect(listingPage(rows, false, start, PAGE_CAP)).toMatchObject({ done: true });
+  expect(() => listingPage([], true, start, 1)).toThrow();
   expect(() => listingPage(rows, true, "2025-01-20T10:00:04.000Z", PAGE_CAP)).toThrow();
 });
 
@@ -295,7 +296,7 @@ it("pages through the original people sample when even one pull request is too l
   expect(seen.details).toEqual([1]);
 });
 
-it("reads the same first 60 threads when their pages have to shrink", async () => {
+it("reads all threads even when the first and subsequent pages have to shrink", async () => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
     const offsets: number[] = [];
@@ -322,10 +323,10 @@ it("reads the same first 60 threads when their pages have to shrink", async () =
     expect(read.kind).toBe("ready");
     if (read.kind === "ready") {
       const saved = read.snapshot.rows.get("merged:1");
-      expect(saved?.reviewThreads).toMatchObject({ nodes: Array.from({ length: 60 }, (_, i) => ({ id: `thread_${i}` })), totalCount: 63 });
-      expect(saved?.harvestThreadsCut).toBe(3);
+      expect(saved?.reviewThreads).toMatchObject({ nodes: Array.from({ length: 63 }, (_, i) => ({ id: `thread_${i}` })), totalCount: 63 });
+      expect(saved?.harvestIncomplete).toBeUndefined();
     }
-    expect(offsets).toEqual(Array.from({ length: 20 }, (_, i) => i * 3));
+    expect(offsets).toEqual(Array.from({ length: 21 }, (_, i) => i * 3));
   } finally { vi.useRealTimers(); }
 });
 

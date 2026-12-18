@@ -128,25 +128,23 @@ it.each([
     now += age;
     vi.stubEnv("MEX_BACKGROUND", "1");
     expect(await runBackground({ isNetwork: () => false, memory: () => Infinity, clock: () => now })).toBe("memory");
-    const progress = paid === "none" ? "Continuing the saved source read" : "Finishing after interrupted learning was cleared";
-    expect(jobRow(writer)).toMatchObject({ state: "queued", owner: null, batch: at.batch, progress });
-    expect(rawRows(writer, job)).toEqual([]);
+    expect(jobRow(writer)).toMatchObject({ state: "queued", owner: null, batch: at.batch, progress: "Resuming from the last finished batch" });
+    expect(rawRows(writer, job).length).toBeGreaterThan(0);
     recoverModelBatches(writer, now, () => false);
     const harvestAgain = vi.spyOn(harvest, "harvestBatch");
     const done = await advance(writer, job);
-    if (paid === "none") {
-      finish(writer, job, done, 1);
-      expect(harvestAgain).toHaveBeenCalled();
-      expect(stages(model)).toEqual(["writing", "gate"]);
-    } else {
+    expect(harvestAgain).not.toHaveBeenCalled();
+    if (paid === "admitted") {
+      // A charged call with no saved reply is never silently repurchased.
       finish(writer, job, done, 0, "done with gaps");
-      expect(harvestAgain).not.toHaveBeenCalled();
-      expect(stages(model)).toEqual(paid === "answered" ? ["writing"] : []);
-      const states = writer.db.prepare("SELECT state FROM model_batches WHERE job_id=?").all(job.id);
-      expect(states).toEqual([{ state: paid === "admitted" ? "interrupted" : "done" }]);
-      expect(status(writer, job)).toContain("Learning stopped after an interruption.");
-      expect(status(writer, job)).toContain("Run mex learn to start a new run.");
+      expect(stages(model)).toEqual([]);
+      expect(state(done).gaps).toContain("A paid model reply could not be recovered after an interruption.");
+    } else {
+      finish(writer, job, done, 1);
+      expect(stages(model)).toEqual(["writing", "gate"]);
     }
+    const states = writer.db.prepare("SELECT state FROM model_batches WHERE job_id=?").all(job.id);
+    expect(states).toEqual([{ state: paid === "admitted" ? "interrupted" : "done" }]);
     expect(recordedModelSpend(writer, job.id)).toBe(13);
   } finally { writer.close(); }
 }, 60_000);

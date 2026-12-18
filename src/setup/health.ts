@@ -84,7 +84,7 @@ export function describeSetupHealth(health: SetupHealth): string {
   return [
     health.summary,
     ...health.notes,
-    "Nothing to do. Check memory health with `mex check`, repair knowledge drift with `mex sync --deep`, or open the Hub with `mex hub`.",
+    "Nothing to do. Check memory health with `mex check`, repair knowledge drift with `mex sync --deep`, or open MEX with `mex`.",
     "Run `mex setup --force` to run the full setup again; authored files are always preserved.",
   ].filter(Boolean).join("\n");
 }

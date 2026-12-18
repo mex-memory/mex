@@ -79,6 +79,7 @@ it("leaves timed-out work durable without bypassing idle after foreground handov
   pending(); registerJobKind(createJudgeKind(dependencies));
   const job = await runJudgeSync({ home, projectPath: root }, { available: () => true, write: vi.fn(), budgetMs: 0 });
   expect(job!.state).toBe("queued"); expect(dependencies.model).not.toHaveBeenCalled();
+  expect(writer.setting("manual-job", job!.id)).toBe("true");
   await runOneBatch(writer, "fixture"); expect(row(job!.id).state).toBe("waiting");
 });
 

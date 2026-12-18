@@ -3,9 +3,9 @@ import { ENTRY_KINDS, KnowledgeError } from "./contract.js";
 import { buildReviewCommand } from "../review/cli.js";
 
 export function buildKnowledgeCommands(): Command[] {
-  const adviceReport = new Command("report").description("Read local advisories or session cost estimates")
+  const adviceReport = new Command("report").description("Read local advisories or measured session usage")
     .option("--json", "Print the report as JSON")
-    .option("--ledger", "Show session cost, context footprint and holdout comparisons")
+    .option("--ledger", "Show recorded session usage and holdout comparisons")
     .addOption(new Option("--holdout <on|off>", "Set the local randomized holdout study").choices(["on", "off"]))
     .action(async opts => run(opts.json, async () => {
       if (opts.ledger && opts.holdout) throw new KnowledgeError("INVALID_OPTION", "Set the holdout study and read the ledger in separate commands.");
@@ -22,7 +22,9 @@ export function buildKnowledgeCommands(): Command[] {
       if (opts.ledger) {
         const { ledgerReport, formatLedgerReport } = await import("../ledger/report.js");
         const result = ledgerReport(process.cwd());
-        if (opts.json) console.log(JSON.stringify({ ok: true, ...result }));
+        if (opts.json) console.log(JSON.stringify({ ok: true, ...result,
+          sessions: result.sessions.map(({ mexContextTokens: _estimate, ...recorded }) => recorded),
+        }));
         else console.log(formatLedgerReport(result));
         return;
       }
@@ -108,7 +110,7 @@ export function buildKnowledgeCommands(): Command[] {
         const savedBy = process.env.CLAUDECODE?.trim() && process.env.CLAUDECODE.trim() !== "0" ? "claude-code" as const
           : process.env.CODEX_THREAD_ID?.trim() ? "codex" as const : undefined;
         const saved = note({ text, kind: opts.decision ? "decision" : opts.kind, scope: opts.scope.length ? opts.scope : undefined, oneLine: opts.oneLine, commit, supersedes: opts.supersedes, ...(savedBy ? { savedBy } : {}) }, { projectPath: process.cwd() });
-        await queueRuleFiles();
+        await queueRuleFiles(saved.entry);
         const forAgent = savedBy ? `\nTell the person it is saved for new sessions in every agent. \`mex forget ${saved.entry.mex.id}\` removes it; \`mex edit ${saved.entry.mex.id} "<text>"\` makes it their own words.` : "";
         if (opts.json) console.log(JSON.stringify({ ok: true, ...saved }));
         else console.log(`Saved personal note ${saved.entry.mex.id} ${saved.label}\n${saved.entry.mex.one_line}${commit ? `\nNot yet accepted: it comes into force when ${commit.sha.slice(0, 7)} lands on the default branch.` : ""}${quoteNote}${forAgent}`);
@@ -212,7 +214,7 @@ export function buildKnowledgeCommands(): Command[] {
           if (!(error instanceof KnowledgeError) || error.code !== "NOT_FOUND") throw error;
           const { confirmHint } = await import("./hints.js");
           const saved = confirmHint(id, input, options);
-          await queueRuleFiles();
+          await queueRuleFiles(saved.entry);
           if (opts.json) console.log(JSON.stringify({ ok: true, ...saved }));
           else console.log(`Confirmed personal note ${id}\n${saved.entry.mex.one_line}`);
           return;
@@ -234,7 +236,7 @@ export function buildKnowledgeCommands(): Command[] {
           return;
         }
         const saved = edit(id, input, options);
-        await queueRuleFiles();
+        await queueRuleFiles(saved.entry);
         if (opts.json) console.log(JSON.stringify({ ok: true, ...saved }));
         else console.log(`Updated personal note ${id}\n${saved.entry.mex.one_line}`);
       });
@@ -270,7 +272,7 @@ export function buildKnowledgeCommands(): Command[] {
             return;
           }
         }
-        const { forget, wrong } = await import("./mutations.js");
+        const { forget, wrong, recordWrong } = await import("./mutations.js");
         const { expand } = await import("./store.js");
         let current;
         try { current = expand(id, options); }
@@ -279,7 +281,7 @@ export function buildKnowledgeCommands(): Command[] {
           if (error.code === "NOT_FOUND") {
             const { forgetHint } = await import("./hints.js");
             const marker = forgetHint(id, reason, options, new Date(), action);
-            if (opts.allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
+            if (opts.allAlong) await recordWrong(id, true, options, true);
             if (opts.json) console.log(JSON.stringify({ ok: true, level: "hint", status: "retired", ...marker }));
             else console.log(`Retired hint ${id}: ${marker.retired.reason}`);
             return;
@@ -296,16 +298,14 @@ export function buildKnowledgeCommands(): Command[] {
           if (!opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the team change, then pass --apply --expect <revision>.");
           const { preview } = teamRetireRevision(current.entry, reason, action, options, opts.expect);
           const saved = applyTeamWrite(preview, preview.revision, options);
-          if (opts.allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
-          if (action === "wrong") (await import("./what.js")).noteProbe(id, "wrong", options);
+          if (action === "wrong") await recordWrong(id, Boolean(opts.allAlong), options);
           const native = await sharedRuleFiles(options);
           if (opts.json) console.log(JSON.stringify({ ok: true, id, level: "team", status: "retired", retired: saved.entry.mex.retired, native }));
           else console.log(`Retired team entry ${id}: ${saved.entry.mex.retired!.reason}${native.length ? `\nRule files updated in the same change: ${native.join(", ")}` : ""}`);
           return;
         }
         const marker = (action === "wrong" ? wrong : forget)(id, reason, { projectPath: process.cwd() });
-        if (opts.allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
-        if (action === "wrong") (await import("./what.js")).noteProbe(id, "wrong", options);
+        if (action === "wrong") await recordWrong(id, Boolean(opts.allAlong), options);
         await queueRuleFiles();
         if (opts.json) console.log(JSON.stringify({ ok: true, level: "personal", status: "retired", ...marker }));
         else console.log(`Retired personal note ${id}: ${marker.retired.reason}`);
@@ -314,12 +314,11 @@ export function buildKnowledgeCommands(): Command[] {
   const hints = new Command("hints").description("Explicitly refresh or expire read-only agent-memory hints");
   hints.command("refresh")
     .description("Read this project's host memories without changing their files")
-    .option("--expiry-months <n>", "Persist the hint lifetime (1-120 calendar months; default 6)")
+    .option("--expiry-months <n>", "Set the hint lifetime for this computer (1–120 months, default 6)")
     .option("--json", "Print bounded import/source status")
     .action(async opts => run(opts.json, async () => {
-      const months = opts.expiryMonths === undefined ? undefined : Number(opts.expiryMonths);
       const { refreshHints } = await import("./hints.js");
-      const result = refreshHints({ projectPath: process.cwd() }, new Date(), months);
+      const result = refreshHints({ projectPath: process.cwd() }, new Date(), opts.expiryMonths);
       if (opts.json) console.log(JSON.stringify({ ok: true, ...result }));
       else console.log(`Hints: ${result.imported} imported, ${result.expired} expired, ${result.skipped} skipped.${result.partial ? " Source reading is partial." : ""}`);
     }));
@@ -353,52 +352,6 @@ export function buildKnowledgeCommands(): Command[] {
         console.log(formatRules(cache));
         if (native) console.log(`\n${(await import("./native.js")).formatRebuild(native)}`);
       }
-    }));
-  const share = new Command("share")
-    .description("Share your strongest notes with the team: preview, then commit them to a new branch (MEX never pushes unless you pass --pr)")
-    .option("--skip <id>", "Leave this note out (repeatable)", (value: string, previous: string[]) => [...previous, value], [])
-    .option("--apply", "Make the share you previewed")
-    .option("--expect <revision>", "The revision the preview printed")
-    .option("--pr", "With --apply: push the share branch and open a pull request")
-    .option("--finish", "Finish a share that was stopped partway")
-    .option("--discard", "Drop a share that was stopped partway")
-    .option("--json", "Print the result as JSON")
-    .action(async opts => run(opts.json, async () => {
-      const { runShare, finishShare, discardShare, pendingShare } = await import("./share.js");
-      const options = { projectPath: process.cwd() };
-      const print = (value: object, text: string) => console.log(opts.json ? JSON.stringify({ ok: true, ...value }) : text);
-      if (opts.finish) {
-        const done = finishShare(options, { pr: opts.pr });
-        print(done, `Finished the share: ${done.entries.length} entries on ${done.branch}.\n${nextStep(done)}`);
-        return;
-      }
-      if (opts.discard) {
-        const dropped = discardShare(options);
-        print(dropped, `Discarded the share to ${dropped.branch}.${dropped.branchKept ? ` Its branch has a commit, so it was kept; delete it with: git branch -D ${dropped.branch}` : ""}`);
-        return;
-      }
-      const waiting = pendingShare(options);
-      if (waiting) throw new KnowledgeError("SHARE_IN_PROGRESS", `A share to ${waiting.branch} stopped at "${waiting.step}". Run mex share --finish or mex share --discard.`);
-      if (opts.apply) {
-        if (!opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the share with mex share, then pass --apply --expect <revision>.");
-        const done = runShare(options, opts.expect, { pr: opts.pr, skip: opts.skip });
-        print(done, `Shared ${done.entries.length} entries on ${done.branch} (${done.files.length} files). Your branch wasn't touched.\n${nextStep(done)}`);
-        return;
-      }
-      const { prepareShare } = await import("./share-plan.js");
-      const { stampEditRevision } = await import("./edit-revision.js");
-      const now = new Date();
-      const plan = prepareShare(options, { skip: opts.skip, now });
-      const token = stampEditRevision(now, plan.revision);
-      if (opts.json) { const { entries: _entries, ...shown } = plan; console.log(JSON.stringify({ ok: true, applied: false, ...shown, revision: token })); return; }
-      const lines = [plan.share.length ? `Share ${plan.share.length} with the team, on a new branch ${plan.branch} from ${plan.baseName}:` : "Nothing to share yet."];
-      for (const item of plan.share) lines.push(`  ${item.id}  ${item.one_line}`);
-      const covered = plan.coverage.filter(item => item.sources.length).length;
-      if (covered) lines.push(`Source IDs, hashes, and links for ${covered} selected ${covered === 1 ? "entry go" : "entries go"} in .mex/sources.json. Use --json to review them.`);
-      if (plan.blocked.length) { lines.push("", "Held back:"); for (const b of plan.blocked) lines.push(`  ${b.id}  ${b.reason}`); }
-      if (plan.skipped.length) { lines.push("", "Not offered:"); for (const s of plan.skipped) lines.push(`  ${s.id}  ${s.reason}`); }
-      if (plan.share.length) lines.push("", "Leave one out with --skip <id>. To share exactly this:", `  mex share --apply --expect ${token}    (add --pr to open a pull request)`);
-      console.log(lines.join("\n"));
     }));
   const brief = new Command("brief")
     .description("Preview the session-start brief and native coverage without recording a delivery")
@@ -454,9 +407,9 @@ export function buildKnowledgeCommands(): Command[] {
         return;
       }
       if (!opts.run) {
-        const plan = enrich.planEnrich(options);
-        print(plan, plan.entries.length
-          ? `One AI call would write aliases and asks for ${plan.entries.length} entries${plan.remaining ? ` (${plan.remaining} more need another run)` : ""}, estimated at about ${plan.estimate.input} input and ${plan.estimate.output} output tokens. It runs inside MEX's model cap. Run it with: mex entries enrich --run`
+        const { entries, remaining } = enrich.planEnrich(options);
+        print({ entries, remaining }, entries.length
+          ? `One AI call would write aliases and asks for ${entries.length} entries${remaining ? ` (${remaining} more need another run)` : ""}. It runs inside MEX's model cap. Run it with: mex entries enrich --run`
           : "Every entry already has aliases or asks.");
         return;
       }
@@ -487,11 +440,7 @@ export function buildKnowledgeCommands(): Command[] {
         console.log(`${r.id} [${label[r.state]}] ${r.one_line}\n  cites ${r.commit.slice(0, 7)}${last ? `; ${last.event} ${last.at.slice(0, 10)} via ${last.matched_by}${last.landed_sha ? ` (${last.landed_sha.slice(0, 7)})` : ""}` : ""}`);
       }
     }));
-  return [adviceReport, sessionWhat, ...sessionSwitches, save, search, full, change, ...retire, ...aids, entries, decisions, hints, rules, share, brief, buildReviewCommand()];
-}
-/** After a share: the pull request, or the push command (MEX doesn't push on its own). */
-function nextStep(done: { branch: string; pr?: string }): string {
-  return done.pr ? `Pull request: ${done.pr}` : `Push it when you're ready: git push -u origin ${done.branch}`;
+  return [adviceReport, sessionWhat, ...sessionSwitches, save, search, full, change, ...retire, ...aids, entries, decisions, hints, rules, brief, buildReviewCommand()];
 }
 
 /** Shared rule files change in the same working-tree change as the team entry. */
@@ -502,9 +451,20 @@ async function sharedRuleFiles(options: { projectPath: string }): Promise<string
 }
 
 /** Personal note changes reach the hidden local rule files at once, even with a session open. */
-async function queueRuleFiles(): Promise<void> {
+async function queueRuleFiles(saved?: import("./entry.js").KnowledgeEntry): Promise<void> {
+  if (saved?.mex.status === "active" && saved.mex.checks.length) {
+    try {
+      const { knowledgeProject } = await import("./context.js");
+      const { openRecord } = await import("../record/index.js");
+      const { refreshKnowledgeChecks } = await import("./refresh-checks.js");
+      const project = knowledgeProject({ projectPath: process.cwd() });
+      const writer = openRecord({ projectPath: project.root });
+      try { await refreshKnowledgeChecks(writer, project.projectId, project.root, AbortSignal.timeout(20_000)); }
+      finally { writer.close(); }
+    } catch { /* The note is already saved. A connected agent can check it later. */ }
+  }
   const { queueNativeRebuild } = await import("./native-queue.js");
-  queueNativeRebuild(process.cwd(), { local: true });
+  queueNativeRebuild(process.cwd(), { local: true, manual: true });
 }
 
 function printPreview(preview: { revision: string; diff: string }, json: boolean | undefined): void {

@@ -10,7 +10,7 @@ vi.mock("node:fs", async importOriginal => ({
 }));
 vi.mock("../../record/index.js", () => ({ recordLocation: () => ({ hooks: "fixture-hooks.db" }) }));
 vi.mock("../native-rank.js", () => ({ rankBinary: () => binary.path }));
-vi.mock("../context.js", () => ({ knowledgeProject: () => ({ projectId: "fixture", root: "checkout" }) }));
+vi.mock("../context.js", () => ({ knowledgeProject: () => ({ projectId: "fixture", root: "checkout", location: { home: "/fixture/.mex" } }) }));
 afterEach(() => { spawnSync.mockReset(); binary.path = "fixture-hook"; hooks.exists = false; });
 
 describe("session answers come from the hook binary", () => {

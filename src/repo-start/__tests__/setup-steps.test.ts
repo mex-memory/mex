@@ -59,9 +59,9 @@ describe("setup job rows", () => {
     const learn = enqueueJob(writer, { kind: "learn-deeper", projectId, params: { checkout }, tokensEstimate: 48_000 }).job;
     const queued = readSetupSteps(reader(), projectId);
     expect(queued.map(step => [step.kind, step.state, step.label])).toEqual([["graph-build", "queued", "Code map"], ["learn-deeper", "queued", "Deep analysis"]]);
-    const fields = (step: object) => Object.keys(step).filter(key => !["estimate", "progress", "summary", "error"].includes(key)).sort();
+    const fields = (step: object) => Object.keys(step).filter(key => !["progress", "summary", "error"].includes(key)).sort();
     expect(fields(queued[0]!)).toEqual(fields(queued[1]!));
-    expect(queued[1]!.estimate).toEqual({ tokens: 48_000, seconds: 240 });
+    expect(queued[1]).not.toHaveProperty("estimate");
     expect(queued[0]!.scope).toBe(checkout);
     expect(queued[0]!.cost).toEqual({ uncachedInput: 0, cacheWrite: 0, cacheRead: 0, output: 0 });
 

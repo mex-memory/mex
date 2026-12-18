@@ -44,7 +44,7 @@ const trialCases = [
   ["learning.deep.mirrors", "folders kept in step"],
   ["learning.prDecisions", "adds no model call"],
   ["learning.alwaysOn", "no longer changes anything"],
-  ["learning.deep.issues", "estimated budget"],
+  ["learning.deep.issues", "approved limit"],
 ] as const;
 
 it.each(trialCases)("sets %s only for the registered project", (key, text) => {

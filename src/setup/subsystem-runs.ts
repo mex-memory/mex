@@ -248,7 +248,7 @@ export function renderPlanProgress(state: SetupPlanState): string {
   return [
     "# MEX setup progress",
     "",
-    `Written by MEX from ${".mex/local/setup-plan.json"}; do not edit. ${state.queue === undefined ? "Rerun \`mex setup\`" : "Run \`mex setup next\`"} to continue.`,
+    `Written by MEX from ${".mex/local/setup-plan.json"}; do not edit. ${state.queue === undefined ? "Rerun \`mex setup\`" : "Run \`mex\`"} to continue.`,
     "",
     line("shared files", state.shared),
     ...state.subsystems.map((unit) => line(`${folder(unit.path, unit.remainder)} -> .mex/${subsystemWikiFile(unit.slug)}`, unit)),
@@ -738,7 +738,7 @@ export async function runSubsystemPopulation(options: SubsystemPopulationOptions
     // The user's cancel: every session was stopped and the progress is saved.
     if (options.signal?.aborted) throw new HeadlessPopulationError("cancelled");
     const base = stopError instanceof MissingAgentError
-      ? "No supported agent CLI is available, so MEX could not start the subsystem sessions. Install or sign in to one, or run `mex setup next` in your agent's chat."
+      ? "No supported agent CLI is available, so MEX could not start the subsystem sessions. Install or sign in to one, or run `mex` in your agent."
       : stopError instanceof Error ? stopError.message : String(stopError);
     throw new SubsystemPhaseStoppedError(
       `${base} Population stopped with ${covered} of ${total} subsystems done; rerun \`mex setup\` to continue where it stopped (done subsystems are kept).`,

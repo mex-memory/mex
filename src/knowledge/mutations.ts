@@ -1,12 +1,13 @@
 import { join } from "node:path";
 import { openRecord, type RecordWriter } from "../record/index.js";
 import { assertPersonQuote, EntryIdSchema, isLearnedEntry, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type KnowledgeEntry } from "./entry.js";
-import { containedDirectory, readEntryFile, replaceEntryFile } from "./files.js";
+import { containedDirectory, readEntryFile, readEntryRevision, replaceEntryFile } from "./files.js";
 import { personalSnapshot, type KnowledgeOptions, type NoteInput, type PersonalEntry } from "./store.js";
 import { references } from "./references.js";
 import { gateEntry, sanitizeText, stripHidden, hasSecret } from "./gates.js";
 import { knowledgeProject } from "./context.js";
-import { claimHash, saveTombstone, tombstone, type Retirement, type Tombstone } from "./state.js";
+import { withPersonalNoteChecks } from "./personal-checks.js";
+import { claimHash, KEPT_PREFIX, readKept, restorableTrial, saveTombstone, tombstone, type Retirement, type Tombstone } from "./state.js";
 import { entryLabel } from "./labels.js";
 import { recordVerified } from "./gate.js";
 import { publishNotes, snapshotNotes } from "./personal-store.js";
@@ -44,28 +45,31 @@ function retireNote(writer: RecordWriter, project: string, entry: KnowledgeEntry
   return marker;
 }
 
-function noteReceipt(writer: RecordWriter, project: string, id: string): { hash?: unknown } | null {
+function noteReceipt(writer: Pick<RecordWriter, "setting">, project: string, id: string): { hash?: unknown } | null {
   const value = writer.setting(project, noteKey(id));
   if (!value || Buffer.byteLength(value) > 20_000) return null;
   try { return JSON.parse(value); } catch { return null; }
 }
 
 /** Older unticks changed only the file status, leaving the receipt for the active revision. */
-export function learnedRefused(writer: RecordWriter, project: string, entry: KnowledgeEntry, raw: string): boolean {
+export function learnedRefused(writer: Pick<RecordWriter, "setting">, project: string, entry: KnowledgeEntry, raw: string): boolean {
   if (writer.setting(project, learnedRefusalKey(entry.mex.id))) return true;
   if (entry.mex.status !== "proposed") return false;
   const proof = noteReceipt(writer, project, entry.mex.id);
   return !!proof && proof.hash !== sourceDigest(raw) && proof.hash === sourceDigest(serializeEntry({ ...entry, mex: { ...entry.mex, status: "active" } }));
 }
 
+function recordApproval(writer: RecordWriter, project: string, id: string, now: Date): void {
+  recordVerified(writer, project, id, "person", now);
+  putSetting(writer, project, "learning.deep.trial." + id, "permanent");
+  writer.db.prepare("DELETE FROM settings WHERE scope=? AND key IN (?,?)").run(project, learnedRefusalKey(id), learnedWaitingKey(id));
+}
+
 function recordStatusChange(writer: RecordWriter, project: string, entry: KnowledgeEntry,
   before: string, after: string, status: "active" | "proposed", now: Date): void {
   const id = entry.mex.id;
-  if (status === "active") {
-    recordVerified(writer, project, id, "person", now);
-    putSetting(writer, project, "learning.deep.trial." + id, "permanent");
-    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key IN (?,?)").run(project, learnedRefusalKey(id), learnedWaitingKey(id));
-  } else recordRefusal(writer, project, entry);
+  if (status === "active") recordApproval(writer, project, id, now);
+  else recordRefusal(writer, project, entry);
   // A status-only change does not invalidate the source receipt. Only renew it
   // if it attested to the exact revision the person saw.
   const proof = noteReceipt(writer, project, id);
@@ -75,13 +79,18 @@ function recordStatusChange(writer: RecordWriter, project: string, entry: Knowle
 function assertId(id: string): void {
   if (!EntryIdSchema.safeParse(id).success) throw new KnowledgeError("INVALID_ID", "Expected a stable entry id such as mx_7f3k2a.");
 }
-function current(writer: RecordWriter, options: KnowledgeOptions, id: string, statuses: readonly string[] = ["active"]) {
+function current(writer: RecordWriter, options: KnowledgeOptions, id: string, statuses: readonly string[] = ["active"], expectedRevision?: string) {
   const projectId = writer.checkout(options.projectPath)?.project_id;
   if (!projectId) throw new KnowledgeError("NOT_FOUND", "No active personal note has that id in this project.");
   if (tombstone(writer, projectId, id)) throw new KnowledgeError("RETIRED_ENTRY", "The entry was retired and cannot be restored by editing.");
   const directory = containedDirectory(writer.location.home, ["projects", projectId, "notes"]);
-  const content = directory && readEntryFile(join(directory, `${id}.md`));
+  const path = directory && join(directory, id + ".md");
+  const stored = path ? (expectedRevision === undefined ? { content: readEntryFile(path), revision: undefined } : readEntryRevision(path)) : undefined;
+  const content = stored ? stored.content : undefined;
   if (!directory || !content) throw new KnowledgeError("NOT_FOUND", "No active personal note has that id in this project.");
+  if (expectedRevision !== undefined && stored?.revision !== expectedRevision) {
+    throw new KnowledgeError("REVISION_CONFLICT", "The entry changed since it was opened.");
+  }
   const entry = parseEntry(content);
   if (entry.mex.id !== id) throw new KnowledgeError("INVALID_ENTRY", "Entry id does not match its filename.");
   if (!statuses.includes(entry.mex.status)) throw new KnowledgeError("RETIRED_ENTRY", "The entry is retired and cannot be edited.");
@@ -93,19 +102,22 @@ function current(writer: RecordWriter, options: KnowledgeOptions, id: string, st
  * its claim, source and status. Proposed notes can be changed this way too;
  * an edit of the claim goes through edit() instead.
  */
-export function replacePersonalFields(id: string, change: (entry: KnowledgeEntry) => KnowledgeEntry, options: KnowledgeOptions, expected?: string): PersonalEntry {
+export function replacePersonalFields(id: string, change: (entry: KnowledgeEntry) => KnowledgeEntry, options: KnowledgeOptions, expected?: string,
+  guard?: { projectId: string; revision: string }): PersonalEntry {
   assertId(id);
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
-    const found = current(writer, options, id, ["active", "proposed"]);
-    if (expected !== undefined && found.content !== expected) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before changing it.");
+    const found = current(writer, options, id, guard ? ["active"] : ["active", "proposed"], guard?.revision);
+    if ((guard && found.projectId !== guard.projectId) || (expected !== undefined && found.content !== expected)) {
+      throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before changing it.");
+    }
     const changed = change(found.entry);
     for (const field of ["id", "kind", "source", "evidence", "one_line", "status", "created"] as const) {
       if (JSON.stringify(changed.mex[field]) !== JSON.stringify(found.entry.mex[field])) throw new KnowledgeError("INVALID_CHANGE", `This change can't alter the entry's ${field}.`);
     }
     if (changed.text !== found.entry.text) throw new KnowledgeError("INVALID_CHANGE", "This change can't alter the entry's text.");
-    replaceEntryFile(found.directory, id, found.content, serializeEntry(changed));
+    replaceEntryFile(found.directory, id, found.content, serializeEntry(changed), guard?.revision);
     return { level: "personal", label: entryLabel(changed, "personal"), entry: changed };
   } finally {
     try { writer.db.exec("ROLLBACK"); } catch { /* do not hide the outcome */ }
@@ -127,19 +139,33 @@ export function editedEntry(entry: KnowledgeEntry, input: NoteInput, now: Date):
   return changed;
 }
 
-export function edit(id: string, input: NoteInput, options: KnowledgeOptions, now = new Date()): PersonalEntry {
+export function edit(id: string, input: NoteInput, options: KnowledgeOptions, now = new Date(), expectedRevision?: string,
+  { replaceMasked = false, approveProposal = false }: { replaceMasked?: boolean; approveProposal?: boolean } = {}): PersonalEntry {
   assertId(id);
-  const before = personalSnapshot(id, options);
-  const context = references(knowledgeProject(options).root);
-  const changed = gateEntry(editedEntry(before.entry, input, now), context);
-  assertPersonQuote(changed, sanitizeText(input.text, context));
+  if (approveProposal && (!expectedRevision || replaceMasked)) throw new KnowledgeError("INVALID_CHANGE", "Open this suggestion before accepting it.");
+  // A replacement of a withheld note never returns the old text. Require
+  // the exact byte revision and run the same gates on the new claim.
+  const project = knowledgeProject(options), context = references(project.root);
+  const before = personalSnapshot(id, options, project, context, !(replaceMasked && expectedRevision), approveProposal);
+  const gated = gateEntry(editedEntry(before.entry, input, now), context);
+  assertPersonQuote(gated, sanitizeText(input.text, context));
+  if (approveProposal) {
+    // The exact bytes compared here are pinned again inside the approval transaction.
+    const original = parseEntry(before.content);
+    const rewritten = gated.text !== original.text || gated.mex.one_line !== original.mex.one_line
+      || gated.mex.kind !== original.mex.kind || JSON.stringify(gated.mex.scope) !== JSON.stringify(original.mex.scope);
+    return setLearnedStatus(id, options, "active", now, expectedRevision, {
+      content: before.content, projectId: project.projectId, changed: rewritten ? withPersonalNoteChecks(gated, project, options) : undefined,
+    });
+  }
+  const changed = withPersonalNoteChecks(gated, project, options);
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
-    const found = current(writer, options, id);
-    if (found.content !== before.content) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before editing.");
-    replaceEntryFile(found.directory, id, found.content, serializeEntry(changed));
-    return { level: "personal", label: before.label, entry: changed };
+    const found = current(writer, options, id, undefined, expectedRevision);
+    if (found.projectId !== project.projectId || found.content !== before.content) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before editing.");
+    replaceEntryFile(found.directory, id, found.content, serializeEntry(changed), expectedRevision);
+    return { level: "personal", label: entryLabel(changed, "personal"), entry: changed };
   } finally {
     // Only a lock is held here; the filesystem publication is the edit's commit.
     try { writer.db.exec("ROLLBACK"); } catch { /* do not hide an edit outcome */ }
@@ -148,7 +174,7 @@ export function edit(id: string, input: NoteInput, options: KnowledgeOptions, no
 }
 
 /** Retire locally in one durable transaction; restored old Markdown stays hidden. */
-export function forget(id: string, reason: string, options: KnowledgeOptions, now = new Date(), action: "forget" | "wrong" = "forget"): Tombstone {
+export function forget(id: string, reason: string, options: KnowledgeOptions, now = new Date(), action: "forget" | "wrong" = "forget", expectedRevision?: string): Tombstone {
   assertId(id);
   const before = personalSnapshot(id, options, knowledgeProject(options), undefined, false, true);
   reason = stripHidden(reason);
@@ -158,7 +184,7 @@ export function forget(id: string, reason: string, options: KnowledgeOptions, no
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
-    const found = current(writer, options, id, ["active", "proposed"]);
+    const found = current(writer, options, id, ["active", "proposed"], expectedRevision);
     if (!isLearnedEntry(found.entry.mex)) {
       const marker = retireNote(writer, found.projectId, found.entry, retired);
       writer.db.exec("COMMIT");
@@ -179,8 +205,54 @@ export function forget(id: string, reason: string, options: KnowledgeOptions, no
   }
 }
 
-export function wrong(id: string, reason: string, options: KnowledgeOptions, now = new Date()): Tombstone {
-  return forget(id, reason, options, now, "wrong");
+/**
+ * Bring back a dropped trial exactly as it was when it was dropped: the entry
+ * file, its trial state and its evidence. Everything changes in one
+ * publication, so a crash leaves it either dropped or restored.
+ */
+export function restoreDropped(id: string, options: KnowledgeOptions): PersonalEntry {
+  assertId(id);
+  const writer = openRecord(options);
+  try {
+    writer.db.exec("BEGIN IMMEDIATE");
+    const project = writer.checkout(options.projectPath)?.project_id;
+    if (!project) throw new KnowledgeError("NOT_FOUND", "No dropped trial has that id in this project.");
+    const marker = tombstone(writer, project, id);
+    const kept = readKept(writer.setting(project, KEPT_PREFIX + id));
+    if (!marker || !restorableTrial(kept, marker)) throw new KnowledgeError("NOT_FOUND", "No dropped trial has that id in this project.");
+    const entry = parseEntry(kept.raw);
+    if (entry.mex.id !== id || !isLearnedEntry(entry.mex) || entry.mex.status !== "active" || claimHash(entry.text) !== marker.claim_hash) {
+      throw new KnowledgeError("INVALID_STATE", "The kept copy of this trial doesn't match what was dropped.");
+    }
+    const before = snapshotNotes(writer, project);
+    const current = before.files.get(id);
+    // The file is either gone or still the retired copy of this same item.
+    if (current !== undefined) {
+      const found = parseEntry(current);
+      if (found.mex.id !== id || found.mex.status !== "retired") throw new KnowledgeError("STALE_ENTRY", "The item changed; open it again.");
+    }
+    const files = new Map(before.files).set(id, kept.raw);
+    publishNotes(writer, project, before, files, () => {
+      writer.db.prepare("DELETE FROM settings WHERE scope=? AND key IN (?,?,?,?)")
+        .run(project, "knowledge.retired." + id, KEPT_PREFIX + id, learnedRefusalKey(id), learnedWaitingKey(id));
+      putSetting(writer, project, "learning.deep.trial." + id, "trial");
+      writer.db.prepare("UPDATE learning_observations SET forgotten=0 WHERE project_id=? AND norm_id=?").run(project, id);
+    }, { locked: true });
+    return { level: "personal", label: entryLabel(entry, "personal"), entry };
+  } finally {
+    try { writer.db.exec("ROLLBACK"); } catch { /* already committed, or preserve the original failure */ }
+    writer.close();
+  }
+}
+
+export function wrong(id: string, reason: string, options: KnowledgeOptions, now = new Date(), expectedRevision?: string): Tombstone {
+  return forget(id, reason, options, now, "wrong", expectedRevision);
+}
+
+/** Follow-up shared by both human entry points after retiring an incorrect item. */
+export async function recordWrong(id: string, allAlong: boolean, options: KnowledgeOptions, hint = false): Promise<void> {
+  if (allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
+  if (!hint) (await import("./what.js")).noteProbe(id, "wrong", options);
 }
 
 function reviewedStatus(entry: KnowledgeEntry, status: "active" | "proposed"): KnowledgeEntry {
@@ -192,8 +264,8 @@ function reviewedStatus(entry: KnowledgeEntry, status: "active" | "proposed"): K
  * A person's tick on the learn-deeper review list: a learned rule that waited for it comes into force,
  * and the tick is recorded as its verification. Only learned rules wait for a tick; nothing else changes.
  */
-export function tickLearned(id: string, options: KnowledgeOptions, now = new Date()): PersonalEntry {
-  return setLearnedStatus(id, options, "active", now);
+export function tickLearned(id: string, options: KnowledgeOptions, now = new Date(), expectedRevision?: string): PersonalEntry {
+  return setLearnedStatus(id, options, "active", now, expectedRevision);
 }
 
 /** A person unticks a learned rule on the review list: it waits again and isn't delivered. */
@@ -201,24 +273,37 @@ export function untickLearned(id: string, options: KnowledgeOptions, now = new D
   return setLearnedStatus(id, options, "proposed", now);
 }
 
-function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | "proposed", now: Date): PersonalEntry {
+function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | "proposed", now: Date, expectedRevision?: string,
+  edit?: { content: string; projectId: string; changed?: KnowledgeEntry }): PersonalEntry {
   assertId(id);
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
     const from = to === "active" ? ["proposed", "active"] as const : ["active"] as const;
-    const found = current(writer, options, id, from);
+    const found = current(writer, options, id, from, expectedRevision);
+    // A dashboard decision is tied to the opened revision. Recheck refusal
+    // under the same lock, since an untick also records state outside the file.
+    if ((edit && (found.projectId !== edit.projectId || found.content !== edit.content || found.entry.mex.status !== "proposed")) ||
+      (expectedRevision && to === "active" && learnedRefused(writer, found.projectId, found.entry, found.content))) {
+      throw new KnowledgeError("STALE_ENTRY", "This suggestion changed. Open it again.");
+    }
     if (!isLearnedEntry(found.entry.mex) || (to === "active" && found.entry.mex.status === "active"
       && !found.entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL))) {
       throw new KnowledgeError("INVALID_CHANGE", "Only a learned rule can be ticked or unticked on the review list.");
     }
-    const changed = reviewedStatus(found.entry, to);
+    // Saving an unchanged suggestion keeps its evidence and checks. A rewrite
+    // is the person's own claim. Never renew the old proof for the new words.
+    const changed = edit?.changed ?? reviewedStatus(found.entry, to);
     const before = snapshotNotes(writer, found.projectId);
     if (before.files.get(id) !== found.content) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again.");
     const after = serializeEntry(changed);
     const files = new Map(before.files).set(id, after);
-    publishNotes(writer, found.projectId, before, files,
-      () => recordStatusChange(writer, found.projectId, found.entry, found.content, after, to, now), { locked: true });
+    publishNotes(writer, found.projectId, before, files, () => {
+      if (edit?.changed) {
+        recordApproval(writer, found.projectId, id, now);
+        forgetObservations(writer.db, found.projectId, id);
+      } else recordStatusChange(writer, found.projectId, found.entry, found.content, after, to, now);
+    }, { locked: true });
     return { level: "personal", label: entryLabel(changed, "personal"), entry: changed };
   } finally {
     try { writer.db.exec("ROLLBACK"); } catch { /* already committed, or preserve the original failure */ }
