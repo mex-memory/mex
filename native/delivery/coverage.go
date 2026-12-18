@@ -3,14 +3,18 @@ package delivery
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"os"
 	"path"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mex-memory/mex/native/brief"
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/index"
+	"github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 	"go.yaml.in/yaml/v3"
 )
@@ -200,23 +204,106 @@ func HintMirrorPath(recordDirectory, project string) string {
 	return filepath.Join(recordDirectory, "delivery-hints", place.ShortHash(project)+".json")
 }
 
-func hintGate(recordDirectory, project, agent string, now time.Time) func(*entries.Item) bool {
-	var allowed map[string]bool
-	loaded := false
+func hintGate(policy *hintPolicy, project, agent string, now time.Time) func(*entries.Item) bool {
+	var listed map[string]string
+	checked := map[string]bool{}
 	return func(it *entries.Item) bool {
-		if !loaded {
-			loaded = true
-			allowed = map[string]bool{}
-			data, err := readBounded(HintMirrorPath(recordDirectory, project), 1<<20)
+		if listed == nil {
+			listed = map[string]string{}
+			data, err := readBounded(HintMirrorPath(policy.directory, project), 1<<20)
 			var m hintMirror
 			if err == nil && json.Unmarshal(data, &m) == nil && m.Version == 1 {
 				for _, h := range m.Agents[agent] {
-					if t, err := time.Parse(time.RFC3339, h.Expires); err == nil && now.Before(t) {
-						allowed[h.ID] = true
-					}
+					listed[h.ID] = h.Expires
 				}
 			}
 		}
-		return allowed[it.Entry.ID]
+		id := it.Entry.ID
+		expires, found := listed[id]
+		if !found {
+			return false
+		}
+		if allowed, found := checked[id]; found {
+			return allowed
+		}
+		allowed := policy.unexpired(project, id, expires, now)
+		checked[id] = allowed
+		return allowed
 	}
+}
+
+const hintExpiryKey = "knowledge.hint_expiry_months"
+
+type hintPolicy struct {
+	directory string
+	reader    *record.Reader
+	loaded    bool
+	usable    bool
+	months    int
+}
+
+func (p *hintPolicy) close() {
+	if p.reader != nil {
+		p.reader.Close()
+	}
+}
+
+func (p *hintPolicy) load() {
+	p.loaded = true
+	reader, err := record.OpenRecord(record.Location{Record: filepath.Join(p.directory, "record.db")})
+	if errors.Is(err, os.ErrNotExist) {
+		p.usable = true
+		return
+	}
+	if err != nil {
+		return
+	}
+	p.reader = reader
+	raw, configured, err := reader.Setting("global", hintExpiryKey)
+	if err != nil {
+		return
+	}
+	if !configured {
+		p.usable = true
+		return
+	}
+	p.months, err = strconv.Atoi(raw)
+	p.usable = err == nil && p.months >= 1 && p.months <= 120
+}
+
+// A saved machine choice can shorten or extend a lifetime before the next hint
+// refresh. Read the observation time from the record when that choice exists.
+func (p *hintPolicy) unexpired(project, id, expires string, now time.Time) bool {
+	mirrored, err := time.Parse(time.RFC3339, expires)
+	if err != nil {
+		return false
+	}
+	if !p.loaded {
+		p.load()
+	}
+	if !p.usable {
+		return false
+	}
+	if p.months == 0 {
+		return now.Before(mirrored)
+	}
+	observation, found, err := p.reader.BoundedSetting(project, "knowledge.hint."+id, 32<<10)
+	if err != nil {
+		p.usable = false
+		return false
+	}
+	var state struct {
+		ID        string `json:"id"`
+		LastSeen  *int64 `json:"lastSeen"`
+		Confirmed bool   `json:"confirmed"`
+	}
+	if !found || json.Unmarshal([]byte(observation), &state) != nil ||
+		state.ID != id || state.Confirmed || state.LastSeen == nil || *state.LastSeen < 0 || *state.LastSeen > 8_640_000_000_000_000 {
+		return false
+	}
+	seen := time.UnixMilli(*state.LastSeen).UTC()
+	month := seen.Month() + time.Month(p.months)
+	lastDay := time.Date(seen.Year(), month+1, 0, 0, 0, 0, 0, time.UTC).Day()
+	expiry := time.Date(seen.Year(), month, min(seen.Day(), lastDay), seen.Hour(), seen.Minute(), seen.Second(), seen.Nanosecond(), time.UTC)
+	return now.Before(expiry)
 }

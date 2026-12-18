@@ -1,0 +1,141 @@
+import { useRef, useState } from "react";
+import { Archive } from "lucide-react";
+import {
+  AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "../components/primitives/alert-dialog";
+import { Button } from "../components/primitives/button";
+import { SettingsSection } from "./SettingsControls";
+import { useSettingsActions, type ControlConnection } from "./data";
+import { storageSize } from "./format-size";
+import { useLiveSettings } from "./settings-source";
+import type { MachineStorage, SettingsPreview } from "./types";
+import { ControlToast, HubPageHeader, PageRequestState } from "./ui";
+import forms from "./knowledge-forms.module.css";
+import shared from "./machine.module.css";
+import styles from "./settings.module.css";
+
+type RepoStorage = NonNullable<MachineStorage["repos"]>[number];
+type Pending = { repo: RepoStorage; action: "clearCache" | "remove" };
+type RepoAction = NonNullable<SettingsPreview["repoAction"]>;
+
+function ConfirmAction({ pending, run, onClose, finalFocus }: {
+  pending: Pending | null; run?: RepoAction; onClose: (notice?: string) => void; finalFocus: () => HTMLElement | false;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const cancel = useRef<HTMLButtonElement>(null);
+  const repo = pending?.repo;
+  const clear = pending?.action === "clearCache";
+
+  async function confirm() {
+    if (!pending || !run) return;
+    setBusy(true);
+    setError("");
+    try {
+      const result = await run(pending.repo.repoId, pending.action === "clearCache"
+        ? { action: "clearCache", confirmed: true } : { action: "remove", keepData: false, confirmed: true });
+      onClose(result.notice);
+    } catch (failure) {
+      setError(failure instanceof Error && failure.message ? failure.message : "That didn’t work. Try again.");
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <AlertDialog open={pending !== null} onOpenChange={(open) => { if (!open) { setError(""); onClose(); } }}>
+      <AlertDialogContent className={forms.dialog} finalFocus={finalFocus} initialFocus={cancel}>
+        {repo && (
+          <>
+            <AlertDialogHeader>
+              <AlertDialogTitle>{clear ? `Clear the cache for ${repo.repo}?` : `Delete everything MEX keeps for ${repo.repo}?`}</AlertDialogTitle>
+              <AlertDialogDescription>
+                {clear
+                  ? `This frees ${storageSize(repo.cacheBytes)}. MEX rebuilds the code map and file index, which takes a few minutes. Your knowledge stays.`
+                  : `${storageSize(repo.knowledgeBytes + repo.cacheBytes)}: ${repo.personalItems} personal ${repo.personalItems === 1 ? "item" : "items"}, session details, and its cache. This can’t be undone.`}
+              </AlertDialogDescription>
+            </AlertDialogHeader>
+            {!clear && (
+              <ul className={styles.consequences}>
+                {repo.deepAnalysisRunning && <li className={styles.warningNote}>Deep analysis is running for this repo. It stops first.</li>}
+                <li>Team rules committed to the repo stay. They belong to the team.</li>
+                <li>MEX stops working in this repo until you set it up again.</li>
+              </ul>
+            )}
+            {error && <p className={forms.error} role="alert">{error}</p>}
+            <AlertDialogFooter className={forms.dialogFooter}>
+              <AlertDialogCancel ref={cancel}>Cancel</AlertDialogCancel>
+              <Button className={clear ? undefined : styles.dangerAction} disabled={busy || !run} onClick={() => void confirm()} type="button"
+                variant={clear ? "default" : "destructive"}>
+                {busy ? (clear ? "Clearing…" : "Deleting…") : clear ? "Clear cache" : `Delete ${storageSize(repo.knowledgeBytes + repo.cacheBytes)}`}
+              </Button>
+            </AlertDialogFooter>
+          </>
+        )}
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+function StorageTable({ storage, homePath, run }: { storage: MachineStorage; homePath: string; run?: RepoAction }) {
+  const [pending, setPending] = useState<Pending | null>(null);
+  const [notice, setNotice] = useState("");
+  const trigger = useRef<HTMLElement | null>(null);
+  const repos = storage.repos ?? [];
+  const total = storage.totalBytes;
+  const open = (repo: RepoStorage, action: Pending["action"], element: HTMLElement) => {
+    trigger.current = element;
+    setPending({ repo, action });
+  };
+  return (
+    <SettingsSection icon={Archive} id="storage" title={`${storage.partial ? "At least " : ""}${storageSize(total)} used by MEX`}>
+      <p className={styles.sectionLead}>In <code>{homePath}</code></p>
+      <div aria-label="Space used per repo" className={styles.tableScroll} role="region" tabIndex={0}>
+        <table className={styles.storageTable}>
+          <caption className={shared.srOnly}>Space used per repo</caption>
+          <thead><tr><th scope="col">Repo</th><th scope="col">Knowledge</th><th scope="col">Cache</th><th scope="col">Total</th><th scope="col"><span className={shared.srOnly}>Actions</span></th></tr></thead>
+          <tbody>
+            {repos.map(repo => (
+              <tr key={repo.repoId}>
+                <th scope="row">{repo.repo}</th>
+                <td>{storageSize(repo.knowledgeBytes)}</td>
+                <td>{storageSize(repo.cacheBytes)}</td>
+                <td>{storageSize(repo.knowledgeBytes + repo.cacheBytes)}</td>
+                <td className={styles.tableActions}>
+                  <Button aria-haspopup="dialog" aria-label={`Clear cache for ${repo.repo}`} disabled={!run || repo.cacheBytes === 0}
+                    onClick={(event) => open(repo, "clearCache", event.currentTarget)} size="sm" type="button" variant="outline">Clear cache</Button>
+                  <Button aria-haspopup="dialog" aria-label={`Delete data for ${repo.repo}`} className={styles.dangerAction} disabled={!run}
+                    onClick={(event) => open(repo, "remove", event.currentTarget)} size="sm" type="button" variant="destructive">Delete data</Button>
+                </td>
+              </tr>
+            ))}
+            {repos.length === 0 && <tr><td colSpan={5}>No repo has data yet.</td></tr>}
+            {storage.mexBytes !== undefined && <tr><th scope="row">MEX itself</th><td colSpan={2}>Database, hook records and settings</td><td>{storageSize(storage.mexBytes)}</td><td /></tr>}
+          </tbody>
+          <tfoot><tr><th scope="row">Total</th><td colSpan={2} /><td>{storageSize(total)}</td><td /></tr></tfoot>
+        </table>
+      </div>
+      <dl className={styles.storageTerms}>
+        <div><dt>Cache</dt><dd>The code map and file index. Clearing it is safe; MEX rebuilds it in a few minutes.</dd></div>
+        <div><dt>Knowledge</dt><dd>Personal items, session details and MEX’s records for the repo. Deleting it can’t be undone.</dd></div>
+      </dl>
+      <p className={styles.sectionNote}>Session details are kept for {storage.retention.captureDays} days, up to {storage.retention.captureMegabytes} MB.</p>
+      <ConfirmAction finalFocus={() => trigger.current ?? false} onClose={(message) => { setPending(null); if (message) setNotice(message); }}
+        pending={pending} run={run} />
+      <ControlToast dismissLabel="Dismiss storage message" message={notice} onDismiss={() => setNotice("")} />
+    </SettingsSection>
+  );
+}
+
+export default function StoragePage({ preview, live }: { preview?: SettingsPreview; live?: ControlConnection }) {
+  const connected = useLiveSettings(preview ? undefined : live);
+  const actions = useSettingsActions(live ?? { events: "open", csrfToken: "", reportDataError: () => {} });
+  const source = preview ?? connected.preview;
+  const run = preview ? preview.repoAction : live ? actions.repoAction : undefined;
+  return (
+    <div className={styles.page}>
+      <HubPageHeader level={2} subtitle="How much space MEX uses, and what you can free." title="Storage" />
+      {source ? <StorageTable homePath={source.settings.about.homePath} run={run} storage={source.settings.storage} />
+        : <PageRequestState name="Settings" {...connected.load} />}
+    </div>
+  );
+}

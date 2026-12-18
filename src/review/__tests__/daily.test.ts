@@ -73,7 +73,10 @@ it("provides clean JSON and a bounded text list through the built CLI", () => {
   const result = execFileSync(process.execPath, [cli, "review", "--json"], { cwd: root, env, encoding: "utf8" });
   const data = JSON.parse(result); expect(data.ok).toBe(true); expect(data.items).toHaveLength(1); expect(data.items[0].entry.text).toBe(text);
   const human = execFileSync(process.execPath, [cli, "review"], { cwd: root, env, encoding: "utf8" });
-  expect(human).toContain("Asking because"); expect(human).toContain("Share:"); expect(human).toContain("Keep for me:"); expect(human).toContain("Edit:");
+  expect(human).toContain("Asking because");
+  expect(human).not.toMatch(/Share:|mex review share/u);
+  expect(human).toContain("Keep for me: mex review keep");
+  expect(human).toContain("Edit: mex review edit");
   expect(existsSync(receiptDir())).toBe(false);
   const preview = JSON.parse(execFileSync(process.execPath, [cli, "review", "keep", "1", "--json"], { cwd: root, env, encoding: "utf8" }));
   expect(preview.ok).toBe(true); expect(preview.applied).toBe(false);

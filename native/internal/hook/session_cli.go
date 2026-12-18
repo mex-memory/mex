@@ -22,6 +22,11 @@ type sessionRequest struct {
 	Cwd     string `json:"cwd"`
 	Session string `json:"session"`
 	Paused  *bool  `json:"paused"`
+	Exact   *struct {
+		Home    string `json:"home"`
+		Project string `json:"project"`
+		Agent   string `json:"agent"`
+	} `json:"exact,omitempty"`
 }
 
 func readSessionRequest(stdin io.Reader) (sessionRequest, bool) {
@@ -244,13 +249,21 @@ type pauseResponse struct {
 
 // sessionPauseCommand is the terminal `mex pause` and `mex resume`. It
 // writes through the same record call as the typed controls.
-func sessionPauseCommand(stdin io.Reader, stdout io.Writer, getenv Env) int {
+func sessionPauseCommand(stdin io.Reader, stdout io.Writer, getenv Env, exactMode ...bool) int {
 	req, ok := readSessionRequest(stdin)
 	if !ok || req.Paused == nil {
 		return 2
 	}
 	paused := *req.Paused
 	h, now := homeFrom(getenv), time.Now()
+	exact := len(exactMode) > 0 && exactMode[0]
+	if exact {
+		if req.Exact == nil || req.Session == "" || req.Exact.Project == "" || req.Exact.Agent == "" ||
+			!filepath.IsAbs(req.Exact.Home) || strings.ContainsRune(req.Exact.Home, 0) {
+			return 2
+		}
+		h.mex = req.Exact.Home
+	}
 	directory := h.recordDirectory()
 	out := pauseResponse{Action: "resume", GlobalOff: h.controls().Off}
 	if paused {
@@ -272,7 +285,34 @@ func sessionPauseCommand(stdin io.Reader, stdout io.Writer, getenv Env) int {
 		return finish(false, "MEX couldn't read its session record: the record file was replaced by a link. Nothing changed.")
 	}
 	var target *sessionChoice
-	if req.Session != "" {
+	if exact {
+		if where != switchedOn || c.ProjectID != req.Exact.Project || out.GlobalOff || getenv("MEX_OFF") == "1" {
+			return finish(false, "MEX is off here.")
+		}
+		s, err := localrecord.FindSession(filepath.Join(directory, "hooks.db"), req.Session)
+		if err != nil || s == nil || s.Agent != req.Exact.Agent || s.ProjectID != c.ProjectID || s.Checkout != c.Root {
+			return finish(false, "That session is unavailable.")
+		}
+		seen, _ := time.Parse(time.RFC3339Nano, s.LastSeenAt)
+		file := filepath.Join(h.heartbeatDir(s.Agent), safeName(s.SessionID))
+		var beat heartbeatFile
+		if info, err := os.Lstat(file); err == nil && info.Mode().IsRegular() && info.Size() <= 64*1024 {
+			if data, err := os.ReadFile(file); err == nil && json.Unmarshal(data, &beat) == nil &&
+				beat.SessionID == s.SessionID && beat.Agent == s.Agent {
+				if beat.Ended != "" {
+					return finish(false, "This session has ended.")
+				}
+				if info.ModTime().After(seen) {
+					seen = info.ModTime()
+				}
+			}
+		}
+		pausedHere := s.Paused || sessionPaused(directory, s.Agent, s.SessionID)
+		if !pausedHere && now.Sub(seen) > 10*time.Minute {
+			return finish(false, "This session is no longer active.")
+		}
+		target = &sessionChoice{Session: *s, seen: seen, paused: pausedHere}
+	} else if req.Session != "" {
 		found, err := findSession(h, directory, req.Session, now)
 		if err != nil {
 			return finish(false, "MEX couldn't read its session record: "+err.Error()+". Nothing changed.")
@@ -319,7 +359,7 @@ func sessionPauseCommand(stdin io.Reader, stdout io.Writer, getenv Env) int {
 		return finish(true, capital(name)+" isn't paused. Nothing to resume.")
 	}
 	ev := contract.Event{Agent: target.Agent, SessionID: target.SessionID, ProjectID: target.ProjectID, Checkout: target.Checkout}
-	if !changeSessionPause(ev, directory, paused) {
+	if !changeSessionPause(ev, directory, paused, exact) {
 		return finish(false, "MEX couldn't save the change for "+name+". Nothing changed; try again.")
 	}
 	out.Changed, out.Paused = true, paused

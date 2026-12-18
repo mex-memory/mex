@@ -29,6 +29,7 @@ export interface SetupStep {
   /** The checkout the step ran for. */
   scope: string | null;
   state: JobState;
+  pending?: "pause" | "cancel";
   /** Set before a paid step starts; seconds are derived from the tokens at the quote's rate. */
   estimate?: { tokens?: number; seconds?: number };
   progress?: StepProgress;
@@ -70,11 +71,17 @@ function lastSummary(reader: Reader, jobId: string): string | undefined {
   return reader.all<{ summary: string }>("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1", jobId)[0]?.summary;
 }
 
+export function setupStepCheckout(row: Pick<JobRow, "params">): string | null {
+  try {
+    const params = JSON.parse(row.params || "{}") as { checkout?: unknown } | null;
+    return typeof params?.checkout === "string" ? params.checkout : null;
+  } catch { return null; }
+}
+
 /** One step from its job row. */
 export function stepFromRow(reader: Reader, row: JobRow): SetupStep {
   const kind = row.kind as SetupStepKind;
-  let scope: string | null = null;
-  try { scope = (JSON.parse(row.params || "{}") as { checkout?: string }).checkout ?? null; } catch { /* no scope */ }
+  const scope = setupStepCheckout(row);
   const terminal = TERMINAL_STATES.includes(row.state);
   let summary: string | undefined;
   try { summary = jobKind(row.kind)?.display?.(row, reader)?.summary; } catch { /* old jobs may not have a display record */ }
@@ -84,6 +91,7 @@ export function stepFromRow(reader: Reader, row: JobRow): SetupStep {
   const usageLimit = readUsageLimit(row);
   return {
     kind, jobId: row.id, label: kind === "learn-deeper" ? LABELS[kind] : jobKind(row.kind)?.label ?? LABELS[kind] ?? row.kind, scope, state: row.state,
+    ...(row.request && (row.state === "running" || row.state === "queued" && row.request === "cancel") ? { pending: row.request } : {}),
     ...(estimate ? { estimate } : {}), ...(progress ? { progress } : {}), ...(summary ? { summary } : {}),
     cost: costOf(reader, row.id), startedAt: row.created_at, finishedAt: row.finished_at,
     ...(usageLimit ? { usageLimit } : {}),
@@ -105,19 +113,28 @@ export function setupFailureDetail(steps: readonly Pick<SetupStep, "kind" | "sta
  * A step with no row was never queued here (not reached yet, or deep analysis was skipped).
  * A skip is the setting `learning.deep.skipped`, not a job row, so this list does not grow a state for it.
  */
-export function readSetupSteps(reader: Reader, projectId: string): SetupStep[] {
-  const steps: SetupStep[] = [];
+export function readSetupStepRows(reader: Reader, projectId: string): JobRow[] {
+  const steps: JobRow[] = [];
   for (const kind of SETUP_STEP_KINDS) {
     const row = reader.all<JobRow>(`SELECT * FROM jobs WHERE project_id=? AND kind=?
       ORDER BY CASE WHEN state IN ('done','done with gaps','failed','cancelled') THEN 1 ELSE 0 END, created_at DESC, id DESC LIMIT 1`, projectId, kind)[0];
-    if (row) steps.push(stepFromRow(reader, row));
+    if (row) steps.push(row);
   }
   return steps;
 }
 
+export function readSetupSteps(reader: Reader, projectId: string): SetupStep[];
+export function readSetupSteps<T>(reader: Reader, projectId: string, project: (step: SetupStep, row: JobRow) => T): T[];
+export function readSetupSteps<T>(reader: Reader, projectId: string, project?: (step: SetupStep, row: JobRow) => T): (SetupStep | T)[] {
+  return readSetupStepRows(reader, projectId).map(row => {
+    const step = stepFromRow(reader, row);
+    return project ? project(step, row) : step;
+  });
+}
+
 export type StepAction = "pause" | "resume" | "cancel";
 /** The only way a view starts or stops setup work: through the jobs API, never a process. */
-export function actOnStep(writer: RecordWriter, jobId: string, action: StepAction): SetupStep {
-  const row = requestJob(writer, jobId, action);
+export function actOnStep(writer: RecordWriter, jobId: string, action: StepAction, requireCurrent?: (row: JobRow) => void): SetupStep {
+  const row = requestJob(writer, jobId, action, requireCurrent);
   return stepFromRow({ all: (sql, ...args) => writer.db.prepare(sql).all(...(args as never[])) as never }, row);
 }

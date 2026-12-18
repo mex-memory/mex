@@ -26,7 +26,7 @@ import type { RecordWriter } from "../record/index.js";
 import type { BatchContext } from "../record/jobs.js";
 import { learningRunPrefix, UNPARSED_REPLY } from "../record/learning-rows.js";
 import { shortHash } from "../record/project.js";
-import { activityFor, saveActivity, sourceSubject, stageOfCall, type DeepActivity, type Subject } from "./activity.js";
+import { activityFor, noteDeepRules, saveActivity, saveDeepRules, sourceSubject, stageOfCall, type DeepActivity, type DeepRule, type Subject } from "./activity.js";
 import { rememberNote, rememberObservationLinks, rememberObservations, rememberSetting } from "./cancel.js";
 import { coverageKey, knownHotPaths, learningProof, makeNoteProof, noteKey, readTeamCoverage, recentProofSources, saveSourceReads, sourceRead, type SourceRef } from "./coverage.js";
 import { dispositionKey, mergeDispositions, readDispositions, type CandidateDisposition } from "./dispositions.js";
@@ -249,6 +249,7 @@ function updateActivity(input: PipelineInput, item?: Subject, result?: string): 
       const { stage, startedAt, subject, title } = first;
       activity.current = active.length === 1 ? { startedAt, subject, title }
         : { startedAt, subject: `${active.length} ${stage === 1 ? "source" : "rule"} batches` };
+      if (active.length > 1) activity.source = { subject, title };
     }
     saveActivity(context, activity);
   } catch { /* Observing a job cannot hold up the job. */ }
@@ -627,6 +628,8 @@ async function writeProcedure(input: PipelineInput, project: string, index: numb
   const reply = await call(input, name, promptText(procedurePrompt), "cheap", 0, fixedOf(procedurePrompt));
   const proposal = procedureProposal(sample, reply.text, reply.model, plan);
   if (!proposal) return 0;
+  const text = proposal.oneLine ?? proposal.text;
+  noteDeepRules(context, [{ id, text, status: "checking" }]);
   let count = 0;
   await withPublicationChecks(input, [proposal], sample.paths, async (checked, kept, nameDrops) => propose(kept, {
     projectPath: plan.checkout, home: context.writer.location.home, ...checked,
@@ -639,6 +642,9 @@ async function writeProcedure(input: PipelineInput, project: string, index: numb
       recordUnknownNames(gate, project, context.job.id, nameDrops);
       if (nameDrops.length) add(input.state.counts, "producer-dropped.unknown-name", nameDrops.length);
       recordPublicationDrops(gate, project, context.job.id, kept, results);
+      saveDeepRules({ writer: gate, job: context.job }, accepted.length
+        ? [{ id, text, status: "question", entryId: accepted[0]!.entryId }]
+        : [{ id, text, status: "dropped", reason: "Couldn’t save it as a rule." }]);
       const set = gate.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
       for (const item of accepted) {
         const rows = reviewRows(gate, project, context.job.id);
@@ -814,7 +820,7 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
   const documents = name === "early" ? [] : candidates.filter(candidate => candidate.kind === "doc" && !candidate.document?.consumerUsage);
   const docs = await runStageCalls(packDocumentSources(documents).map((batch, i) => async stageControl => {
     const parts = docsParts(batch, input.state.version >= REPEATED_EVIDENCE_VERSION, input.state.version >= DOCUMENT_EVIDENCE_VERSION);
-    const reply = await call({ ...input, stageControl }, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
+    const reply = await call({ ...input, stageControl, subject: sourceSubject(batch[0], "Contributor docs") }, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
     return { reply, parsed: parseDocs(reply.text, batch, paths, guardEchoes, input.state.version >= REVIEW_TARGET_VERSION,
       input.state.version >= DOCUMENT_EVIDENCE_VERSION) };
   }), modelParallelism(input));
@@ -981,6 +987,24 @@ async function evaluateDrafts(input: PipelineInput, name: string, counts: Pipeli
   return verdicts;
 }
 
+const gateDropReason: Record<Exclude<GateVerdict, "keep">, string> = {
+  "drop-stale": "The current code contradicts it.",
+  "drop-done": "It describes a change that was already made.",
+  "drop-vague": "It doesn’t say what to do or when.",
+  "drop-tooling": "A tool already checks it.",
+  "drop-generic": "It doesn’t describe a rule specific to this repo.",
+  "drop-duplicate": "An existing rule already covers it.",
+  "drop-no-action": "It doesn’t specify an action.",
+  "drop-default": "It’s already a default for this repo.",
+  "drop-maintainer": "It applies only to maintainers or a personal setup.",
+  "drop-overreach": "It goes beyond what the sources support.",
+  "drop-bundled": "It combines several different actions.",
+};
+
+function ruleUpdate(draft: Draft, status: DeepRule["status"], reason?: string, entryId?: string): DeepRule {
+  return { id: claimHash(draft.entry.claim), text: draft.entry.claim, status, reason, entryId };
+}
+
 type DraftToPublish = { routed: Routed; draft: Draft; earlier?: SavedNorm };
 
 async function publishDrafts(input: PipelineInput, name: string, drafts: DraftToPublish[], counts: PipelineState["counts"],
@@ -992,10 +1016,12 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
     ? await existingKnowledge(deps.tree) : undefined;
   drafts = drafts.filter(({ routed, draft, earlier }) => {
     if (earlier?.refused || retired.has(claimHash(routed.proposal.oneLine ?? "")) || retired.has(claimHash(routed.proposal.text))) {
+      noteDeepRules(context, [ruleUpdate(draft, "dropped", "You previously removed this rule.")]);
       add(counts, "producer-dropped.forgotten");
       return false;
     }
     if (!earlier && known?.(routed.proposal.text, routed.proposal.oneLine ?? draft.entry.claim)) {
+      noteDeepRules(context, [ruleUpdate(draft, "dropped", "An existing rule already covers it.")]);
       add(counts, "producer-dropped.duplicate");
       noteDispositions(context, draft.support.observations.map(({ source }) => ({
         id: source.id, disposition: "duplicate", detail: "drop-duplicate",
@@ -1054,6 +1080,8 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
         reviewers: combined.reviewers.length, proven, status: entry.mex.status,
         route: item.routed.route, signal: combined.pulls.length >= 2 || proven ? "strong" : "weak", link: entry.mex.source.ref });
       saveReviewRows(upsert, project, context.job.id, [...rows.values()]);
+      saveDeepRules({ writer: gate, job: context.job }, [ruleUpdate(item.draft,
+        entry.mex.status === "proposed" ? "question" : "trial", undefined, id)]);
       add(counts, proven ? "proven" : "prose");
       if (item.routed.route === "code-rule" && support.source !== "docs") {
         add(counts, "code-norms");
@@ -1099,6 +1127,28 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
         recordPublicationDrops(gate, project, context.job.id, kept, results);
         for (const result of results) if (result.status === "dropped") add(counts, "producer-dropped." + result.reason);
         if (nameDrops.length) add(counts, "producer-dropped.unknown-name", nameDrops.length);
+        // Screening may drop proposals or replace them with copies. Match by stable ID.
+        const updates: DeepRule[] = [];
+        for (const { proposal } of nameDrops) {
+          const item = byId.get(proposal.id ?? producerEntryId(proposal.producer, proposal.key));
+          if (item) updates.push(ruleUpdate(item.draft, "dropped", "It names something missing from the repo or its sources."));
+        }
+        for (const [index, result] of results.entries()) {
+          const proposal = kept[index]!;
+          const item = byId.get(proposal.id ?? producerEntryId(proposal.producer, proposal.key));
+          if (!item) continue;
+          if (result.status === "dropped") {
+            const reason = result.reason === "duplicate-entry" || result.reason === "duplicate-rule-line" ? "An existing rule already covers it."
+              : result.reason === "check-fails" ? "It didn’t pass the check against the code."
+                : result.reason === "secret" ? "It may contain private text." : "It couldn’t be checked or saved.";
+            updates.push(ruleUpdate(item.draft, "dropped", reason));
+          } else if (result.status === "review") {
+            updates.push(ruleUpdate(item.draft, "question", "It conflicts with another rule."));
+          } else if (result.status === "accepted" && !accepted.some(entry => entry.entryId === result.entryId && entry.change !== "unchanged")) {
+            updates.push(ruleUpdate(item.draft, "dropped", "An existing rule already covers it."));
+          }
+        }
+        saveDeepRules({ writer: gate, job: context.job }, updates);
         add(counts, "saved", saved);
         counts["proven-share"] = (counts["proven-code-norms"] ?? 0) / Math.max(1, counts["code-norms"] ?? 0);
         const set = gate.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
@@ -1187,7 +1237,11 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
       if (excluded.size) add(counts, "review.skipped-suggestion", excluded.size);
     }
   }
+  noteDeepRules(input.context, unique.map(draft => ruleUpdate(draft, "checking")));
   const proved = await proveDrafts(input, name, counts, unique.filter(draft => !excluded?.has(draft.support.key)), legacy, savedNorms);
+  const provedKeys = new Set(proved.map(({ draft }) => draft.support.key));
+  noteDeepRules(input.context, unique.filter(draft => !provedKeys.has(draft.support.key))
+    .map(draft => ruleUpdate(draft, "dropped", "Couldn’t check it against the available evidence.")));
   const completeQuotes = state.version >= REPEATED_EVIDENCE_VERSION;
   const queue = proved.flatMap(({ draft, proof: checked }) => {
     // An already enforced rule still fails proof even with suggestions off.
@@ -1197,22 +1251,39 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
     // A restored paragraph or scoped case must pass the gate in its own right. An older matching
     // sentence cannot supply permission to publish it or broaden its scope.
     const independent = proof !== ordinary || !!draft.localContext || !!draft.requiresPattern && draft.support.source === "review";
-    if (independent && old) { add(counts, "local-already-known"); return []; }
+    if (independent && old) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "An existing rule already covers it.")]);
+      add(counts, "local-already-known");
+      return [];
+    }
     if (old?.refused) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "You previously removed this rule.")]);
       add(counts, "producer-dropped.forgotten");
       return [];
     }
-    if (old && !draft.support.observations.some(observation => !stored.find(item => item.id === observation.id)?.normId)) return [];
+    if (old && !draft.support.observations.some(observation => !stored.find(item => item.id === observation.id)?.normId)) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "An existing rule already covers it.")]);
+      return [];
+    }
     if (old && draft.support.earlier === old.id && first?.get(old.id) === old.claim && !supportsEarlyRule(old.entry.mex, proof)) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "The evidence supports a different rule.")]);
       add(counts, "support-unrelated");
       return [];
     }
     if (old && input.context.writer.setting(project, learnedWaitingKey(old.id))) draft.support.refused = true;
     const routed = routeEntry(proof, input.plan.origin, draft.model, { completeQuotes });
-    if ("dropped" in routed || draft.requiresPattern && !routed.proven) { add(counts, "proof-dropped"); return []; }
+    if ("dropped" in routed || draft.requiresPattern && !routed.proven) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "dropped" in routed ? routed.dropped : "Couldn’t confirm the code pattern.")]);
+      add(counts, "proof-dropped");
+      return [];
+    }
     const document = draft.support.source === "docs" && state.version >= DOCUMENT_EVIDENCE_VERSION;
     const passages = document ? documentSupport(draft.entry, proof) : undefined;
-    if (document && !passages) { add(counts, "doc-dropped.incomplete-proof"); return []; }
+    if (document && !passages) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "The cited documentation doesn’t support the whole rule.")]);
+      add(counts, "doc-dropped.incomplete-proof");
+      return [];
+    }
     const quote = draft.support.source === "docs" && routed.route === "process-rule" ? proof.quotes[0]?.quote : undefined;
     const contexts = sources && !draft.localContext && draft.support.source === "review"
       ? proof.quotes.map(({ id }) => sources.get(id)?.context) : undefined;
@@ -1235,7 +1306,10 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const repairVerdicts = repairs.length
     ? await evaluateDrafts(input, name + ".split", counts, repairs.map(item => item.rule), earlier, legacy)
     : new Map<string, GateVerdict>();
-  const dropNotes = (support: Draft["support"], detail: string) => {
+  const dropNotes = (draft: Draft, detail: Exclude<GateVerdict, "keep"> | "local-unconfirmed") => {
+    const support = draft.support;
+    noteDeepRules(input.context, [ruleUpdate(draft, "dropped",
+      detail === "local-unconfirmed" ? "Couldn’t verify it against the code." : gateDropReason[detail])]);
     noteDispositions(input.context, support.observations.map(({ source }) => ({
       id: source.id, disposition: detail === "drop-duplicate" ? "duplicate" as const : "dropped" as const, detail,
     })));
@@ -1243,14 +1317,15 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const publish = queue.flatMap(item => {
     const verdict = item.old ? "keep" : verdicts.get(item.rule.id);
     if (item.independent && verdict !== "keep") {
-      dropNotes(item.draft.support, verdict ?? "local-unconfirmed");
+      dropNotes(item.draft, verdict ?? "local-unconfirmed");
       return [];
     }
     if (verdict === "drop-bundled") {
-      if (item.target) { dropNotes(item.draft.support, verdict); return []; }
+      if (item.target) { dropNotes(item.draft, verdict); return []; }
       const parts = keptRepairs(bundledDrafts(item.proof, item.draft, item.rule, state.version >= SOURCE_CHECK_VERSION) ?? [],
         repairVerdicts, part => part.rule.id);
-      if (!parts.length) { dropNotes(item.draft.support, verdict); return []; }
+      if (!parts.length) { dropNotes(item.draft, verdict); return []; }
+      noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", "Split into separate rules for review.")]);
       return parts.flatMap(part => {
         const routed = routeEntry(part.proof, input.plan.origin, item.draft.model, {
           completeQuotes, checkPreferences: state.version >= SOURCE_CHECK_VERSION,
@@ -1259,13 +1334,18 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
         return "dropped" in routed ? [] : [{ draft: { ...part.draft, support: part.proof.cluster }, routed }];
       });
     }
-    if (verdict && verdict !== "keep") { dropNotes(item.draft.support, verdict); return []; }
+    if (verdict && verdict !== "keep") { dropNotes(item.draft, verdict); return []; }
     if (item.target && "review" in item.target) add(counts, "target." + item.target.review);
     const routed = routeEntry(item.proof, input.plan.origin, item.draft.model, {
       gateKept: verdict === "keep", completeQuotes, checkPreferences: !item.old && state.version >= SOURCE_CHECK_VERSION,
       reviewSources: sources, descriptions, target: item.target,
     });
-    return "dropped" in routed ? [] : [{ draft: { ...item.draft, support: item.proof.cluster }, routed, earlier: item.old }];
+    if ("dropped" in routed) {
+      noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", routed.dropped)]);
+      return [];
+    }
+    if (item.old) noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", "An existing rule already covers it.")]);
+    return [{ draft: { ...item.draft, support: item.proof.cluster }, routed, earlier: item.old }];
   });
   const number = await publishDrafts(input, name, publish, counts, candidates);
   state.counts = counts;
@@ -1379,6 +1459,9 @@ async function publishRecent(input: PipelineInput, state: PipelineState, recent:
         const kept = active.get(item.id);
         if (!kept) continue;
         const entry = kept.entry, raw = serializeEntry(entry), hash = sourceDigest(raw);
+        if (kept.change !== "unchanged" && gate.setting(project, learnedTrialKey(item.id)) !== "permanent") {
+          saveDeepRules({ writer: gate, job }, [{ id: claimHash(entry.mex.one_line), text: entry.mex.one_line, status: "trial", entryId: item.id }]);
+        }
         const label = entry.mex.source.label;
         // Review can confirm this exact decision by removing the trial label.
         const confirmed = label?.startsWith(LEARNED_TRIAL_LABEL) ? sourceDigest(serializeEntry({ ...entry, mex: {

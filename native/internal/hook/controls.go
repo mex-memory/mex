@@ -96,7 +96,7 @@ func sessionControl(ev contract.Event) (paused bool, recognized bool) {
 	return false, false
 }
 
-func changeSessionPause(ev contract.Event, directory string, paused bool) bool {
+func changeSessionPause(ev contract.Event, directory string, paused bool, exact ...bool) bool {
 	file := pausePath(directory, ev.Agent, ev.SessionID)
 	for _, path := range []string{filepath.Join(directory, "hooks.db"), filepath.Join(directory, "hooks.db-wal"), filepath.Join(directory, "hooks.db-shm")} {
 		if !safeTelemetryFile(path) {
@@ -108,7 +108,13 @@ func changeSessionPause(ev contract.Event, directory string, paused bool) bool {
 		return false
 	}
 	defer hooks.Close()
-	err = hooks.SetSessionPaused(localrecord.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: ev.ProjectID, Checkout: ev.Checkout, Paused: paused}, func(value bool) error { return publishPause(file, value) })
+	session := localrecord.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: ev.ProjectID, Checkout: ev.Checkout, Paused: paused}
+	publish := func(value bool) error { return publishPause(file, value) }
+	if len(exact) > 0 && exact[0] {
+		err = hooks.SetExistingSessionPaused(session, publish)
+	} else {
+		err = hooks.SetSessionPaused(session, publish)
+	}
 	return err == nil
 }
 

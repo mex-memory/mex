@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { assertUntracked, equalSnapshot, readSnapshot, replaceFile, snapshotBytes, type Snapshot } from "../install/files.js";
-import type { RecordReader, RecordWriter } from "../record/index.js";
+import { RecordReader, type RecordWriter } from "../record/index.js";
 import { recordCreatedParent } from "../install/directories.js";
 
 const PREFIX = "native-v1:";
@@ -19,9 +19,10 @@ export function nativeExcludeBlock(text: string): RegExpExecArray | null {
   return excludePattern.exec(text);
 }
 
-export function excludeBeforeBlock(writer: RecordWriter | undefined, file: string): Snapshot | undefined {
-  const rows = writer?.db.prepare("SELECT old_value FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT ?")
-    .iterate(file, PREFIX + "exclude", MAX_ROWS);
+export function excludeBeforeBlock(reader: RecordReader | RecordWriter | undefined, file: string): Snapshot | undefined {
+  const sql = "SELECT old_value FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT ?";
+  const rows = reader instanceof RecordReader ? reader.iterate<{ old_value: string }>(sql, file, PREFIX + "exclude", MAX_ROWS)
+    : reader?.db.prepare(sql).iterate(file, PREFIX + "exclude", MAX_ROWS);
   for (const row of rows ?? []) {
     const previous = snapshot.parse(JSON.parse(String(row.old_value)));
     if (!nativeExcludeBlock(snapshotBytes(previous)?.toString("latin1") ?? "")) return previous;
@@ -29,9 +30,10 @@ export function excludeBeforeBlock(writer: RecordWriter | undefined, file: strin
   return undefined;
 }
 
-export function journalOwnsNativeFile(writer: RecordWriter | undefined, file: string, text: string): boolean {
-  const row = writer?.db.prepare("SELECT new_value FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT 1")
-    .get(file, PREFIX + "file");
+export function journalOwnsNativeFile(reader: RecordReader | RecordWriter | undefined, file: string, text: string): boolean {
+  const sql = "SELECT new_value FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT 1";
+  const row = reader instanceof RecordReader ? reader.get<{ new_value: string }>(sql, file, PREFIX + "file")
+    : reader?.db.prepare(sql).get(file, PREFIX + "file");
   if (typeof row?.new_value !== "string") return false;
   try {
     const written = snapshot.parse(JSON.parse(row.new_value));
@@ -90,7 +92,7 @@ function undoExclude(current: Snapshot, before: Snapshot, after: Snapshot): Snap
   return { data: Buffer.from(text, "latin1").toString("base64"), mode: current.mode };
 }
 
-export function restoreNativeFiles(writer: RecordWriter): { restored: string[]; conflicts: string[] } {
+export function restoreNativeFiles(writer: RecordWriter, within?: (path: string) => boolean): { restored: string[]; conflicts: string[] } {
   const restored = new Set<string>(), conflicts = new Set<string>();
   const absent = new Set<string>();
   const db = writer.db;
@@ -100,6 +102,8 @@ export function restoreNativeFiles(writer: RecordWriter): { restored: string[]; 
       .all(PREFIX + "%", MAX_ROWS + 1) as Row[];
     if (rows.length > MAX_ROWS) throw new Error("The rule-file journal exceeds its bound.");
     for (const row of rows) {
+      // Removing one repo restores only the files inside its checkouts.
+      if (within && !within(row.path)) continue;
       if (conflicts.has(row.path)) continue;
       try {
         const kind = kindSchema.parse(row.key.slice(PREFIX.length));
@@ -135,7 +139,7 @@ export function restoreNativeFiles(writer: RecordWriter): { restored: string[]; 
         restored.add(row.path);
       } catch { conflicts.add(row.path); }
     }
-    db.prepare("DELETE FROM settings WHERE key IN ('native.defaults.v1', 'native.codex-fallback.v1') AND scope LIKE 'checkout:%'").run();
+    if (!within) db.prepare("DELETE FROM settings WHERE key IN ('native.defaults.v1', 'native.codex-fallback.v1') AND scope LIKE 'checkout:%'").run();
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
   return { restored: [...restored], conflicts: [...conflicts] };

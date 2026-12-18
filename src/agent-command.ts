@@ -125,8 +125,7 @@ export function opencodeSessionConfig(existing: string | undefined = process.env
  * create-entry operations, which also covers `mex wiki apply --help`) and the
  * `mex wiki validate` self-check, with the `--help` forms for discovery.
  * Without them the agent can stage operation files but nothing applies them.
- * `mex setup next` is allowed so the one-paste setup loop works in a headless
- * session too; bare `mex setup` and its other forms are not.
+ * No form of `mex setup` is allowed here; setup needs a person.
  * Maintenance, Team commands and personal-note writes still require a person.
  * In 0.9, `mex log` aliases to `mex note`, so neither is pre-approved here.
  * The host matches these
@@ -148,8 +147,6 @@ export const HEADLESS_CLAUDE_MEX_COMMANDS = [
   "mex logging",
   "mex timeline",
   "mex capabilities",
-  // The one-paste setup loop: applies the last step and prints the next task.
-  "mex setup next",
 ] as const;
 
 /** Whether a `mex ...` command line starts with a pre-approved headless command. */

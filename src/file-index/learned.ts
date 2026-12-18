@@ -59,7 +59,7 @@ export async function queueLearnedIndex({ writer, job, signal }: BatchContext, c
         const owner = db.prepare("SELECT 1 FROM jobs WHERE id=? AND state='running' AND owner=? AND request IS NULL")
           .get(job.id, job.owner);
         const last = db.prepare("SELECT state FROM jobs WHERE project_id=? AND kind='file-index' AND id<>? AND json_extract(params,'$.checkout')=? ORDER BY rowid DESC LIMIT 1")
-          .get(projectId, queued.id, checkout);
+          .get(projectId, queued, checkout);
         if (!owner || signal?.aborted || !needsIndex(writer, projectId, checkout)
           || last && last.state !== "done" && last.state !== "done with gaps") throw new SkipIndex();
       },

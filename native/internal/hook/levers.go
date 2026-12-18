@@ -93,12 +93,12 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 	if !enabled && !nudgeEvent {
 		return
 	}
-	if faultFeature(recordDirectory, ev.Agent, string(ev.Kind), codeLever, now) {
+	if faultFeature(recordDirectory, ev.Agent, string(ev.Kind), codeLever, now, activityFor(ev, now)) {
 		return
 	}
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, recordDirectory))
 	if err != nil {
-		noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now)
+		noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now, activityFor(ev, now))
 		return
 	}
 	defer hooks.Close()
@@ -129,7 +129,7 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 			return json.Marshal(state)
 		})
 		if err != nil {
-			noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now)
+			noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now, activityFor(ev, now))
 			reply.PersonLine = ""
 		}
 	}
@@ -228,7 +228,7 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 		return nil, nil
 	})
 	if err != nil {
-		noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now)
+		noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now, activityFor(ev, now))
 		return contract.Reply{PersonLine: nudgeLine}, nil
 	}
 	if reply.PersonLine == "" {

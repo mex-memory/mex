@@ -1,0 +1,496 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { BrowserRouter } from "react-router-dom";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { MachineReviewQueueSchema, type MachineReviewCard } from "@mex/hub-contracts/machine";
+import { getFixture } from "./fixtures";
+import { chooseRepo } from "./frame.test-helper";
+import { MachineHub } from "./MachineHub";
+
+const normal = "Run the type checker before opening a pull request";
+const conflict = "Read the live cart when checkout starts";
+const migration = "Run checkout migrations during the release";
+const judged = "Keep real customer names out of test data";
+const personal = "Describe diagrams in their image captions";
+const publicRule = "Use the shared spacing scale in new components";
+const unknownRule = "Check links when moving a page";
+
+function renderAt(path: string) {
+  window.history.replaceState(null, "", path);
+  const user = userEvent.setup();
+  render(<BrowserRouter><MachineHub /></BrowserRouter>);
+  return user;
+}
+
+async function openReview(path = "/knowledge/review?fixture=home") {
+  const user = renderAt(path);
+  await screen.findByRole("heading", { name: "Review", level: 2 });
+  return user;
+}
+
+const queue = () => within(screen.getByRole("region", { name: "Review queue" }));
+const row = (claim: string) => queue().getByRole("link", { name: new RegExp("^" + claim) });
+const heading = (claim: string) => screen.getByRole("heading", { name: claim, level: 2 });
+const action = (name: string, claim?: string) => {
+  const focused = document.activeElement?.closest<HTMLElement>("[data-review-card]");
+  const card = claim ? screen.getByRole("article", { name: claim }) : focused
+    ?? queue().getAllByRole("article").find(item => within(item).queryByRole("link", { current: "page" })) ?? queue().getAllByRole("article")[0];
+  return within(card).getByRole("button", { name });
+};
+const reviewTab = () => within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: /^Review( \d+)?$/u });
+
+async function movedTo(claim: string) {
+  await waitFor(() => expect(heading(claim)).toHaveFocus());
+  expect(row(claim)).toBeVisible();
+}
+
+describe("Review fixtures", () => {
+  it("shows a single list of actionable cards and opens the evidence on demand", async () => {
+    expect(MachineReviewQueueSchema.parse(getFixture("home").review).total).toBe(8);
+    const user = await openReview();
+    expect(queue().getAllByRole("article").map(card => within(card).getByRole("heading").textContent)).toEqual([
+      conflict, migration, normal, publicRule, unknownRule, "Add a keyboard example for new controls", judged, personal,
+    ]);
+    expect(screen.getAllByText(/^Two notes disagree/u)).toHaveLength(2);
+    expect(screen.queryByText("Start checkout from a saved cart snapshot")).toBeNull();
+    await user.click(within(queue().getByRole("article", { name: conflict })).getByRole("link", { name: "See both" }));
+    expect(screen.getByText("Start checkout from a saved cart snapshot")).toBeVisible();
+    expect(heading(conflict)).toHaveFocus();
+  });
+
+  it("opens a shareable card URL and keeps Review when changing repo scope", async () => {
+    const user = await openReview();
+    await user.click(row(normal));
+    expect(window.location.pathname).toBe("/knowledge/review/storefront%3Atype-check");
+    expect(window.location.search).toBe("?fixture=home");
+    expect(heading(normal)).toHaveFocus();
+    expect(reviewTab()).toHaveAttribute("aria-current", "page");
+
+    await chooseRepo(user, "Design kit");
+    expect(window.location.pathname).toBe("/repos/design-kit/knowledge/review");
+    expect(queue().getAllByRole("link")).toHaveLength(2);
+    await user.click(row(publicRule));
+    expect(window.location.pathname).toBe("/repos/design-kit/knowledge/review/design-kit%3Aspacing");
+    expect(heading(publicRule)).toHaveFocus();
+  });
+
+  it("supports arrows and action keys and treats those keys as input in the editor", async () => {
+    const user = await openReview();
+    await user.keyboard("{ArrowDown}");
+    await movedTo(migration);
+    await user.keyboard("{ArrowUp}");
+    await movedTo(conflict);
+    await user.click(row(normal));
+    await user.keyboard("s");
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(heading(normal)).toBeVisible();
+
+    await user.keyboard("e");
+    const input = await screen.findByRole("textbox", { name: "Claim" });
+    expect(input).toHaveFocus();
+    await user.keyboard("{End}ske{ArrowDown}");
+    expect(input).toHaveValue(normal + "ske");
+    expect(heading(normal)).toBeVisible();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await user.click(action("Cancel"));
+    expect(action("Edit")).toHaveFocus();
+    await user.keyboard("k");
+    expect(await screen.findByText("Kept for you", { exact: true })).toBeVisible();
+    await movedTo(publicRule);
+  });
+
+  it("keeps a note immediately and links to the personal copy", async () => {
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
+    await user.click(action("Keep for me"));
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    await movedTo(publicRule);
+    expect(screen.getByText("Kept for you", { exact: true })).toBeVisible();
+    await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
+    const note = await screen.findByRole("region", { name: normal });
+    expect(note).toHaveTextContent("Personal");
+    expect(window.location.pathname).toBe("/knowledge/items/storefront%3AonlyYou%3Amx_typecheck");
+  });
+
+  it("keeps the edited claim, text, kind and scope", async () => {
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
+    await user.click(action("Edit"));
+    const claim = "Run workspace checks locally";
+    const text = "Run the type check at the root before pushing a change.";
+    await user.clear(await screen.findByRole("textbox", { name: "Claim" }));
+    expect(action("Keep for me")).toBeDisabled();
+    expect(action("Keep for me")).toHaveAccessibleDescription("Enter a claim and note text to save.");
+    await user.paste(claim);
+    await user.clear(screen.getByRole("textbox", { name: "Note text" }));
+    await user.paste(text);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Kind" }), "procedure");
+    await user.type(screen.getByRole("textbox", { name: "Scope pattern 1" }), "apps/api/**");
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    await user.click(action("Keep for me"));
+    await movedTo(publicRule);
+    await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
+    const note = await screen.findByRole("region", { name: claim });
+    expect(note).toHaveTextContent(text);
+    expect(note).toHaveTextContent("Procedure");
+    expect(note).toHaveTextContent("Applies toapps/api");
+  });
+
+  it("lists every retirement before using a proposal and moves both notes to Forgotten", async () => {
+    const user = await openReview();
+    await user.click(action("Use the new one"));
+    const dialog = await screen.findByRole("alertdialog", { name: "Use this proposal?" });
+    expect(within(dialog).getByText("Saves the proposal as your note.")).toBeVisible();
+    expect(dialog).toHaveTextContent("Moves to Forgotten: “Start checkout from a saved cart snapshot”, “Use the checkout seed when testing the guest cart”");
+    await user.click(within(dialog).getByRole("button", { name: "Use the new one" }));
+
+    await movedTo(migration);
+    expect(screen.getByText("Proposal used; 2 notes retired")).toBeVisible();
+    await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
+    expect(await screen.findByRole("region", { name: conflict })).toHaveTextContent("Personal");
+    await user.click(within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: "Items" }));
+    await user.click(await screen.findByRole("link", { name: /Forgotten/ }));
+    const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
+    expect(table).toHaveTextContent("Start checkout from a saved cart snapshot");
+    expect(table).toHaveTextContent("Use the checkout seed when testing the guest cart");
+  });
+
+  it("keeps current notes and dismisses a proposal without a dialog", async () => {
+    const user = await openReview();
+    await user.click(action("Keep the old one"));
+    await movedTo(migration);
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.getByText("Kept your current notes. The proposal was dismissed.")).toBeVisible();
+    await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
+    expect(await screen.findByRole("region", { name: "Start checkout from a saved cart snapshot" })).toBeVisible();
+  });
+
+  it("retires a personal judged note using Knowledge's wording and focuses it in Forgotten", async () => {
+    const user = await openReview("/repos/docs-site/knowledge/review/docs-site%3Aalt-text?fixture=home");
+    expect(heading(personal)).toBeVisible();
+    expect(screen.getByText("Checked by model.")).toBeVisible();
+    await user.click(action("Retire"));
+    const dialog = await screen.findByRole("alertdialog", { name: "Forget this note?" });
+    expect(dialog).toHaveTextContent("MEX stops using it. The file stays on disk, and it moves to Forgotten or dropped.");
+    await user.click(within(dialog).getByRole("button", { name: "Forget" }));
+    await movedTo(unknownRule);
+    await user.click(screen.getByRole("link", { name: "View in Forgotten" }));
+    expect(await screen.findByRole("row", { name: new RegExp(personal) })).toHaveFocus();
+  });
+
+  it("shows a file diff before retiring a judged team note", async () => {
+    const user = await openReview("/repos/storefront/knowledge/review/storefront%3Afixtures?fixture=home");
+    await user.click(action("Retire"));
+    const dialog = await screen.findByRole("alertdialog", { name: "Forget this team note?" });
+    await user.click(within(dialog).getByRole("button", { name: "Review changes" }));
+    const preview = await screen.findByRole("alertdialog", { name: "Review retirement" });
+    expect(within(preview).getByRole("region", { name: "File diff" })).toHaveTextContent("status: retired");
+    await user.click(within(preview).getByRole("button", { name: "Confirm" }));
+    await movedTo(normal);
+    expect(screen.getByText("Moved to Forgotten")).toBeVisible();
+  });
+
+  it.each([
+    ["review-handled", "Already handled in the terminal (Kept)"],
+    ["review-handled-unknown", "Already handled in the terminal"],
+  ])("shows the handled result inline in %s and lets the user move on", async (variant, message) => {
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=" + variant);
+    await user.click(action("Keep for me"));
+    expect(await screen.findByText(message, { exact: true })).toBeVisible();
+    expect(action("Next")).toHaveFocus();
+    expect(row(normal)).toHaveAttribute("aria-current", "page");
+    await user.click(action("Next"));
+    await movedTo(publicRule);
+    expect(screen.queryByText(message, { exact: true })).toBeNull();
+  });
+
+  it("retries a busy write once, surfaces the failure, and permits another attempt", async () => {
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=review-busy");
+    await user.click(action("Keep for me"));
+    expect(await screen.findByText("MEX is busy, retrying…")).toHaveAttribute("role", "status");
+    expect(action("Keep for me")).toBeDisabled();
+    expect(action("Keep for me")).toHaveAccessibleDescription("MEX is busy, retrying…");
+    expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save. Try again.");
+    expect(heading(normal)).toBeVisible();
+    await user.click(action("Keep for me"));
+    await movedTo(publicRule);
+  });
+
+  it("shows an illustration-free empty state with a working Knowledge link", async () => {
+    const user = await openReview("/knowledge/review?fixture=review-empty");
+    expect(screen.getByRole("heading", { name: "Nothing to review." })).toBeVisible();
+    expect(screen.getByText("Conflicting rules, proposed notes and agent issues appear here.")).toBeVisible();
+    expect(screen.queryByText("Answered in the last 7 days (0)")).toBeNull();
+    expect(screen.queryByRole("region", { name: "Review queue" })).toBeNull();
+    expect(reviewTab()).toHaveTextContent(/^Review$/);
+    await user.click(screen.getByRole("link", { name: "Open Knowledge" }));
+    expect(await screen.findByRole("heading", { name: "Knowledge", level: 1 })).toBeVisible();
+  });
+
+  it("shows loading while waiting for the first queue", async () => {
+    const user = await openReview("/knowledge/review?fixture=review-loading");
+    expect(screen.getByText("Loading Review…")).toHaveAttribute("role", "status");
+    expect(screen.queryByText("Nothing to review.")).toBeNull();
+    await user.click(reviewTab());
+    expect(window.location.search).toBe("?fixture=review-loading");
+  });
+
+  it("keeps the last queue visible while updating", async () => {
+    await openReview("/knowledge/review?fixture=updating");
+    expect(screen.getByText("Updating…")).toHaveAttribute("role", "status");
+    expect(queue().getAllByRole("article")).toHaveLength(8);
+  });
+
+  it("links Home's Review count to the matching repo scope", async () => {
+    const user = renderAt("/?fixture=home");
+    const all = await screen.findByRole("link", { name: /See all \d+ in Review/ });
+    await user.click(all);
+    expect(await screen.findByRole("heading", { name: "Review", level: 2 })).toBeVisible();
+    expect(window.location.pathname).toBe("/knowledge/review");
+
+    await chooseRepo(user, "Storefront");
+    await user.click(screen.getByRole("link", { name: "Home" }));
+    const scoped = await screen.findByRole("link", { name: /See all \d+ in Review/ });
+    expect(scoped).toHaveAttribute("href", "/repos/storefront/knowledge/review?fixture=home");
+    await user.click(scoped);
+    expect(window.location.pathname).toBe("/repos/storefront/knowledge/review");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  it("updates the Review tab's count as the queue and repo change", async () => {
+    const user = await openReview();
+    expect(reviewTab()).toHaveTextContent(/^Review 8$/u);
+    await user.click(action("Keep the old one"));
+    await movedTo(migration);
+    expect(reviewTab()).toHaveTextContent(/^Review 7$/u);
+    await chooseRepo(user, "Storefront");
+    expect(reviewTab()).toHaveTextContent(/^Review 3$/u);
+  });
+});
+
+const problem = (status: number, code: string, extras: object = {}) => Response.json({
+  status, code, title: code, detail: "Review the current card and open the preview again.", requestId: "live-review", ...extras,
+}, { status });
+const liveFour = getFixture("home").review!.cards.slice(0, 4).sort((a, b) =>
+  Number(Boolean(b.contradiction)) - Number(Boolean(a.contradiction)) || a.createdAt.localeCompare(b.createdAt));
+const liveNormal = liveFour.find(({ claim }) => claim === normal)!;
+const liveConflict = liveFour.find(({ claim }) => claim === conflict)!;
+const proposalPreview = {
+  preview: {
+    path: "personal/notes/mx_proposal.md", checkout: liveConflict.checkout, revision: "use-token", diff: "", checks: [],
+    effects: {
+      save: { key: "storefront:onlyYou:mx_proposal", claim: liveConflict.claim, audience: "onlyYou" },
+      retire: [liveConflict.contradiction!.current[0]], cost: 0,
+    },
+  },
+};
+const applied = (outcome = "kept") => Response.json({
+  type: "applied", outcome, toast: "Saved this decision", knowledgeKey: liveNormal.repoId + ":onlyYou:mx_typecheck",
+});
+
+function liveHub(selected?: MachineReviewCard) {
+  let cards = [...liveFour];
+  const fixture = getFixture("home");
+  const load = vi.fn(async (_cursor: string | null) => Response.json({
+    cards, byRepo: { storefront: cards.length }, oldest: cards[0]?.createdAt ?? null, total: cards.length, nextCursor: null,
+  }));
+  const write = vi.fn(async (_action: string, _init: RequestInit) => applied());
+  const fetch = vi.fn(async (input: string, init: RequestInit) => {
+    const { pathname, searchParams } = new URL(input, window.location.origin);
+    if (pathname === "/api/v1/review") {
+      if (searchParams.has("limit")) return Response.json({ total: cards.length, byRepo: { storefront: cards.length } });
+      return load(searchParams.get("cursor"));
+    }
+    if (pathname.startsWith("/api/v1/review/cards/")) {
+      const [encoded, action] = pathname.slice("/api/v1/review/cards/".length).split("/");
+      if (action) return write(action, init);
+      const item = cards.find(({ key }) => key === decodeURIComponent(encoded));
+      return item ? Response.json(item) : problem(404, "INVALID_REQUEST");
+    }
+    if (pathname === "/api/v1/session") return Response.json(fixture.session);
+    if (pathname === "/api/v1/projects") return Response.json({ projects: fixture.projects.map(project => ({ ...project, checkouts: project.checkouts.map(checkout => ({ ...checkout, exists: true })) })) });
+    if (pathname === "/api/v1/home") return Response.json(getFixture("empty").overview);
+    if (pathname === "/api/v1/agents") return Response.json({ agents: [] });
+    if (pathname === "/api/v1/jobs") return Response.json([]);
+    throw new Error("Unexpected request " + input);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const path = "/knowledge/review" + (selected ? "/" + encodeURIComponent(selected.key) : "");
+  window.history.replaceState(null, "", path);
+  const user = userEvent.setup();
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
+  render(<QueryClientProvider client={client}><BrowserRouter><MachineHub /></BrowserRouter></QueryClientProvider>);
+  return {
+    user, load, write, fetch,
+    remove: (key: string) => { cards = cards.filter((card) => card.key !== key); },
+    change: (card: MachineReviewCard) => { cards = cards.map((value) => value.key === card.key ? card : value); },
+  };
+}
+
+const payload = (init: RequestInit) => JSON.parse(String(init.body));
+
+describe("Live Review", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("shows loading, reports a queue error, and retries into the live card and count", async () => {
+    const app = liveHub(liveNormal);
+    let fail!: (value: Response) => void;
+    app.load.mockImplementationOnce(() => new Promise((resolve) => { fail = resolve; }));
+    expect(await screen.findByText("Loading Review…", { selector: "p" })).toBeVisible();
+    act(() => fail(problem(503, "REVIEW_UNAVAILABLE")));
+    expect(await screen.findByText("Couldn’t load Review.")).toBeVisible();
+    await app.user.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("heading", { name: normal, level: 2 })).toBeVisible();
+    expect(reviewTab()).toHaveTextContent(/^Review 4$/u);
+  });
+
+  it("explains a partial empty page without declaring the queue empty", async () => {
+    const app = liveHub();
+    app.load.mockResolvedValueOnce(Response.json({
+      cards: [], total: 0, byRepo: {}, oldest: null, nextCursor: null,
+      partial: [{ note: "Some cards are missing because Review reached its reading limit." }],
+    }));
+    expect(await screen.findByText("Some cards are missing because Review reached its reading limit.")).toBeVisible();
+    expect(screen.queryByText("Nothing to review.")).toBeNull();
+  });
+
+  it("keeps the legacy Share shortcut inert and only sends a personal edit", async () => {
+    const app = liveHub(liveNormal);
+    await screen.findByRole("heading", { name: normal });
+    await app.user.keyboard("s");
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(app.write).not.toHaveBeenCalled();
+    await app.user.click(action("Edit"));
+    await app.user.type(await screen.findByRole("textbox", { name: "Claim" }), " before release");
+    await app.user.click(action("Keep for me"));
+    expect(await screen.findByText("Saved this decision")).toBeVisible();
+    expect(app.write).toHaveBeenCalledTimes(1);
+    const [name, input] = app.write.mock.calls[0];
+    expect(name).toBe("edit");
+    expect(payload(input)).toMatchObject({ action: "edit", then: "keep", expectedRevision: liveNormal.revision });
+  });
+
+  it("shows the server's effects and confirms with CSRF and separate request keys", async () => {
+    const app = liveHub(liveConflict);
+    const [retired, kept] = liveConflict.contradiction!.current;
+    app.write.mockResolvedValueOnce(Response.json(proposalPreview)).mockImplementationOnce(async () => {
+      app.remove(liveConflict.key);
+      return applied("used");
+    });
+    await screen.findByRole("heading", { name: conflict });
+    await app.user.click(action("Use the new one"));
+    const dialog = await screen.findByRole("alertdialog", { name: "Use this proposal?" });
+    expect(dialog).toHaveTextContent(liveConflict.claim);
+    expect(dialog).toHaveTextContent(retired.claim);
+    expect(dialog).not.toHaveTextContent(kept.claim);
+    expect(payload(app.write.mock.calls[0][1])).not.toHaveProperty("apply");
+    await app.user.click(within(dialog).getByRole("button", { name: "Use the new one" }));
+    expect(await screen.findByText("Saved this decision")).toBeVisible();
+    expect(payload(app.write.mock.calls[1][1])).toMatchObject({ apply: true, previewRevision: "use-token" });
+    const [first, second] = app.write.mock.calls.map(([, init]) => new Headers(init.headers));
+    expect(first.get("x-mex-csrf")).toBe("fixture");
+    expect(second.get("x-mex-csrf")).toBe("fixture");
+    expect(first.get("idempotency-key")).toBeTruthy();
+    expect(second.get("idempotency-key")).toBeTruthy();
+    expect(second.get("idempotency-key")).not.toBe(first.get("idempotency-key"));
+  });
+
+  it("shows a proven already handled outcome and advances without resubmitting", async () => {
+    const app = liveHub(liveNormal);
+    app.write.mockImplementationOnce(async () => {
+      app.remove(liveNormal.key);
+      return problem(409, "ALREADY_HANDLED", { outcome: "Kept" });
+    });
+    await screen.findByRole("heading", { name: normal });
+    await app.user.click(action("Keep for me"));
+    expect(await screen.findByText("Already handled in the terminal (Kept)")).toBeVisible();
+    expect(action("Next")).toHaveFocus();
+    await app.user.click(action("Next"));
+    await waitFor(() => expect(queue().queryByRole("link", { name: new RegExp("^" + normal) })).toBeNull());
+    expect(app.write).toHaveBeenCalledTimes(1);
+  });
+
+  it("retries a busy action using the same key", async () => {
+    const app = liveHub(liveNormal);
+    app.write.mockResolvedValueOnce(problem(503, "MEX_BUSY")).mockImplementationOnce(async () => {
+      app.remove(liveNormal.key);
+      return applied("kept");
+    });
+    await screen.findByRole("heading", { name: normal });
+    await app.user.click(action("Keep for me"));
+    expect(await screen.findByText("MEX is busy, retrying…")).toBeVisible();
+    expect(await screen.findByText("Saved this decision")).toBeVisible();
+    const keys = app.write.mock.calls.map(([, init]) => new Headers(init.headers).get("idempotency-key"));
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toBeTruthy();
+    expect(keys[0]).toBe(keys[1]);
+  });
+
+  it("closes a stale preview and displays the current version", async () => {
+    const app = liveHub(liveConflict);
+    const current = { ...liveConflict, claim: "Read the live cart again after a retry", revision: "new-card" };
+    app.write.mockResolvedValueOnce(Response.json(proposalPreview)).mockImplementationOnce(async () => {
+      app.change(current);
+      return problem(409, "STALE_PREVIEW", { current });
+    });
+    await screen.findByRole("heading", { name: conflict });
+    await app.user.click(action("Use the new one"));
+    const dialog = await screen.findByRole("alertdialog", { name: "Use this proposal?" });
+    await app.user.click(within(dialog).getByRole("button", { name: "Use the new one" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Review the current card and open the preview again.");
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(heading(current.claim)).toBeVisible();
+  });
+
+  it("focuses the first appended card when the last page loads", async () => {
+    const app = liveHub();
+    const first = { byRepo: { storefront: 2 }, oldest: liveNormal.createdAt, total: 2 };
+    app.load.mockResolvedValueOnce(Response.json({ ...first, cards: [liveConflict], nextCursor: "next-page" }))
+      .mockResolvedValueOnce(Response.json({ ...first, cards: [liveNormal], nextCursor: null }));
+    await app.user.click(await screen.findByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(heading(normal)).toHaveFocus());
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+  });
+
+  it("restarts paging from the first page after the queue changes", async () => {
+    const app = liveHub(liveNormal);
+    const first = { cards: [liveNormal], byRepo: { storefront: 2 }, oldest: liveNormal.createdAt, total: 2, nextCursor: "old-page" };
+    app.load.mockResolvedValueOnce(Response.json(first)).mockResolvedValueOnce(problem(409, "REVIEW_CHANGED"));
+    const more = await screen.findByRole("button", { name: "Show more" });
+    await app.user.click(more);
+    await waitFor(() => expect(app.load.mock.calls.map(([cursor]) => cursor)).toEqual([null, "old-page", null]));
+    expect(await screen.findByRole("link", { name: new RegExp("^" + conflict) })).toBeVisible();
+  });
+});
+
+it("refreshes live Review on the stream and after ten seconds without it", async () => {
+  class Stream extends EventTarget {
+    static CLOSED = 2;
+    static stream: Stream;
+    onerror?: () => void;
+    readyState = 1;
+    close() { this.readyState = Stream.CLOSED; }
+    constructor() { super(); Stream.stream = this; }
+  }
+  vi.stubGlobal("EventSource", Stream);
+  try {
+    const app = liveHub();
+    await screen.findByRole("heading", { name: conflict });
+    const count = app.load.mock.calls.length;
+    act(() => { Stream.stream.dispatchEvent(new Event("heartbeat")); });
+    await waitFor(() => expect(app.load.mock.calls.length).toBeGreaterThan(count));
+    const refreshed = app.load.mock.calls.length;
+    act(() => {
+      Stream.stream.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ topics: ["knowledge"] }) }));
+    });
+    await waitFor(() => expect(app.load.mock.calls.length).toBeGreaterThan(refreshed));
+    const disconnected = app.load.mock.calls.length;
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    act(() => { Stream.stream.close(); Stream.stream.onerror?.(); });
+    expect(screen.getByText("Live updates are off (your network blocks streaming). Refreshing every 10 s.")).toBeVisible();
+    await act(() => vi.advanceTimersByTimeAsync(9_999));
+    expect(app.load).toHaveBeenCalledTimes(disconnected);
+    await act(() => vi.advanceTimersByTimeAsync(1));
+    expect(app.load).toHaveBeenCalledTimes(disconnected + 1);
+  } finally { vi.unstubAllGlobals(); vi.useRealTimers(); }
+});

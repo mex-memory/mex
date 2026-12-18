@@ -6,6 +6,7 @@ import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parse as parseToml } from "smol-toml";
 import { parse as parseYaml } from "yaml";
+import { nestedRepoMatcher } from "../nested-repos.js";
 
 export const PURPOSES = ["test", "build", "lint", "typecheck", "format"] as const;
 export type Purpose = typeof PURPOSES[number];
@@ -77,18 +78,22 @@ export class RepoFiles {
   private cache = new Map<string, string | undefined>();
   /** True once a bound was reached; the scan is then partial. */
   truncated = false;
-  constructor(readonly root: string) {}
+  private readonly nested: (path: string) => boolean;
+  constructor(readonly root: string) { this.nested = nestedRepoMatcher(root); }
 
   private full(path: string): string { return path === "" ? this.root : join(this.root, ...path.split("/")); }
 
   isFile(path: string): boolean {
+    if (this.nested(path)) return false;
     try { const stat = lstatSync(this.full(path)); return stat.isFile() && !stat.isSymbolicLink(); } catch { return false; }
   }
   isDirectory(path: string): boolean {
+    if (this.nested(path + "/")) return false;
     try { const stat = lstatSync(this.full(path)); return stat.isDirectory() && !stat.isSymbolicLink(); } catch { return false; }
   }
 
   read(path: string): string | undefined {
+    if (this.nested(path)) return;
     if (this.cache.has(path)) return this.cache.get(path);
     let text: string | undefined;
     if (this.files >= SCAN_LIMITS.files || this.bytes >= SCAN_LIMITS.totalBytes) this.truncated = true;
@@ -107,6 +112,7 @@ export class RepoFiles {
 
   /** Child directory names, without links or the folders MEX never scans. */
   directoriesIn(path: string): string[] {
+    if (this.nested(path + "/")) return [];
     if (++this.directories > SCAN_LIMITS.directories) { this.truncated = true; return []; }
     try {
       return readdirSync(this.full(path), { withFileTypes: true })
@@ -115,6 +121,7 @@ export class RepoFiles {
     } catch { return []; }
   }
   filesIn(path: string): string[] {
+    if (this.nested(path + "/")) return [];
     try {
       return readdirSync(this.full(path), { withFileTypes: true })
         .filter(entry => entry.isFile() && !entry.isSymbolicLink()).map(entry => entry.name).sort();

@@ -6,8 +6,9 @@ import type { Pull } from "./forge.js";
 import { repoPath } from "./git.js";
 import { ImportFile, MAX_SESSIONS, SESSIONS_PER_BATCH } from "./session-import.js";
 import { repository } from "./source.js";
+import { LEARN_KIND } from "./kind.js";
 
-export const LEARN_KIND = "learn-deeper";
+export { LEARN_KIND };
 export const LEARN_COMMAND = "mex learn";
 export const DEEP_ANALYSIS = "Deep analysis";
 /** The review list asks a person about at most this many waiting rules per run; the rest stay listed. */
@@ -44,6 +45,7 @@ export const Plan = z.object({
   docs: z.array(z.string().refine(repoPath)).max(MAX_DOCS),
   sessions: z.array(ImportFile).max(MAX_SESSIONS).default([]),
   refresh: z.boolean().default(false),
+  waitForSetup: z.literal(true).optional(),
   gaps: z.array(z.string().max(180)).max(12),
   estimate: z.number().int().positive(), ceiling: z.number().int().positive(),
   /** Learn deeper v2: the harvest plan (`harvest/types.ts` HarvestPlan). Its presence selects the v2 pipeline. */

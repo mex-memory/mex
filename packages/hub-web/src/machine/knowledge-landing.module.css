@@ -1,0 +1,201 @@
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
+  gap: 16px;
+}
+
+.grouping {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  gap: 2px;
+  min-height: 40px;
+  padding: 3px;
+  color: var(--muted-foreground);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.grouping label {
+  display: flex;
+  cursor: pointer;
+}
+
+.grouping label > span {
+  display: flex;
+  align-items: center;
+  padding-inline: 9px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.grouping input:checked + span {
+  color: var(--foreground);
+  background: var(--card);
+  border-color: var(--border);
+}
+
+.grouping label:hover > span {
+  color: var(--foreground);
+}
+
+.grouping input:focus-visible + span {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  padding: 16px 18px;
+  color: var(--card-foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--knowledge-card-radius);
+}
+
+.cardHeading {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cardHeading h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.cardHeading h2,
+.description {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cardHeading > span,
+.description {
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.description {
+  margin: 3px 0 0;
+  line-height: 1.4;
+}
+
+.groupStatus {
+  margin-block: 12px 8px;
+}
+
+.statusBar {
+  display: flex;
+  height: 8px;
+  gap: 2px;
+  overflow: hidden;
+  border-radius: 4px;
+}
+
+.statusBar > span {
+  flex-basis: 0;
+}
+
+.statusCounts {
+  display: flex;
+  gap: 10px;
+  margin-top: 5px;
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.statusCounts > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+.statusCounts [data-status="upToDate"] svg { color: var(--success); }
+.statusCounts [data-status="codeChanged"] svg { color: var(--warning); }
+.statusCounts [data-status="outOfDate"] svg { color: var(--danger); }
+
+.statusCounts svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 1.8;
+}
+
+.groupItems {
+  display: grid;
+  margin: 0 0 8px;
+  padding: 0;
+  list-style: none;
+}
+
+.groupItems > li {
+  min-width: 0;
+}
+
+.groupItems > li + li {
+  border-top: 1px solid var(--border);
+}
+
+.groupItem {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(36%);
+  align-items: center;
+  column-gap: 12px;
+  min-height: 38px;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  font-size: 14px;
+  line-height: 1.4;
+  text-decoration: none;
+  text-underline-offset: 3px;
+}
+
+.groupItem > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.groupItem:is(:hover, :focus-visible) > span:first-child {
+  color: var(--foreground);
+  text-decoration: underline;
+}
+
+.groupKind {
+  text-align: end;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.card:only-child .groupStatus { display: none; }
+
+.groupMore {
+  width: fit-content;
+  min-height: 24px;
+  margin-top: auto;
+}
+
+.areaFootnote {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+@media (max-width: 560px) {
+  .card { padding: 14px 15px; }
+}

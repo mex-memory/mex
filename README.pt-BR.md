@@ -21,7 +21,7 @@ Agentes esquecem entre sessões, e as notas que você deixa para eles ficam desa
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
 [![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
 
-[Instalação](#install) · [O que você ganha](#what-you-get) · [Veja funcionando](#see-it-work) · [Como funciona](#how-it-works) · [Comandos](#everyday-commands) · [Equipes](#working-with-a-team) · [Perguntas frequentes](#faq) · [Atualizar da 0.8](#upgrading-from-08)
+[Instalação](#install) · [O que você ganha](#what-you-get) · [Veja funcionando](#see-it-work) · [Como funciona](#how-it-works) · [Comandos](#everyday-commands) · [Passagem de contexto](#handoffs) · [Perguntas frequentes](#faq) · [Atualizar da 0.8](#upgrading-from-08)
 
 </div>
 
@@ -85,11 +85,9 @@ Uma nota dizia que o servidor de desenvolvimento roda na porta 3000, e o Claude 
 <a id="how-it-works"></a>
 ## Como funciona
 
-<p align="center"><img src="docs/diagrams/readme/how-it-works.png" alt="Você conta uma nota ao MEX uma vez, o código muda, e a próxima sessão do Claude Code ou do Codex recebe só as notas que continuam valendo. Equipes compartilham notas por meio de uma branch git revisada." width="1000"></p>
-
 - **Suas notas ficam na sua máquina.** Cada uma é verificada contra o código, e uma nota que o código tornou falsa é segurada.
 - **Cada nova sessão recebe as notas que continuam valendo**, pelos próprios hooks e arquivos de regras do Claude Code e do Codex. Se o MEX falhar, sua sessão segue sem ser afetada.
-- **O MEX nunca edita seu `CLAUDE.md` ou `AGENTS.md`.** Os arquivos de regras dele ficam ignorados pelo git até você compartilhar (veja as [perguntas frequentes](#faq)).
+- **O MEX nunca edita seu `CLAUDE.md` ou `AGENTS.md`.** Os arquivos de regras dele ficam ignorados pelo git (veja as [perguntas frequentes](#faq)).
 
 <a id="everyday-commands"></a>
 ## Comandos do dia a dia
@@ -103,7 +101,6 @@ Uma nota dizia que o servidor de desenvolvimento roda na porta 3000, e o Claude 
 | `mex check` | Verifica quais notas continuam valendo. Somente leitura, sem IA. |
 | `mex check --diff <base>` | O mesmo para uma branch, para pre-push ou CI. Não armazena nada. |
 | `mex edit` · `mex wrong` · `mex forget` | Corrige uma nota, retira uma errada (guardando o motivo) ou a descarta. |
-| `mex share` | Mostra uma prévia de como compartilhar suas notas e arquivos de regras em uma nova branch git. |
 | `mex handoff "<line>"` | Deixa uma passagem de bastão para a próxima pessoa nesta branch. |
 | `mex doctor` | O que o MEX está fazendo aqui, e uma correção para cada problema que ele registrou. |
 | `mex off` · `mex on` | Desliga ou liga o MEX neste repo (`--all` para todos os repos, `--for 2h` para pausar). |
@@ -115,41 +112,8 @@ Rode `mex --help` para ver a lista completa.
 
 Cada sessão pede ao agente que guarde, com `mex note`, fatos, regras ou decisões duradouros que você disser. Seu agente vai pedir que você aprove esse comando como qualquer outro; o MEX não o aprova de antemão. Notas salvas pelo agente aparecem como `[Claude Code noted, …]` ou `[Codex noted, …]` até você editá-las com `mex edit`. Para salvar suas próprias palavras diretamente, digite `mex note: …` na sessão.
 
-<a id="working-with-a-team"></a>
-## Trabalhando em equipe
-
-As notas são pessoais até você compartilhá-las. Compartilhar é uma branch git que você revisa como código:
-
-```sh
-mex share                               # prévia: uma nova branch com suas notas e arquivos de regras
-mex share --apply --expect <rev>        # cria a branch que você viu na prévia
-mex share --apply --expect <rev> --pr   # também faz push e abre um pull request
-```
-
-Sua branch atual não é alterada, e nada é enviado sem `--pr`. Cada nota compartilhada é um arquivo Markdown no PR:
-
-```markdown
-<!-- .mex/learned/mx_f5a7ede674674894feeb10b3.md -->
----
-mex:
-  id: mx_f5a7ede674674894feeb10b3
-  kind: rule
-  scope:
-    - "**"
-  source:
-    type: person
-    ref: mex note 2026-11-18
-    quote: apps/api tests use mocha, not jest, despite the root jest.config.js
-  evidence: person
-  one_line: apps/api tests use mocha, not jest, despite the root jest.config.js
-  checks: []
-  status: active
-  created: 2026-11-18
----
-apps/api tests use mocha, not jest, despite the root jest.config.js
-```
-
-Uma nota com verificações também lista contra o que foi verificada, com hashes de arquivo. Os comandos de teste e build que o MEX encontrou na configuração são compartilhados do mesmo jeito, um arquivo cada. O mesmo PR leva os arquivos de regras gerados: `.claude/rules/mex.md`, um `.claude/rules/mex-area-*.md` para uma pasta que já tem seu próprio `AGENTS.md`, e um novo `AGENTS.md` em cada outra pasta que recebe comandos. Ele também leva `.mex/config.json`, `.mex/sources.json` e `.mex/native.json`. Depois do merge, a sessão do Claude Code ou do Codex de um colega recebe as notas da equipe. Cada máquina mantém seus próprios bancos de dados.
+<a id="handoffs"></a>
+## Passagem de contexto
 
 `mex handoff` deixa para a próxima pessoa em uma branch:
 - a branch;
@@ -162,7 +126,7 @@ Ele passa por uma varredura de segredos e é gravado em `.mex/handoffs/`. Você 
 
 ## Privacidade, telemetria e custo
 
-- **Suas notas ficam na sua máquina** até você compartilhá-las por uma branch git revisada. O MEX não tem serviço hospedado e não precisa de conta no MEX nem de chave de API.
+- **Suas notas pessoais ficam na sua máquina.** O MEX não tem serviço hospedado e não precisa de conta do MEX nem de chave de API.
 - **A telemetria vem ligada por padrão.** O MEX envia contagens de uso anônimas: nunca código, caminhos de arquivo, prompts ou nomes de repo. Desligue com `mex telemetry off` ou `DO_NOT_TRACK=1`, e veja o que é enviado com `mex telemetry inspect`. Detalhes: [TELEMETRY.md](TELEMETRY.md).
 - **Custo:** `mex` e a primeira tela custam $0. Parte do trabalho em segundo plano, como reverificar notas, usa o menor modelo do seu agente no seu próprio plano, dentro de um limite que o MEX impõe. `mex doctor` mostra o uso da semana. Aprender com o que você digita fica **desligado** até você rodar `mex config set learning.statements on`.
 
@@ -176,7 +140,7 @@ Não. O MEX lê seus arquivos de regras e sinaliza linhas que parecem desatualiz
 - **Os arquivos de regras gerados por ele**, como acima. O git os ignora por meio de um bloco do MEX em `.git/info/exclude`.
 - **Arquivos locais em `.mex/`**, também ignorados.
 
-Nada é rastreado até você rodar `mex share`, que faz commit de `.mex/learned/*.md`, dos arquivos de regras gerados e de `.mex/config.json`, `sources.json` e `native.json` em uma nova branch. `mex handoff` grava `.mex/handoffs/` para você fazer o commit. Suas notas e os bancos de dados do MEX ficam na pasta do MEX, fora do repo.
+O MEX continua lendo as notas do repositório em `.mex/learned/`. `mex handoff` grava `.mex/handoffs/` para você fazer o commit. Suas notas e os bancos de dados do MEX ficam na pasta do MEX, fora do repo.
 
 **Para onde foram o Hub, a Wiki e o MCP?**
 Eles não estão no beta. Um Hub reconstruído está previsto para a 0.9.0, e o beta não tem servidor MCP. O MEX 0.8.5 continua na tag `latest` do npm, com o seu [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.pt-BR.md). Em um repo 0.8, `mex hub` continua abrindo suas páginas da 0.8.
@@ -193,7 +157,7 @@ Este beta é a primeira parte da 0.9.0. A versão completa acrescenta:
 
 - **Aprender com o seu histórico:** notas tiradas de pull requests, revisões, CI e histórico de commits, não só do que você diz.
 - **Verificações mais profundas:** notas verificadas contra o que o código significa, começando pelo TypeScript, para pegar mais notas desatualizadas.
-- **O Hub:** uma interface local para as suas notas e as da sua equipe.
+- **O Hub** permite consultar suas notas e as do repositório em uma interface local.
 - **Mais agentes:** Cursor e outros, além do Claude Code e do Codex.
 
 <a id="upgrading-from-08"></a>

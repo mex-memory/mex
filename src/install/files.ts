@@ -1,8 +1,10 @@
+import { execFile } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { gitRefusedLongPath, longPathLimitSentence } from "../record/git-checkout.js";
 import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
+import { promisify } from "node:util";
 
 export interface Snapshot { data: string | null; mode: number; }
 export const MAX_SETTINGS_BYTES = 1 << 20;
@@ -23,6 +25,14 @@ export function installPath(path: string): string {
       suffix.unshift(basename(parent)); parent = dirname(parent);
     }
   }
+}
+
+/**
+ * MEX's home as the install spells it: the real path of what exists (`installPath`). The record folds
+ * Windows paths to lower case, so hook commands built from it must go through here to match the file.
+ */
+export function installHome(home: string): string {
+  try { return dirname(installPath(join(home, "placeholder"))); } catch { return home; }
 }
 
 export function readSnapshot(path: string, maxBytes = MAX_RUNTIME_BYTES): Snapshot {
@@ -207,6 +217,27 @@ function applyUntracked(path: string, answer: UntrackedAnswer): void {
   throw new Error(gitSlowSentence(`change ${path}`));
 }
 
+const git = promisify(execFile);
+
+export async function installationTracking(path: string, signal?: AbortSignal): Promise<"tracked" | "untracked" | "outside"> {
+  let parent = dirname(path);
+  while (!lstatSync(parent, { throwIfNoEntry: false })) {
+    if (dirname(parent) === parent) throw new Error("The installation parent is unavailable.");
+    parent = dirname(parent);
+  }
+  try {
+    await git("git", ["-C", parent, "ls-files", "--error-unmatch", "--", path], {
+      timeout: 1500, maxBuffer: 128 << 10, windowsHide: true, signal, env: { ...process.env, GIT_LITERAL_PATHSPECS: "1" },
+    });
+    return "tracked";
+  } catch (error) {
+    const result = error as { code?: number; stderr?: string };
+    if (result.code === 1) return "untracked";
+    if (result.code === 128 && /not a git repository/i.test(result.stderr ?? "")) return "outside";
+    throw error;
+  }
+}
+
 /** A settings directory can itself belong to a dotfiles repo. Never edit tracked files. */
 export function assertUntracked(path: string): void {
   const prepared = untrackedCache?.get(pathKey(path));
@@ -236,12 +267,23 @@ export function replaceFile(path: string, expected: Snapshot, desired: Snapshot)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   if (!samePath(installPath(path), path)) throw new Error(`Installation path was redirected: ${path}`);
   const temporary = join(dirname(path), `.mex-install-${process.pid}-${randomBytes(8).toString("hex")}`);
+  let created = false;
   try {
-    writeFileSync(temporary, Buffer.from(desired.data, "base64"), { flag: "wx", mode: desired.mode });
+    const fd = openSync(temporary, "wx", desired.mode);
+    created = true;
+    try { writeFileSync(fd, Buffer.from(desired.data, "base64")); }
+    finally { closeSync(fd); }
     chmodSync(temporary, desired.mode);
     if (!equalSnapshot(readSnapshot(path), expected)) throw new Error(`File changed during installation: ${path}`);
     renameSync(temporary, path);
-  } finally {
-    try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  } catch (error) {
+    if (created) {
+      try { unlinkSync(temporary); } catch { /* Keep the original write failure. */ }
+    }
+    // Jobs compare consecutive causes. A new scratch name each time would defeat their retry limit.
+    if (error instanceof Error && (error as NodeJS.ErrnoException).path === temporary) {
+      error.message = error.message.replaceAll(temporary, () => `temporary file for ${path}`);
+    }
+    throw error;
   }
 }

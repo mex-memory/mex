@@ -1,3 +1,4 @@
+import { displayDeepTitle, type Subject } from "./activity.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -39,6 +40,7 @@ const LEASE_MS = 120_000;
 const FORK_FEW = 5;
 
 export interface ReviewProgress {
+  current?: Subject;
   access?: RepositoryAccess;
   /** Merged or closed pull requests in the window, once listed. */
   listed?: number;
@@ -499,6 +501,11 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
   };
   const detailBatch = reviewBatch(DETAILS_PER_QUERY, (group: ListedPull[]) => {
     if (signal.aborted) throw new Stopped();
+    const first = group[0];
+    if (first && showCounts) {
+      progress.current = { subject: `PR #${first.id}`, title: displayDeepTitle(first.title) };
+      report?.();
+    }
     return captureChanges(client, group.map(({ source, id, at }) => ({ source, point: { id, at } }) satisfies ForgeItem));
   }, async (group, { rows, spoken, textIds }) => {
     const read = new Set<string>();
@@ -545,6 +552,8 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
     ...Array.from({ length: QUERIES_IN_FLIGHT }, detail),
   ], stop);
 
+  delete progress.current;
+  if (showCounts) report?.();
   const selected = pulls.filter(spoken).sort((a, b) => b.at.localeCompare(a.at) || Number(b.id) - Number(a.id));
   state.completeAt ??= now();
   delete state.refresh;

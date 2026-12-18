@@ -25,8 +25,8 @@ function instructions(markers: typeof SKILLS, eol: string): string {
     "- Follow the current request and repository instructions.",
     "- Check the entry's source and verdict before relying on it.",
     "- Use `mex note` for explicit personal notes and decisions.",
-    "- Use `mex check` to inspect checks and `mex wrong` to retire incorrect knowledge.",
-    "- Preview `mex share` before sharing personal knowledge with the team.",
+    "- Use `mex check` to verify repository knowledge against the code.",
+    "- Use `mex wrong` to report incorrect knowledge.",
     markers.end].join(eol);
 }
 

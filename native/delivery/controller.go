@@ -34,6 +34,8 @@ type Environment struct {
 	policy                *policyCache
 	Home, RecordDirectory string
 	Now                   time.Time
+	AgentHome             string
+	MeasureActivity       func() time.Duration
 	Scorer                string // environment override, resolved without I/O
 	Surfaces              string // all-surface state or JSON map, test override
 	Offline               bool
@@ -620,8 +622,8 @@ func noteCompactionEdits(h *record.Hooks, ev contract.Event, g *group) error {
 }
 
 func baseRequest(ev contract.Event, env Environment, project, checkout string) record.DeliveryRequest {
-	at, _ := gitstate.Read(checkout)
-	return record.DeliveryRequest{
+	at, ref, _ := gitstate.ReadWithRef(checkout)
+	req := record.DeliveryRequest{
 		Lanes:   true,
 		Session: record.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: project, Checkout: checkout},
 		AgentID: ev.AgentID,
@@ -631,11 +633,20 @@ func baseRequest(ev contract.Event, env Environment, project, checkout string) r
 		SurfaceMode: func(surface string) string { return surfaceSetting(env, project, surface) },
 		Offline:     env.Offline,
 	}
+	if project == ev.ProjectID && checkout == ev.Checkout {
+		if ev.Kind == contract.SessionStart && ev.AgentID == "" && env.AgentHome != "" {
+			req.Profile = &record.SessionProfile{Branch: strings.TrimPrefix(ref, "refs/heads/"), AgentHome: env.AgentHome}
+		}
+		req.MeasureActivity = env.MeasureActivity
+	}
+	return req
 }
 
-// collect finds candidates per checkout without touching SQLite. Snapshots
-// load once per checkout per call.
+// collect finds candidates per checkout. Snapshots load once per checkout per
+// call, and the hint policy opens the record only when a listed hint matches.
 func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[]answerCard, retirements *entries.Retirements) []*group {
+	hintExpiry := hintPolicy{directory: env.RecordDirectory}
+	defer hintExpiry.close()
 	byCheckout := map[string]*group{}
 	var order []*group
 	get := func(project, checkout string) *group {
@@ -663,6 +674,7 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 			rememberFocus(ev, env, g.snap, anchors...)
 		}
 		if g != nil && g.snap != nil {
+			gate := hintGate(&hintExpiry, g.project, ev.Agent, env.Now)
 			finish := phase(env.Trace, "prompt-index")
 			ix, snapshot, err := entries.PromptIndex(env.RecordDirectory, env.Home, g.project, g.checkout, *g.snap, aidsSetting(env))
 			finish()
@@ -670,7 +682,6 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 				g.snap = &snapshot
 				g.cands = promptMoments(ev.Prompt.Text, g.snap)
 				byID := map[string]*entries.Item{}
-				gate := hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now)
 				for i := range g.snap.Items {
 					it := &g.snap.Items[i]
 					if it.NeedsHintGate && !gate(it) {
@@ -701,7 +712,7 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 			if vocabulary != nil {
 				// Vocabulary pointers bypass the delivery packer, so check their
 				// source entries before handing the cards to the renderer.
-				pointers := vocabularyPointers(ev, env, g.snap, hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now))
+				pointers := vocabularyPointers(ev, env, g.snap, gate)
 				for _, p := range pointers {
 					for i := range g.snap.Items {
 						it := &g.snap.Items[i]
@@ -744,7 +755,7 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 			}
 			gate := hintGates[g.project]
 			if gate == nil {
-				gate = hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now)
+				gate = hintGate(&hintExpiry, g.project, ev.Agent, env.Now)
 				hintGates[g.project] = gate
 			}
 			if v.name == contract.ToolRead && v.checkout == ev.Checkout && v.project == ev.ProjectID && !v.subagent {

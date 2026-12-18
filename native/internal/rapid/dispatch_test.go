@@ -22,7 +22,7 @@ func TestHandoffGuard(t *testing.T) {
 	var reply bytes.Buffer
 	noted := make(chan string, 2)
 	exited := make(chan int, 2)
-	g := Arm(Config{Exit: func(code int) { exited <- code }, Note: func(d, a, e, s string) { noted <- s }, Budget: 150 * time.Millisecond, SlowMark: 5 * time.Millisecond, Slow: signal}, "claude-code", "PreToolUse", now, &reply, []byte("{}\n"), func() string { return dir }, nil)
+	g := Arm(Config{Exit: func(code int) { exited <- code }, Note: func(d, a, e, s string, _ *Activity) { noted <- s }, Budget: 150 * time.Millisecond, SlowMark: 5 * time.Millisecond, Slow: signal}, "claude-code", "PreToolUse", now, &reply, []byte("{}\n"), func() string { return dir }, nil)
 	defer g.Finish()
 	g.At("capture")
 	select {

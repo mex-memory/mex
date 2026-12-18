@@ -17,7 +17,9 @@ import (
 // only after the adapter's person-visible reply is completely written.
 func judgeNotice(ev contract.Event, h home, directory string) (string, string) {
 	var id, text string
-	fail := func(err error) { noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now()) }
+	fail := func(err error) {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now(), h.guard.activityLocation())
+	}
 	eachJudgeNotice(ev, h, directory, fail, func(found, raw string) bool {
 		id, text = found, raw
 		return false
