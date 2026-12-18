@@ -1,5 +1,6 @@
 import { checkoutOn } from "../controls/index.js";
 import { runGit } from "../git-run.js";
+import { refreshKnowledgeChecks } from "../knowledge/refresh-checks.js";
 import { clearByMs } from "../record/wait-hold.js";
 import { recordBusy } from "../record/writer-wait.js";
 import { enqueueJobIn, inJobTransaction, JobPermanentError, registerJobKind, plainCause, type BatchContext, type BatchResult } from "../record/jobs.js";
@@ -137,6 +138,7 @@ async function batch(context: Context, current: SetupCheckpoint): Promise<Result
         const wait = { checkpoint: current, wait: "Finishing the repo’s free setup", hold: "soon" as const, until: Date.now() + 500 };
         return wait;
       }
+      await refreshKnowledgeChecks(writer, target.projectId, target.root, context.signal);
       const gaps = !!current.gaps || current.hooks?.off || current.hooks?.slow || (params.skip?.length ?? 0) > 0 || children.some(child => child.state !== "done");
       return { checkpoint: current, done: true, gaps, summary: "Finished free setup" };
     }

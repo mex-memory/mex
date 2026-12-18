@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as evaluator from "../../../judge/native.js";
 import * as checker from "../../../knowledge/check.js";
 import * as agents from "../../../model-runner/agents.js";
 import { refreshRuleFiles } from "../../../knowledge/rule-cache.js";
@@ -652,6 +653,7 @@ describe("machine Setup question decisions", () => {
         ok: true, check: { ...item, files: {}, saw: { hash: "sha256:" + "a".repeat(64) } },
       })),
     }) as unknown as ReturnType<typeof checker.runNative>);
+    const refresh = vi.spyOn(evaluator, "nativeRequest").mockResolvedValue({ ok: true, stored: true });
     vi.stubEnv("MEX_HOOK_BINARY", join(repo.path, "README.md"));
     const [first, ...rest] = (await setup(repo)).questions;
     expect(rest).toHaveLength(2);
@@ -668,6 +670,10 @@ describe("machine Setup question decisions", () => {
     const { entry } = expand(saved.entries![0]!, { ...location(), projectPath: repo.path });
     expect(entry.mex.source).toMatchObject({ type: "person", label: "you said, at setup", producer: "setup-question" });
     expect(entry.mex.checks.map(({ kind }) => kind)).toEqual(["section", "section"]);
+    expect(refresh).toHaveBeenCalledWith({
+      action: "evaluate", checkout: repo.path, project_id: repo.id, store: true,
+      mex_home: writer.location.home, record_directory: writer.location.directory,
+    }, undefined);
     expect((await post(path, { action: "skipAll", questions: [ref(rest[0]!)] })).status).toBe(409);
     const skipped = await post(path, { action: "skipAll", questions: rest.map(ref) });
     expect(skipped.status).toBe(200);
@@ -678,6 +684,7 @@ describe("machine Setup question decisions", () => {
     app = connect();
     expect((await setup(repo)).questions).toEqual([]);
     expect(Object.values(readAnswers(writer.location, repo.id).answers).map(answer => answer.choice)).toEqual(["1", "skip", "skip"]);
+    expect(refresh).toHaveBeenCalledOnce();
   });
 
   it("moves skipped setup questions to Review and saves the same answer only once", async () => {

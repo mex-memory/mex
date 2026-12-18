@@ -131,6 +131,13 @@ export function automaticWorkEnabled(writer: Pick<RecordWriter, "setting" | "db"
   return rows.some(row => checkoutOn(row, now));
 }
 
+/** An enabled sibling worktree doesn't authorize work in this checkout. */
+export function automaticCheckoutEnabled(writer: RecordWriter, project: string, checkoutPath: string, now = Date.now()): boolean {
+  const checkout = writer.checkout(checkoutPath);
+  return checkout?.project_id === project && checkout.path === checkoutPath && checkoutOn(checkout, now)
+    && automaticWorkEnabled(writer, project, now);
+}
+
 export function checkoutOn(row: { state?: unknown; off_until?: unknown }, now = Date.now()): boolean {
   return row.state === "on" || row.state === "off until" && Date.parse(String(row.off_until)) <= now;
 }

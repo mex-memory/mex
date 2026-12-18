@@ -1,5 +1,6 @@
 import { MachineSetupAnswerRequestSchema, type MachineSetupQuestion } from "@mex/hub-contracts/machine";
 import { queueNativeRebuild } from "../../knowledge/native-queue.js";
+import { refreshKnowledgeChecks } from "../../knowledge/refresh-checks.js";
 import { ensureBackground } from "../../record/background.js";
 import { openHooksReadOnly, openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
@@ -52,6 +53,7 @@ export async function answerHubSetup(
     }), writer);
     if (!outcomes) throw stale();
     if (outcomes.some(({ status }) => status === "saved" || status === "noted")) {
+      if (outcomes.some(({ status }) => status === "saved")) await refreshKnowledgeChecks(writer, repoId, data.input.root);
       queueNativeRebuild(data.input.root, {}, location);
       ensureBackground({ ...location, env, entry });
     }

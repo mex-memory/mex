@@ -26,6 +26,7 @@ import { readActivity, readOutcome } from "../learn-deeper/activity.js";
 import { USAGE_LIMIT_WAIT } from "../learn-deeper/usage-limit.js";
 import { USAGE_WINDOW_WAIT } from "../model-runner/budget-queue.js";
 import { readBoundedTextFile } from "../knowledge/files.js";
+import { refreshKnowledgeChecks } from "../knowledge/refresh-checks.js";
 import type { RuleScan } from "../knowledge/rule-files.js";
 import {
   countRuleConflicts, installHooks, killAt, legacySetupPending, list, message, protectSetup, queueDeferredSetupRules,
@@ -35,7 +36,7 @@ import {
 export { agentHookLines, agentInstallNote, KILL_AT_VARIABLE, KILL_POINTS, readAgentMemory, readRecipes, type KillPoint } from "./free-setup.js";
 import { clearEarlyHeader, headerAlreadyDrawn } from "./early-header.js";
 import { stillRunningLine, type FinishJob } from "./finish.js";
-import { FIRST_SETUP_STEP, SETTING_UP, saveSetupCheckpointIn, type SetupCheckpoint } from "./setup-job-state.js";
+import { FIRST_SETUP_STEP, SETTING_UP, jobActive, saveSetupCheckpointIn, setupChildren, type SetupCheckpoint } from "./setup-job-state.js";
 import type { SetupStep } from "./steps.js";
 import type { AskQuestion } from "./questions/index.js";
 import type { CodeFactsFile } from "./history/job.js";
@@ -326,7 +327,7 @@ async function runSetup(options: RepoStartOptions,
 
   const run = reservation;
   let checkpoint: SetupCheckpoint = FIRST_SETUP_STEP;
-  let stored = false;
+  let finishedHere = false;
   const publish = (update: Partial<SetupCheckpoint>, state: "running" | "done" | "cancelled" = "running") => {
     checkpoint = { ...checkpoint, ...update };
     const record = openRecord();
@@ -335,13 +336,17 @@ async function runSetup(options: RepoStartOptions,
   };
 
   finishSetup(async () => {
-    if (stored) publish({}, "done");
-    else if (checkpoint.next !== "read" && checkpoint.next !== "finish") publish({}, "cancelled");
-    // Leave unfinished local reads or rule-file updates for the next runner.
+    if (finishedHere) publish({}, "done");
+    else if (!["read", "finish", "children"].includes(checkpoint.next)) publish({}, "cancelled");
+    // Leave unfinished reads, rule files or the final check for the next runner.
     else {
       const { releaseJobs } = await import("../record/jobs.js");
+      const { markPending } = await import("../record/background.js");
       const writer = openRecord();
-      try { releaseJobs(writer, run.owner); } finally { writer.close(); }
+      try {
+        releaseJobs(writer, run.owner);
+        markPending(writer);
+      } finally { writer.close(); }
     }
   });
 
@@ -675,7 +680,24 @@ async function runSetup(options: RepoStartOptions,
       notes.push(`Rule files could not be rebuilt: ${message(error).replace(/\.$/u, "")}. Run mex again to retry.`);
     }
   }
-  stored = rebuildRules;
+  if (rebuildRules) {
+    const record = openRecord();
+    try {
+      // A no-wait run or a timeout can leave more notes to be saved. Resume
+      // at the same final step as dashboard setup, without replaying setup.
+      const pending = setupChildren(record, checkpoint).filter(jobActive);
+      if (pending.length) {
+        checkpoint = { ...checkpoint, next: "children" };
+        publishTerminalSetup(record, run, checkpoint);
+      }
+      // A large code map can finish much later. Check the available facts
+      // now, then let the final step cover any upgraded symbol checks.
+      if (!pending.length || (waiting && !exitNow && pending.every(child => child.kind === "graph-build"))) {
+        await refreshKnowledgeChecks(record, projectId, checkout.path);
+      }
+      finishedHere = pending.length === 0;
+    } finally { record.close(); }
+  }
   let learned: number | undefined;
   if (!exitNow) {
     const { recordLocation } = await import("../record/location.js");

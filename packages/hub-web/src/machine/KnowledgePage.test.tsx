@@ -177,9 +177,9 @@ describe("Knowledge fixtures", () => {
     const status = screen.getByRole("combobox", { name: "Status" });
     await user.selectOptions(status, "not-checked");
     expect(list().getAllByRole("link")).toHaveLength(9);
-    expect(screen.getByText(/Open an item and choose Check now if available/)).toBeVisible();
+    expect(screen.getByText(/Open the item for details/)).toBeVisible();
     await user.selectOptions(status, "");
-    expect(screen.queryByText(/Open an item and choose Check now if available/)).toBeNull();
+    expect(screen.queryByText(/Open the item for details/)).toBeNull();
     expect(list().getAllByRole("link")).toHaveLength(20);
     expect(params().get("fixture")).toBe("home");
   });

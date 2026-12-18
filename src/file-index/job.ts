@@ -1,3 +1,4 @@
+import { refreshKnowledgeChecks } from "../knowledge/refresh-checks.js";
 import { registerJobKind } from "../record/jobs.js";
 import { waitClearsAt } from "../record/wait-hold.js";
 import { DISK_FULL, setupPrerequisite } from "../repo-start/setup-job-state.js";
@@ -33,7 +34,7 @@ registerJobKind<IndexJobParams, { builds: number }>({
     return { summary: result?.summary || undefined };
   },
   ready(job) { return Date.now() >= (waitClearsAt(job.checkpoint) ?? 0); },
-  async runBatch({ job, params, checkpoint, writer, progress }) {
+  async runBatch({ job, params, checkpoint, writer, progress, signal }) {
     // Loaded here so listing jobs doesn't load the parsers.
     const { buildIndex } = await import("./build.js");
     const { canIndexLearned, registerFirstPatterns } = await import("./learned.js");
@@ -54,6 +55,14 @@ registerJobKind<IndexJobParams, { builds: number }>({
     } catch (error) {
       if (params.setup && setupDiskFull(error)) return { checkpoint: checkpoint ?? { builds: 0 }, wait: DISK_FULL, hold: "soon", until: Date.now() + 5_000 };
       throw error;
+    }
+    // Deep analysis can finish before the first index (including a build
+    // already queued by the user) or a full recount of learned patterns.
+    // Re-evaluate with those inputs, without scanning on incremental refreshes.
+    if ((result.firstBuild || params.full) && writer.db.prepare(`SELECT 1 FROM jobs
+      WHERE project_id=? AND kind IN ('learn-deeper','learn-deeper-weekly') AND state IN ('done','done with gaps')
+        AND results>0 AND json_extract(params,'$.checkout')=? LIMIT 1`).get(job.project_id, params.checkout)) {
+      await refreshKnowledgeChecks(writer, job.project_id!, params.checkout, signal);
     }
     const gaps = Object.values(result.notIndexed).reduce((sum, count) => sum + (count ?? 0), 0);
     const reasons = Object.entries(result.notIndexed).map(([reason, count]) =>

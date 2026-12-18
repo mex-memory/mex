@@ -193,6 +193,9 @@ function fixture() {
   let child: ChildProcess | undefined;
   return {
     repo, command, notes, seed, withRecord, openHooks, home,
+    setup: (repo: Repo) => execFileSync(process.execPath, [cli, "setup", "--terminal"], {
+      cwd: repo.path, env: { ...env, MEX_INSTALL_AUTO: "0" }, timeout: 45_000, stdio: "pipe", windowsHide: true,
+    }),
     start: async (page: Page, repo: Repo) => {
       child = spawn(process.execPath, [cli, "hub", "--foreground", "--no-open", "--port", String(await freePort())], {
         cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
@@ -367,6 +370,30 @@ test("G1 makes a trial permanent through the same mutation as the terminal revie
     const values = f.withRecord(writer => [browserRepo, terminalRepo].map(repo => writer.setting(repo.id, "learning.deep.trial." + id)));
     expect(values).toEqual(["permanent", "permanent"]);
     await expect(panel(page, text).getByRole("link", { name: "Share with team" })).toHaveCount(0);
+  } finally { await f.close(); }
+});
+
+test("an open Knowledge page picks up setup checks without a click or an agent session", async ({ page }) => {
+  test.skip(!process.env.MEX_HOOK_BINARY, "Set MEX_HOOK_BINARY to the local native evaluator.");
+  test.setTimeout(100_000);
+  const f = fixture();
+  try {
+    const repo = f.repo("first-check");
+    const text = "The package declares strict request handling.";
+    const id = "mx_checkitem";
+    writeFileSync(join(repo.path, "package.json"), '{"mode":"soft","scripts":{"test":"node --test"}}\n');
+    f.seed(repo, id, text, { mex: { checks: [
+      { kind: "key", role: "complete", target: { file: "package.json", pointer: "/mode" }, saw: { value: "strict" }, files: {} },
+    ] } });
+    const base = await f.start(page, repo);
+    await page.goto(base + "/items/" + encodeURIComponent(repo.id + ":onlyYou:" + id));
+    const detail = panel(page, text);
+    await expect(detail.getByText("Not checked", { exact: true }).first()).toBeVisible();
+    expect(existsSync(join(f.home, "hooks.db"))).toBe(false);
+    f.setup(repo);
+    await expect(detail.getByText("Out of date", { exact: true }).first()).toBeVisible({ timeout: 35_000 });
+    await expect(table(page).getByRole("row", { name: /Tests: npm run test/u })).toContainText("Up to date", { timeout: 10_000 });
+    await expect(detail.getByRole("button", { name: "Check now" })).toBeVisible();
   } finally { await f.close(); }
 });
 

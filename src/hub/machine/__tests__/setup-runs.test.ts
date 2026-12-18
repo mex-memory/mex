@@ -11,6 +11,8 @@ import { buildIndex } from "../../../file-index/build.js";
 import { openIndex } from "../../../file-index/read.js";
 import { discoverGraphReadPaths } from "../../../graph/read-discovery.js";
 import { GRAPH_CORPUS_IGNORE_GLOBS, GRAPH_SUPPORTED_SOURCE_GLOB } from "../../../graph/corpus-policy.js";
+import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
+import { cachedVerdicts } from "../../../knowledge/check.js";
 import { readRuleFiles } from "../../../knowledge/rule-cache.js";
 import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
 import { checkoutKey } from "../../../record/project.js";
@@ -19,6 +21,7 @@ import { AGENT_VARIABLES } from "../../../repo-start/caller.js";
 import { runRepoStart } from "../../../repo-start/command.js";
 import { readFactFile, writeFactFile, type SetupRun } from "../../../repo-start/facts.js";
 import * as engine from "../../../repo-start/free-setup.js";
+import { setupRecipeId } from "../../../repo-start/recipe-entries.js";
 import { REPO_SETUP, setupCheckpoint } from "../../../repo-start/setup-job-state.js";
 import type { CodeFactsFile } from "../../../repo-start/history/job.js";
 import type { RecipesFile } from "../../../repo-start/recipes/index.js";
@@ -530,6 +533,31 @@ it("checks machine hooks once for a group and checks again when a later repo is 
   expect(install).toHaveBeenCalledTimes(2);
 });
 
+it("saves checks before the first session for dashboard, terminal and handed-off setup", async () => {
+  vi.stubEnv("MEX_HOOK_BINARY", await behaviorHookBinary(temp));
+  expect(fs.existsSync(writer.location.hooks)).toBe(false);
+  for (const mode of ["browser", "terminal", "no-wait"] as const) {
+    const path = repo(mode);
+    fs.writeFileSync(join(path, "package.json"), JSON.stringify({ scripts: {
+      test: "node --test", build: "node build.js",
+    } }));
+    commit(path);
+    if (mode === "browser") {
+      await start([{ path }]);
+      await drain();
+    } else {
+      await runRepoStart({ cwd: path, caller: "person", install: false, wait: mode === "terminal",
+        interactive: false, freeOnly: true, write: () => {} });
+      if (mode === "no-wait") await drain();
+    }
+    // Read the native store directly. Opening Knowledge or invoking a check
+    // here would hide a missing write at setup completion.
+    const { path: checkout, project_id: id } = writer.checkout(path)!;
+    const saved = cachedVerdicts({ home, projectPath: checkout }, id, checkout);
+    for (const role of ["test", "build"]) expect(saved?.get(setupRecipeId("", role)), mode + " " + role).toBe("held");
+  }
+}, 300_000);
+
 it("Parity stores the same checkouts, commands, rule scan, hints, excludes, agent rules and child kinds", async () => {
   vi.stubEnv("MEX_INSTALL_AUTO", "1");
   vi.spyOn(engine, "installHooks").mockResolvedValue({
@@ -590,18 +618,24 @@ it("publishes setup changes as the background job advances and a new page catche
       if (text.includes('event: change') && text.includes('"setup"')) return;
     }
   };
+  // Bound delivery of both events separately from the real file index
+  // and graph builds that run after the stream closes.
+  const deadline = setTimeout(() => { void stream.cancel(); }, 10_000);
   try {
     const [queued] = await start([{ path }]);
     await nextSetupEvent();
     await step();
     await nextSetupEvent();
     expect((await list())[0]).toMatchObject({ runId: queued!.runId, state: "running" });
-  } finally { await stream.cancel(); }
+  } finally {
+    clearTimeout(deadline);
+    await stream.cancel();
+  }
   app.close();
   await drain();
   connect();
   expect((await list())[0]?.state).toMatch(/^done/u);
-}, 10_000);
+}, 30_000);
 
 it("shows an earlier terminal setup's pending project jobs after an upgrade", async () => {
   const path = checkoutKey(repo("earlier"));

@@ -1,5 +1,5 @@
 import { existsSync, lstatSync, mkdirSync } from "node:fs";
-import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
+import { automaticCheckoutEnabled } from "../controls/index.js";
 import type { RecordWriter } from "../record/index.js";
 import { enqueueJob, jobKind, type BatchContext } from "../record/jobs.js";
 import { realPath } from "../record/project.js";
@@ -11,8 +11,7 @@ import type { IndexJobParams } from "./job.js";
 // missing pointer is a reason to start. Leave unreadable or newer ones alone.
 function needsIndex(writer: RecordWriter, project: string, checkout: string): boolean {
   try {
-    const row = writer.checkout(checkout);
-    if (row?.project_id !== project || row.path !== checkout || !checkoutOn(row) || !automaticWorkEnabled(writer, project)) return false;
+    if (!automaticCheckoutEnabled(writer, project, checkout)) return false;
     return realPath(checkout) === checkout && lstatSync(pointerFile(indexDirectory(writer.location.directory, project),
       checkoutKey(checkout)), { throwIfNoEntry: false }) === undefined;
   } catch { return false; }
@@ -52,7 +51,8 @@ export async function queueLearnedIndex({ writer, job, signal }: BatchContext, c
   if (!jobKind("file-index")) await import("./job.js");
   try {
     enqueueJob(writer, {
-      kind: "file-index", projectId, params: { checkout, learnedFor: job.id } satisfies IndexJobParams,
+      // The requested Deep analysis includes its first local verification.
+      kind: "file-index", projectId, manual: true, params: { checkout, learnedFor: job.id } satisfies IndexJobParams,
       seed(db, queued) {
         // Check under the enqueue transaction. Do not restart a failed or
         // cancelled build, or race a request to pause or undo learning.

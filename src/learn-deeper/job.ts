@@ -2,7 +2,8 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { publicationDropsKey, readPublicationDrops } from "./publication-drops.js";
-import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
+import { automaticCheckoutEnabled } from "../controls/index.js";
+import { refreshKnowledgeChecks } from "../knowledge/refresh-checks.js";
 import { EntryIdSchema, KnowledgeError } from "../knowledge/entry.js";
 import { containedDirectory, readEntryFile } from "../knowledge/files.js";
 import { recoverNotes } from "../knowledge/personal-store.js";
@@ -65,12 +66,6 @@ const defaults: Dependencies = {
 
 function checkpoint(job: { checkpoint: string | null }, gaps: string[] = []): Checkpoint {
   return job.checkpoint === null ? { gaps } : checkpointSchema.parse(JSON.parse(job.checkpoint));
-}
-
-export function learningOn(writer: RecordWriter, project: string, checkoutPath: string, now: number): boolean {
-  const checkout = writer.checkout(checkoutPath);
-  return checkout?.project_id === project && checkout.path === checkoutPath && checkoutOn(checkout, now)
-    && automaticWorkEnabled(writer, project, now);
 }
 
 function waitForIdle(state: Checkpoint, now: number): BatchResult<Checkpoint> {
@@ -279,7 +274,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       const parsed = JSON.parse(job.params);
       return (!state.retryAt || state.retryAt <= now)
         && (!weeklyMode || (weeklyRefreshPreference(writer, job.project_id!) === "on" && !sessionsActive(writer, now)))
-        && learningOn(writer, job.project_id!, (weeklyMode ? WeeklySchedule.parse(parsed) : Plan.parse(parsed)).checkout, now);
+        && automaticCheckoutEnabled(writer, job.project_id!, (weeklyMode ? WeeklySchedule.parse(parsed) : Plan.parse(parsed)).checkout, now);
     },
     async runBatch(context) {
       const { job, writer, progress } = context, project = job.project_id!, now = deps.now();
@@ -297,15 +292,21 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           dropped: Object.entries(v2.counts).filter(([name]) => name.startsWith("gate.drop-")).reduce((sum, [, n]) => sum + n, 0),
           tokens: recordedModelSpend(writer, job.id), minutes: Math.max(0, (deps.now() - Date.parse(job.created_at)) / 60_000) };
       };
-      const finishGap = (why: string, retry = now + DAY_MS): BatchResult<Checkpoint> => ({
-        checkpoint: { ...state, home: writer.location.home, weeklyDue: weekly ? retry : undefined,
-          outcome: PipelineState.safeParse(state.v2).success ? outcomeFor(PipelineState.parse(state.v2)) : undefined },
-        done: true, gaps: true, summary: why, tokens: spent(),
-      });
+      const finishGap = async (why: string, retry = now + DAY_MS): Promise<BatchResult<Checkpoint>> => {
+        // A partial run may already have published rules in earlier batches.
+        if (job.results || reviewRows(writer, project, job.id).length) {
+          await refreshKnowledgeChecks(writer, project, params.checkout, context.signal);
+        }
+        return {
+          checkpoint: { ...state, home: writer.location.home, weeklyDue: weekly ? retry : undefined,
+            outcome: PipelineState.safeParse(state.v2).success ? outcomeFor(PipelineState.parse(state.v2)) : undefined },
+          done: true, gaps: true, summary: why, tokens: spent(),
+        };
+      };
       if (weekly && weeklyRefreshPreference(writer, project) === "off") return { checkpoint: state, wait: WEEKLY_OFF, hold: "blocked" };
       if (!state.rawPurged) {
         if (weekly && weeklySchedule(writer, project) !== JSON.stringify(weekly)) return { checkpoint: state, done: true, summary: "A newer weekly schedule is in effect." };
-        if (!learningOn(writer, project, params.checkout, now)) return { checkpoint: state, wait: "Waiting: MEX is off here", hold: "blocked" };
+        if (!automaticCheckoutEnabled(writer, project, params.checkout, now)) return { checkpoint: state, wait: "Waiting: MEX is off here", hold: "blocked" };
         if (weekly && sessionsActive(writer, now)) return waitForIdle(state, now);
         // Without it nothing that is paid for could be checked, or saved.
         if (!nativeBinary()) return { checkpoint: { ...state, retryAt: now + 60_000 }, wait: "Waiting: learning needs the installed check evaluator", hold: "blocked" };
@@ -316,7 +317,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         // No source cursor advances when a run loses its input or model replies.
         const saved = reviewRows(writer, project, job.id).length;
         const summary = "Learning stopped after an interruption. Temporary sources and model replies were cleared. Run mex learn to start a new run.";
-        return { ...finishGap(summary), results: Math.max(0, saved - job.results) };
+        return { ...await finishGap(summary), results: Math.max(0, saved - job.results) };
       }
       let client: ForgeClient | undefined;
       try {
@@ -450,6 +451,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         if (out.done) {
           next.outcome = outcomeFor(out.state);
           if (!weekly && next.outcome.keptAutomatically) next.wouldFire = await replayPastCommits(writer, job, plan.checkout);
+          await refreshKnowledgeChecks(writer, project, plan.checkout, context.signal);
         }
         return { checkpoint: next, results: out.results, tokens: spent(), done: out.done,
           gaps: out.done && next.gaps.length > 0, summary: pipelineSummary(out.state, next.gaps), progress: out.progress };
