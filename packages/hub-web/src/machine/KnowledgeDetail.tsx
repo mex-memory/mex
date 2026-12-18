@@ -27,10 +27,14 @@ export function KnowledgeDate({ at, relativeTo }: { at: string; relativeTo?: Dat
   );
 }
 
-function SourceDescription({ source }: { source: Detail["source"] }) {
+function SourceDescription({ item }: { item: Detail }) {
+  const { source } = item;
   switch (source.type) {
-    case "note":
-      return <>You {source.edited ? "edited" : "wrote"} this{source.via === "cli" ? <> with <code>mex note</code></> : source.via === "hub" ? " in mex" : null} on <KnowledgeDate at={source.at} /></>;
+    case "note": {
+      // The source can contain just the UTC day. Use the same instant as History.
+      const at = source.edited ? item.history.find(event => event.type === "edited")?.at ?? source.at : source.at;
+      return <>You {source.edited ? "edited" : "wrote"} this{source.via === "cli" ? <> with <code>mex note</code></> : source.via === "hub" ? " in mex" : null} on <KnowledgeDate at={at} /></>;
+    }
     case "session":
       return <>Learned from your session on <KnowledgeDate at={source.at} />{source.checkedByModel && " (checked by model)"}</>;
     case "recorded":
@@ -440,8 +444,8 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                   <div className={styles.detailSections}>
                     <DetailSection narrow={narrow} title="Applies to"><p>{scopeLabel(item.scope)}</p></DetailSection>
                     <DetailSection narrow={narrow} title="Where it came from">
-                      <p><SourceDescription source={item.source} /></p>
-                      {item.evidence && <blockquote>{item.evidence}</blockquote>}
+                      <p><SourceDescription item={item} /></p>
+                      {item.evidence && (item.source.type !== "note" || item.evidence.trim() !== item.text.trim()) && <blockquote>{item.evidence}</blockquote>}
                       {item.sourceUrl && <a className={shared.textLink} href={item.sourceUrl} rel="noreferrer" target="_blank">
                         {item.sourceUrl.includes("#") ? "Open review comment" : "Open source"}
                       </a>}

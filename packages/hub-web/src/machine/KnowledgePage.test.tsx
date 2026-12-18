@@ -626,7 +626,8 @@ describe("Live Knowledge", () => {
   it("explains exactly what a check on an edited folder rule verifies", async () => {
     let note: KnowledgeDetail = {
       ...item("mx_jsxnote", "Return JSX directly"), scope: ["src/jsx/**"], status: "noCheck",
-      source: { type: "note", at: time, edited: true }, checkSummary: { status: "noCheck", checkedAt: null },
+      source: { type: "note", at: "2026-11-24T00:00:00.000Z", edited: true }, checkSummary: { status: "noCheck", checkedAt: null },
+      evidence: "Return JSX directly.", history: [{ type: "edited", at: time }],
     };
     const { user } = renderLive((url, init) => {
       if (init?.method === "POST") {
@@ -640,6 +641,8 @@ describe("Live Knowledge", () => {
     await screen.findByRole("heading", { name: note.oneLine });
     const panel = detail(note.oneLine);
     expect(panel.getByText("No code check")).toBeVisible();
+    expect(panel.getByText(/You edited this on/).querySelector("time")).toHaveAttribute("datetime", time);
+    expect(panel.getAllByText("Return JSX directly.")).toHaveLength(1);
     expect(panel.queryByRole("button", { name: "Check now" })).toBeNull();
     await user.click(panel.getByRole("button", { name: "Find checks" }));
     expect(await panel.findByText(/only checks whether files match this path/)).toBeVisible();
