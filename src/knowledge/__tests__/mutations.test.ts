@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/index.js";
 import { note, recall, expand } from "../store.js";
-import { edit, finishLearnedReview, forget, restoreDropped, wrong } from "../mutations.js";
+import { edit, finishLearnedReview, forget, replacePersonalFields, restoreDropped, wrong } from "../mutations.js";
 import { KEPT_PREFIX, readKept } from "../state.js";
 import { parseEntry, serializeEntry, type KnowledgeEntry } from "../entry.js";
 
@@ -34,6 +34,27 @@ describe("explicit personal note changes", () => {
     expect(expand(id, options()).entry).toEqual(changed.entry);
     expect(recall("seeded", options()).entries[0].id).toBe(id);
     expect(git(repo, "status", "--porcelain")).toBe("");
+  });
+
+  it("pins a check repair to the active personal note, project and exact opened bytes", () => {
+    const { entry } = note({ text: "Endpoint test inputs are deterministic." }, options());
+    const id = entry.mex.id, path = entryPath(id), raw = readFileSync(path, "utf8");
+    const projectId = projectIdentity(repo).id, revision = createHash("sha256").update(raw).digest("hex");
+    const change = (note: KnowledgeEntry) => ({ ...note, mex: { ...note.mex, checks: [
+      { kind: "scope" as const, role: "supporting" as const, target: { glob: "README.md" }, saw: { count: 1 }, files: {} },
+    ] } });
+    expect(() => replacePersonalFields(id, change, options(), raw, { projectId: "other", revision })).toThrow(expect.objectContaining({ code: "STALE_ENTRY" }));
+    expect(() => replacePersonalFields(id, change, options(), raw, { projectId, revision: "0".repeat(64) })).toThrow(expect.objectContaining({ code: "REVISION_CONFLICT" }));
+    expect(readFileSync(path, "utf8")).toBe(raw);
+    const pending = serializeEntry({ ...entry, mex: { ...entry.mex, status: "proposed" } });
+    writeFileSync(path, pending);
+    expect(() => replacePersonalFields(id, change, options(), pending, {
+      projectId, revision: createHash("sha256").update(pending).digest("hex"),
+    })).toThrow(expect.objectContaining({ code: "RETIRED_ENTRY" }));
+    expect(readFileSync(path, "utf8")).toBe(pending);
+    writeFileSync(path, raw);
+    expect(replacePersonalFields(id, change, options(), raw, { projectId, revision }).entry).toEqual(change(entry));
+    expect(parseEntry(readFileSync(path, "utf8"))).toEqual(change(entry));
   });
 
   it("compares the editor's opened bytes while holding the writer lock", () => {

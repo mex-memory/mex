@@ -26,7 +26,7 @@ function reviewNote(card: MachineReviewCard, fields: ReviewDraft, at: string): K
   return {
     id, repoId: card.repoId, audience, key: [card.repoId, audience, id].join(":"),
     oneLine: fields.claim, kind: fields.kind, scope: fields.scope, text: fields.text,
-    revision: "review-" + at, status: "notChecked",
+    revision: "review-" + at, status: "noCheck",
     source: { type: "note", at, via: "hub", edited: fields !== card },
     checkout, lastUsedAt: null, checks: [], useCount30Days: 0, history: [{ type: "added", at }],
   };

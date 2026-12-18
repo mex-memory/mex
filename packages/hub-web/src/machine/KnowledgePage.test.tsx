@@ -41,7 +41,7 @@ describe("Knowledge landing", () => {
       "Rules", "Decisions", "Recipes", "Pitfalls", "Procedures", "Facts", "Hints from your agent",
     ]);
     expect(card("Knowledge status totals").getByText("40")).toBeVisible();
-    expect(card("Rules").getByRole("img", { name: "12 up to date, 2 code changed, 0 out of date, 2 not checked" })).toBeVisible();
+    expect(card("Rules").getByRole("img", { name: "12 up to date, 2 code changed, 2 not checked" })).toBeVisible();
     expect(card("Rules").getByRole("list")).toBeVisible();
     const links = within(card("Rules").getByRole("list")).getAllByRole("link");
     expect(links).toHaveLength(3);
@@ -176,10 +176,13 @@ describe("Knowledge fixtures", () => {
     expect(screen.getByText(/Review the source to see if the guidance still applies/)).toBeVisible();
     const status = screen.getByRole("combobox", { name: "Status" });
     await user.selectOptions(status, "not-checked");
-    expect(list().getAllByRole("link")).toHaveLength(9);
-    expect(screen.getByText(/Open the item for details/)).toBeVisible();
+    expect(list().getAllByRole("link")).toHaveLength(4);
+    expect(screen.getByText(/Open the item to run it/)).toBeVisible();
+    await user.selectOptions(status, "no-check");
+    expect(list().getAllByRole("link")).toHaveLength(5);
+    expect(screen.getByText(/Review it yourself when the code changes/)).toBeVisible();
     await user.selectOptions(status, "");
-    expect(screen.queryByText(/Open the item for details/)).toBeNull();
+    expect(screen.queryByText(/Review it yourself when the code changes/)).toBeNull();
     expect(list().getAllByRole("link")).toHaveLength(20);
     expect(params().get("fixture")).toBe("home");
   });
@@ -265,7 +268,7 @@ describe("Knowledge fixtures", () => {
     expect(panel.getByText("Use the same checkout validator for both cart types.")).toBeVisible();
     expect(panel.getByText("Saved")).toHaveAttribute("role", "status");
     expect(panel.getByRole("button", { name: "Edit" })).toHaveFocus();
-    expect(panel.getByText(/No checks/)).toBeVisible();
+    expect(panel.getByText(/mex has no automatic check/)).toBeVisible();
   });
 
   it("reviews and confirms the team file diff for an edit", async () => {
@@ -436,7 +439,7 @@ const knownRepo = {
   checkouts: [{ path: checkout, state: "on", offUntil: null, exists: true }],
 } satisfies MachineProject;
 const time = "2026-11-24T18:00:00.000Z";
-const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 3 };
+const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 3, noCheck: 0 };
 
 function item(id: string, oneLine: string, audience: "onlyYou" | "team" = "onlyYou"): KnowledgeDetail {
   return {
@@ -601,13 +604,14 @@ describe("Live Knowledge", () => {
   });
 
   it.each([
-    { automatic: false, checkedAt: time, message: /No checks/ },
+    { automatic: false, checkedAt: time, message: /mex has no automatic check/ },
     { automatic: true, checkedAt: null, message: /No saved result yet/ },
     { automatic: true, checkedAt: time, message: /couldn’t verify this item. Last attempt/ },
   ])("explains missing results with automatic checks=$automatic and checkedAt=$checkedAt", async ({ automatic, checkedAt, message }) => {
     const note: KnowledgeDetail = {
       ...item("mx_check123", "Check the payment handler"),
-      checkSummary: { status: "notChecked", checkedAt },
+      status: automatic ? "notChecked" : "noCheck",
+      checkSummary: { status: automatic ? "notChecked" : "noCheck", checkedAt },
       checks: automatic ? [{ kind: "source", target: "src/payment.ts", result: null, checkedAt: null }] : [],
     };
     const { user } = renderLive(url => url.pathname.includes("/items/") ? Response.json(note) : livePage([note]));
@@ -617,6 +621,43 @@ describe("Live Knowledge", () => {
     expect(panel.getByText(message)).toBeVisible();
     expect(panel.queryByText(/Last checked/)).toBeNull();
     expect(Boolean(panel.queryByRole("button", { name: "Check now" }))).toBe(automatic);
+  });
+
+  it("explains exactly what a check on an edited folder rule verifies", async () => {
+    let note: KnowledgeDetail = {
+      ...item("mx_jsxnote", "Return JSX directly"), scope: ["src/jsx/**"], status: "noCheck",
+      source: { type: "note", at: time, edited: true }, checkSummary: { status: "noCheck", checkedAt: null },
+    };
+    const { user } = renderLive((url, init) => {
+      if (init?.method === "POST") {
+        expect(JSON.parse(String(init.body))).toMatchObject({ expectedRevision: note.revision });
+        note = { ...note, revision: "b".repeat(64), status: "upToDate", checkSummary: { status: "upToDate", checkedAt: time },
+          checks: [{ kind: "scope", target: "src/jsx/**", result: null, checkedAt: null }] };
+      }
+      return url.pathname.includes("/items/") ? Response.json(note) : livePage([note]);
+    });
+    await user.click(await listLink(note.oneLine));
+    await screen.findByRole("heading", { name: note.oneLine });
+    const panel = detail(note.oneLine);
+    expect(panel.getByText("No code check")).toBeVisible();
+    expect(panel.queryByRole("button", { name: "Check now" })).toBeNull();
+    await user.click(panel.getByRole("button", { name: "Find checks" }));
+    expect(await panel.findByText(/only checks whether files match this path/)).toBeVisible();
+    expect(panel.getByText("src/jsx/**")).toBeVisible();
+    expect(panel.getByRole("button", { name: "Check now" })).toBeVisible();
+    expect(panel.queryByRole("button", { name: "Find checks" })).toBeNull();
+  });
+
+  it("offers guidance without claiming a successful check for a plain personal note", async () => {
+    const note: KnowledgeDetail = { ...item("mx_plainnote", "Keep changes small"), status: "noCheck" };
+    const { user } = renderLive(url => url.pathname.includes("/items/") ? Response.json(note) : livePage([note]));
+    await user.click(await listLink(note.oneLine));
+    await screen.findByRole("heading", { name: note.oneLine });
+    const panel = detail(note.oneLine);
+    await user.click(panel.getByRole("button", { name: "Find checks" }));
+    expect(await panel.findByText(/couldn’t find a code reference/)).toBeVisible();
+    expect(panel.queryByText("Check finished")).toBeNull();
+    expect(panel.queryByRole("button", { name: /Find checks|Check now/ })).toBeNull();
   });
 
   it("keeps a note personal when an old review link is opened", async () => {

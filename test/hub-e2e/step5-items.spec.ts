@@ -8,6 +8,8 @@ import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { createServer, type ViteDevServer } from "vite";
+import { setCheckoutEnabled } from "../../src/controls/index.js";
+import { buildIndex } from "../../src/file-index/build.js";
 import { parseEntry, serializeEntry, type KnowledgeEntry } from "../../src/knowledge/entry.js";
 import { finishLearnedReview } from "../../src/knowledge/mutations.js";
 import { openRecord, projectIdentity } from "../../src/record/index.js";
@@ -411,6 +413,60 @@ test("G1 makes a trial permanent through the same mutation as the terminal revie
     const values = f.withRecord(writer => [browserRepo, terminalRepo].map(repo => writer.setting(repo.id, "learning.deep.trial." + id)));
     expect(values).toEqual(["permanent", "permanent"]);
     await expect(panel(page, text).getByRole("link", { name: "Share with team" })).toHaveCount(0);
+  } finally { await f.close(); }
+});
+
+test("personal edits replace old checks and recover an older scoped note without changing its history", async ({ page }) => {
+  test.skip(!process.env.MEX_HOOK_BINARY, "Set MEX_HOOK_BINARY to the local native evaluator.");
+  test.setTimeout(100_000);
+  const f = fixture();
+  try {
+    const repo = f.repo("edited-check");
+    const id = "mx_deep" + "b".repeat(32);
+    const text = "Keep JSX components returning elements directly.";
+    mkdirSync(join(repo.path, "src/jsx"), { recursive: true });
+    writeFileSync(join(repo.path, "src/jsx/index.ts"), "export const render = () => 'jsx';\n");
+    writeFileSync(join(repo.path, "package.json"), '{"scripts":{"test":"node --test","lint":"eslint ."}}\n');
+    const directory = f.withRecord(writer => {
+      setCheckoutEnabled(writer, repo.path, true);
+      return writer.location.directory;
+    });
+    await buildIndex({ root: repo.path, projectId: repo.id, recordDirectory: directory, workers: 0 });
+    const file = f.seed(repo, id, text, { mex: {
+      scope: ["src/jsx/**"], source: { type: "person", ref: "mex edit 2026-12-14T00:00:00.000Z", quote: text },
+    } });
+    const saved = () => parseEntry(readFileSync(file, "utf8"));
+    const before = saved();
+    const base = await f.start(page, repo);
+    await page.goto(base + "/items/" + encodeURIComponent(repo.id + ":onlyYou:" + id));
+    const original = panel(page, text);
+    await expect(original.getByText("No code check", { exact: true })).toBeVisible();
+    expect(saved()).toEqual(before);
+    await original.getByRole("button", { name: "Find checks" }).click();
+    await expect(original.getByText("Code check added")).toBeVisible(afterWrite);
+    const recovered = saved();
+    expect(recovered.mex.checks).toMatchObject([{ kind: "scope", role: "supporting", target: { glob: "src/jsx/**" } }]);
+    expect({ ...recovered, mex: { ...recovered.mex, checks: [] } }).toEqual(before);
+    await expect(original.getByText(/only checks whether files match this path/)).toBeVisible();
+    await expect(original.getByText("Up to date", { exact: true }).first()).toBeVisible();
+    await page.reload();
+    await expect(original.getByRole("button", { name: "Check now" })).toBeVisible();
+    await original.getByRole("button", { name: "Edit", exact: true }).click();
+    const revised = "Run npm test after changing components.";
+    await saveEdit(page, revised, revised);
+    const updated = panel(page, revised);
+    await expect(updated.getByText("Saved", { exact: true })).toBeVisible(afterWrite);
+    expect(saved().mex.checks).toMatchObject([{ kind: "key", target: { file: "package.json", pointer: "/scripts/test" } }]);
+    await expect(updated.getByText(/Last checked/).first()).toBeVisible();
+    await expect(updated.getByText(/only checks whether/)).toHaveCount(0);
+    await page.reload();
+    await expect(updated.getByText("Up to date", { exact: true }).first()).toBeVisible();
+    const terminal = "Run npm run lint after changing components.";
+    f.command(repo, "edit", id, terminal, "--one-line", terminal);
+    expect(saved().mex.checks).toMatchObject([{ kind: "key", target: { file: "package.json", pointer: "/scripts/lint" } }]);
+    await page.reload();
+    await expect(panel(page, terminal).getByText(/Last checked/).first()).toBeVisible();
+    await expect(panel(page, terminal).getByRole("button", { name: "Check now" })).toBeVisible();
   } finally { await f.close(); }
 });
 

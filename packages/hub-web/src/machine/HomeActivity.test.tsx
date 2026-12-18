@@ -9,7 +9,7 @@ const day = (sessions: number, gave: number, date = "2026-12-13") => ({ day: dat
 
 describe("Home activity totals", () => {
   it("keeps a single populated status actionable without rows of zeros", () => {
-    render(<MemoryRouter><KnowledgeChart counts={{ upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 6 }}
+    render(<MemoryRouter><KnowledgeChart counts={{ upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 6, noCheck: 0 }}
       href="/repos/shop/knowledge/items?kind=rule" /></MemoryRouter>);
     const rows = within(screen.getByRole("list", { name: "Knowledge status totals" }));
     expect(rows.getAllByRole("listitem")).toHaveLength(1);

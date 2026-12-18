@@ -73,7 +73,7 @@ interface KnowledgeView {
   fetching?: boolean;
 }
 
-const emptyCounts = (): KnowledgeStatusCounts => ({ upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0 });
+const emptyCounts = (): KnowledgeStatusCounts => ({ upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 });
 
 interface FilterOption {
   value: string;
@@ -84,7 +84,7 @@ interface FilterOption {
 
 const kindOptions = Object.entries(kindLabels).map(([value, label]) => ({ value, label }));
 const audienceOptions = Object.entries(audienceLabels).filter(([value]) => value !== "hint").map(([value, label]) => ({ value, label }));
-const statusSymbols = { upToDate: "✓", codeChanged: "⚠", outOfDate: "⊗", notChecked: "◌" };
+const statusSymbols = { upToDate: "✓", codeChanged: "⚠", outOfDate: "⊗", notChecked: "◌", noCheck: "—" };
 const sourceOptions = Object.entries(knowledgeSourceLabels).map(([value, label]) => ({ value, label }));
 const statusOptions: readonly FilterOption[] = [
   ...knowledgeStatuses.map(({ key, slug, label }) => ({
@@ -158,7 +158,7 @@ function KnowledgeSummary({ counts, total, browseHref, onToggle, breakdown, upda
       <div className={styles.checkInfo}>
         <details>
           <summary>When does mex check the code?</summary>
-          <p>mex runs available checks after setup and Deep analysis. It checks again when a connected agent starts a session and rechecks affected items when the agent reads or edits files. Refreshing this list only loads saved results.</p>
+          <p>mex runs available checks after setup and Deep analysis. When you save a personal note here, mex looks for code references and checks what it can. It checks again when a connected agent starts a session and rechecks affected items when the agent reads or edits files. Refreshing this list only loads saved results.</p>
         </details>
         {updating && <RefreshingItems />}
       </div>

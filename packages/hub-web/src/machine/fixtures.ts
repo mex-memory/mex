@@ -70,7 +70,7 @@ const projects = [
 const week = { percent: 1.2, capPercent: 3 };
 
 function statuses(upToDate: number, codeChanged = 0, outOfDate = 0, notChecked = 0): KnowledgeStatusCounts {
-  return { upToDate, codeChanged, outOfDate, notChecked };
+  return { upToDate, codeChanged, outOfDate, notChecked, noCheck: 0 };
 }
 
 const knowledge: HomeOverview["knowledge"] = {
@@ -265,9 +265,9 @@ const storefrontNotes: readonly NoteSeed[] = [
     "Include only the last four characters of the payment identifier in support logs. Use the order reference for joins."],
   ["migrationcopy", "procedure", "onlyYou", "upToDate", "Run migrations against a copy before release",
     "Run the migration on a recent staging copy and record the duration and final row counts in the release checklist."],
-  ["taxhint", "hint", "hint", "notChecked", "Check the shipping region before debugging tax",
+  ["taxhint", "hint", "hint", "noCheck", "Check the shipping region before debugging tax",
     "With the guest seed, tax stays at zero until a shipping region is selected."],
-  ["retryhint", "hint", "hint", "notChecked", "Replay the original event to investigate duplicate charges",
+  ["retryhint", "hint", "hint", "noCheck", "Replay the original event to investigate duplicate charges",
     "The sandbox replay tool can send the same event ID as the first delivery."],
 ];
 
@@ -292,9 +292,9 @@ const designKitNotes: readonly NoteSeed[] = [
     "Use the success, warning and danger tokens on controls so the same state reads consistently across themes."],
   ["cardpad", "decision", "onlyYou", "notChecked", "Keep card padding on the container",
     "Set horizontal padding on the card so header and body content share the same edge."],
-  ["hintmenu", "hint", "hint", "notChecked", "Try the compact menu story when checking keyboard focus",
+  ["hintmenu", "hint", "hint", "noCheck", "Try the compact menu story when checking keyboard focus",
     "Open Compact menu and use the arrow keys to move the focus ring across the first and last items."],
-  ["hintfieldset", "hint", "hint", "notChecked", "Use the field group example for paired date inputs",
+  ["hintfieldset", "hint", "hint", "noCheck", "Use the field group example for paired date inputs",
     "The field group example shows how to label a date range while retaining a separate label for each input."],
 ];
 
@@ -309,7 +309,7 @@ const docsNotes: readonly NoteSeed[] = [
     "Change the label in the navigation file when renaming a page in the sidebar."],
   ["redirects", "fact", "onlyYou", "upToDate", "Redirects are read from redirects.json",
     "Give each moved page a single redirect to its new canonical URL.", ["redirects.json"]],
-  ["previewhint", "hint", "hint", "notChecked", "Check the generated navigation in a local preview",
+  ["previewhint", "hint", "hint", "noCheck", "Check the generated navigation in a local preview",
     "The local preview lists orphaned pages that do not appear in the navigation file."],
 ];
 
@@ -335,11 +335,11 @@ function knowledgeFixture(now: number, generatedAt: string, variant: FixtureVari
       const history: KnowledgeDetail["history"] = audience === "team"
         ? [{ type: "git", action: "added", actor: "Priya", sha: "a1b2c3d", at }]
         : [{ type: "added", at }];
-      const result = { upToDate: "held", codeChanged: "changed", outOfDate: "broken", notChecked: null } as const;
+      const result = { upToDate: "held", codeChanged: "changed", outOfDate: "broken", notChecked: null, noCheck: null } as const;
       return {
         id, key: `${repoId}:${audience}:${id}`, repoId, kind, audience, status, oneLine, text, scope,
         revision: "r1", source, history,
-        checks: status === "notChecked" ? [] : [{ kind: "source", target, result: result[status], checkedAt }],
+        checks: status === "noCheck" ? [] : [{ kind: "source", target, result: result[status], checkedAt: result[status] ? checkedAt : null }],
         lastUsedAt: audience === "hint" || status === "notChecked" ? null : hoursAgo(2 + index * 3 + repoIndex),
         useCount30Days: audience === "hint" || status === "notChecked" ? 0 : 14 - index % 10,
       };

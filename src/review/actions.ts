@@ -10,6 +10,8 @@ import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js
 import { EntrySchema, KnowledgeError, serializeEntry, type KnowledgeEntry } from "../knowledge/entry.js";
 import { splitEditRevision, stampEditRevision } from "../knowledge/edit-revision.js";
 import { editedEntry } from "../knowledge/mutations.js";
+import { withPersonalNoteChecks } from "../knowledge/personal-checks.js";
+import { refreshKnowledgeChecks } from "../knowledge/refresh-checks.js";
 import { gateEntry } from "../knowledge/gates.js";
 import { useConflict, type ObserveChecks } from "../knowledge/gate.js";
 import { references } from "../knowledge/references.js";
@@ -103,6 +105,7 @@ async function prepare(selector: string, action: ReviewAction, { text, fields }:
     if (!text) throw new KnowledgeError("INVALID_ENTRY", "Supply the corrected rule in plain words.");
     entry = gateEntry(editedEntry(entry, { ...fields, text }, new Date(deps.clock())), references(project.root));
     if (entry.mex.source.quote !== text) throw new KnowledgeError("UNVERIFIED_SOURCE", "The correction's quote changed during validation.");
+    entry = withPersonalNoteChecks(entry, project, options);
   }
   if (action === "share") {
     if (repositoryRoot(project.root) !== realPath(project.root)) throw stale();
@@ -293,6 +296,9 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
     } else {
       const files = new Map(prepared.notes.files); files.set(prepared.entry.mex.id, serializeEntry(prepared.entry));
       publishNotes(writer, project.projectId, prepared.notes, files, () => finish(writer, project.projectId, prepared, action, decidedAt), { validate: () => validate(writer) });
+      if (action === "edit" && prepared.entry.mex.checks.length) {
+        await refreshKnowledgeChecks(writer, project.projectId, project.root, AbortSignal.timeout(20_000));
+      }
     }
     return { applied: true, preview: prepared.preview };
   } finally { writer.close(); }

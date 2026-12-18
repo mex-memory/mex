@@ -5,12 +5,12 @@ import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeE
 import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { references, type References } from "./references.js";
-import { gateStoredEntry } from "./gates.js";
+import { gateEntry, gateStoredEntry } from "./gates.js";
 import { entryLabel, KNOWLEDGE_PRIORITY, type KnowledgeLevel } from "./labels.js";
 import { expandTeam, teamEntries, type TeamEntry } from "./team.js";
 import { readHints, type HintEntry } from "./hints.js";
 import { aidsEnabled, rankNative } from "./native-rank.js";
-import { deriveNoteChecks } from "./note-checks.js";
+import { withPersonalNoteChecks } from "./personal-checks.js";
 import { cachedVerdicts, currentVerdicts, type Verdict } from "./check.js";
 import { proposalFromEntry, proposeNote, proposeSync, type GateResult } from "./gate.js";
 import { isLearned } from "./native-select.js";
@@ -68,8 +68,12 @@ export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions
   };
   serializeEntry(entry);
   // Resolve the project before checks, so a slow git cannot write the note under a guessed id.
-  const root = knowledgeProject(options).root;
-  if (!input.commit) entry.mex.checks = deriveNoteChecks(entry.text, root, { env: options.env });
+  const project = knowledgeProject(options);
+  if (!input.commit) {
+    const gated = gateEntry(entry, references(project.root));
+    // The producer gate still verifies the original person quote against the typed text.
+    entry.mex.checks = withPersonalNoteChecks(gated, project, options).mex.checks;
+  }
   const result = proposeNote(proposalFromEntry(entry, "note", { sourceText: input.text }), entry, { ...options, now });
   if (result.status === "accepted") return expandPersonal(result.entryId, options);
   if (result.status === "review") throw new KnowledgeError("CONTRADICTION", "That note conflicts with an existing entry. Run mex review.");

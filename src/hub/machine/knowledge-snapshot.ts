@@ -13,7 +13,9 @@ import type { LocationOptions } from "../../record/location.js";
 import { absolutePath, realPath } from "../../record/project.js";
 import { registeredProjectIds } from "./home-metrics.js";
 import { knowledgeRanking, useKey, useWindow, USAGE_UNAVAILABLE, type UseWindow } from "./knowledge-usage.js";
-import { activeCheckouts, checkoutCollation, knowledgeKey, knowledgeStatus, mostRecentCheckout, readStore } from "./read.js";
+import {
+  activeCheckouts, checkoutCollation, currentKnowledgeVerdict, knowledgeEditedAt, knowledgeKey, knowledgeStatus, mostRecentCheckout, readStore,
+} from "./read.js";
 
 export const PROJECT_ID = /^[gf]-[a-f0-9]{24}$/u;
 export const RETIRED_PREFIX = "knowledge.retired.";
@@ -36,6 +38,7 @@ export interface KnowledgeRow {
   revision: string;
   /** The entry's created day, for recall's order. */
   created: string;
+  editedAt?: number;
   checkout?: string;
   status: Status;
   search: string;
@@ -64,6 +67,11 @@ export function itemOrigin(entry: ReturnType<typeof parseEntry>): KnowledgeRow["
 
 export function itemTrial(entry: ReturnType<typeof parseEntry>) {
   return entry.mex.status === "active" && Boolean(entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL));
+}
+
+/** Proposed entries can carry definitions, but the evaluator skips them until approval. */
+export function itemChecks(entry: ReturnType<typeof parseEntry>) {
+  return entry.mex.status === "active" ? entry.mex.checks : [];
 }
 
 /** Only a personal Deep analysis suggestion can be approved in Knowledge. */
@@ -231,6 +239,7 @@ async function projectKnowledge(
           } else assertNoSecrets(entry);
           const proposal = itemProposal(audience, entry);
           if (proposal && learnedRefused(reader, repoId, entry, found.content)) continue;
+          const status = proposal ? "notChecked" : knowledgeStatus(undefined, itemChecks(entry).length > 0);
           const oneLine = stripHidden(entry.mex.one_line);
           const search = " " + [...new Set(recallWords(stripHidden([entry.text, oneLine, entry.mex.kind, ...entry.mex.scope].join(" "))))].join(" ") + " ";
           const scope = entry.mex.scope;
@@ -238,8 +247,8 @@ async function projectKnowledge(
           if (consumed + cost > available) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
           consumed += cost;
           rows.set(key, { key, id, repoId, audience, kind: entry.mex.kind, oneLine, scope, revision: found.revision, created: entry.mex.created,
-            ...(proposal ? { proposal: true } : {}),
-            ...(audience === "team" ? { checkout } : {}), status: "notChecked", search, origin: itemOrigin(entry), trial: itemTrial(entry), lastUsedAt: null });
+            editedAt: knowledgeEditedAt(entry.mex.source), ...(proposal ? { proposal: true } : {}),
+            ...(audience === "team" ? { checkout } : {}), status, search, origin: itemOrigin(entry), trial: itemTrial(entry), lastUsedAt: null });
         } catch (error) {
           if (error instanceof KnowledgeError && ["STORE_LIMIT", "STORE_BUSY", "STORE_CHANGED"].includes(error.code)) throw error;
           partial ??= READ_NOTE;
@@ -253,16 +262,17 @@ async function projectKnowledge(
     await add([".mex", "learned"], checkout, "team");
     await add(["projects", repoId, "hints"], home, "hint");
   }
-  if (checkout && hooks && rows.size) {
+  // Old revisions can leave a saved verdict behind after checks have been removed.
+  const checkable = [...rows.values()].filter(row => !row.proposal && row.status !== "noCheck");
+  if (checkout && hooks && checkable.length) {
     try {
-      const ids = [...new Set([...rows.values()].map(({ id }) => id))];
-      const saved = hooks.all<{ entry_id: string; verdict: string }>(`SELECT entry_id,verdict
+      const ids = [...new Set(checkable.map(({ id }) => id))];
+      const saved = hooks.all<{ entry_id: string; verdict: string; checked_at: string }>(`SELECT entry_id,verdict,checked_at
         FROM verdicts WHERE project_id=? AND checkout=? ${checkoutCollation} AND entry_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
       repoId, checkout, JSON.stringify(ids), MAX_SCANNED_ITEMS);
       const verdicts = new Map(saved.map((value) => [value.entry_id, value]));
-      for (const row of rows.values()) {
-        if (row.proposal) continue; // A previous active revision may have a cached verdict.
-        const verdict = verdicts.get(row.id);
+      for (const row of checkable) {
+        const verdict = currentKnowledgeVerdict(verdicts.get(row.id), row.editedAt);
         row.status = knowledgeStatus(verdict?.verdict);
       }
     } catch { partial ??= "Recent checks couldn’t be read."; }

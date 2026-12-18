@@ -7,6 +7,7 @@ import { absolutePath, shortHash } from "../record/project.js";
 import { agentMemoryPreference, DEFAULT_HINT_EXPIRY_MONTHS, HINT_EXPIRY_KEY, hintExpiryMonths, parseHintExpiryMonths, writeSetting } from "../settings/values.js";
 import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type KnowledgeEntry } from "./entry.js";
 import { knowledgeProject } from "./context.js";
+import { withPersonalNoteChecks } from "./personal-checks.js";
 import { containedDirectory, createEntryFile, readEntryFile, readEntryRevision, replaceEntryFile } from "./files.js";
 import { gateEntry, gateStoredEntry, sanitizeText, stripHidden, hasSecret } from "./gates.js";
 import { entryLabel } from "./labels.js";
@@ -396,16 +397,18 @@ function confirmHintNow(id: string, input: NoteInput, options: MemoryOptions, no
   if (!EntryIdSchema.safeParse(id).success) throw new KnowledgeError("INVALID_ID", "Invalid entry id.");
   const project = knowledgeProject(options), context = references(project.root);
   const text = sanitizeText(input.text, context);
-  const entry = gateEntry({ mex: { id, kind: input.kind ?? "rule", scope: input.scope ?? ["**"], source: { type: "person", ref: `mex edit ${now.toISOString()}`, quote: text },
+  const gated = gateEntry({ mex: { id, kind: input.kind ?? "rule", scope: input.scope ?? ["**"], source: { type: "person", ref: `mex edit ${now.toISOString()}`, quote: text },
     evidence: "person", one_line: input.oneLine ?? text.trim().replace(/\s+/gu, " "), checks: [], status: "active", created: now.toISOString().slice(0, 10) }, text }, context);
   const existing = openRecordReadOnly(options);
   let known: HintState | undefined;
   try { known = existing && parseState(existing.setting(project.projectId, stateKey(id)), id); } finally { existing?.close(); }
   if (!known || known.confirmed || project.retired.has(id)) throw new KnowledgeError("NOT_FOUND", "No active hint has that id.");
   separateStorage(project.location.home, project.projectId, [...memoryRoots(options), { root: known.sourceRoot }]);
+  const entry = withPersonalNoteChecks(gated, project, options);
   const writer = openRecord(options);
   try {
     const projectId = writer.checkout(options.projectPath)!.project_id;
+    if (projectId !== project.projectId) throw new KnowledgeError("STALE_ENTRY", "The project changed before saving.");
     writer.db.exec("BEGIN IMMEDIATE");
     try {
       const state = parseState(writer.setting(projectId, stateKey(id)), id);

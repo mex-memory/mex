@@ -32,7 +32,7 @@ function fixtureItems(fixture: KnowledgeFixture): KnowledgeFixture {
 }
 
 function summarizeGroup(items: readonly KnowledgeDetail[]) {
-  const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0 };
+  const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 };
   for (const { status } of items) statusCounts[status]++;
   const topItems = items.slice(0, 3).map(listItem);
   return { count: items.length, statusCounts, topItems };
@@ -74,7 +74,7 @@ function landingOf(fixture: KnowledgeFixture, scopeId?: string): KnowledgeLandin
 
 function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: string): KnowledgePageData {
   const scoped = fixture.items.filter(({ repoId }) => !filters.scopeId || repoId === filters.scopeId);
-  const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0 };
+  const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 };
   const kindCounts: KnowledgePageData["counts"]["kind"] = {};
   const audienceCounts: KnowledgePageData["counts"]["audience"] = {};
   const words = filters.query.trim().toLocaleLowerCase().normalize("NFKC").match(/[\p{L}\p{N}_]+/gu) ?? [];
@@ -193,7 +193,7 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
     const item: KnowledgeDetail = {
       id, key: `${repoId}:onlyYou:${id}`, repoId, audience: "onlyYou", kind, scope, text,
       oneLine: text.split("\n")[0].trim().slice(0, 1024),
-      revision: noteRevision, status: "notChecked", checks: [],
+      revision: noteRevision, status: "noCheck", checks: [], checkSummary: undefined,
       source: { type: "note", via: "hub", at }, origin: "notes", givenIn7Days: 0, lastUsedAt: null, useCount30Days: 0, history: [{ type: "added", at }],
     };
     publish({ ...current.current, generatedAt: at, items: [item, ...current.current.items] });
@@ -231,7 +231,7 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
     const { oneLine, text, kind, scope } = request;
     const updated: KnowledgeDetail = {
       ...item, oneLine, text, kind, scope,
-      status: "notChecked", checks: [],
+      status: "noCheck", checks: [], checkSummary: undefined,
       source: item.audience === "onlyYou" ? { type: "note", at, via: "hub", edited: true } : item.source,
       evidence: item.audience === "onlyYou" ? undefined : item.evidence,
       history: [{ type: "edited", at }, ...item.history],

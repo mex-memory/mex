@@ -140,6 +140,10 @@ function entry(id: string, kind: KnowledgeEntry["mex"]["kind"], text = "Run the 
   };
 }
 
+function recordScopeCheck(item: KnowledgeEntry) {
+  item.mex.checks.push({ kind: "scope", role: "complete", target: { glob: "src/**" }, saw: { count: 1 }, files: {} });
+}
+
 function saveEntry(dir: string, item: KnowledgeEntry) {
   const file = join(dir, `${item.mex.id}.md`);
   mkdirSync(dir, { recursive: true });
@@ -294,6 +298,7 @@ describe("machine Hub Home", () => {
     session("off", { id: repo.id, path: offline }, "codex", at(-1000));
     const rule = entry("personal1", "rule"), decision = entry("personal2", "decision"), recipe = entry("teamdoc1", "recipe");
     const pitfall = entry("teamdoc2", "pitfall"), fact = entry("teamdoc3", "fact"), procedure = entry("teamdoc4", "procedure");
+    for (const item of [rule, decision, recipe, pitfall, fact]) recordScopeCheck(item);
     const retired = entry("personal3", "decision");
     for (const id of ["waiting1", "waiting2", "declined"]) {
       const suggestion = entry(id, "rule", "Proposed rule", "proposed");
@@ -315,6 +320,7 @@ describe("machine Hub Home", () => {
     verdict(repo.id, newer, decision, "changed");
     verdict(repo.id, newer, recipe, "broken");
     verdict(repo.id, newer, pitfall, "unknown");
+    verdict(repo.id, newer, procedure, "held", at(1_000));
     verdict(repo.id, repo.path, rule, "broken");
     verdict(repo.id, repo.path, fact, "held");
 
@@ -322,13 +328,43 @@ describe("machine Hub Home", () => {
     const data = await waitForSnapshot();
     expect(data.pending).toBeUndefined();
     expect(data.knowledge[repo.id]).toMatchObject({
-      total: 7, onlyYou: 3, team: 4, proposals: 2, upToDate: 1, codeChanged: 1, outOfDate: 1, notChecked: 4, onTrial: 1, checkedAt: at(),
+      total: 7, onlyYou: 3, team: 4, proposals: 2, upToDate: 1, codeChanged: 1, outOfDate: 1, notChecked: 2, noCheck: 2, onTrial: 1, checkedAt: at(),
       byKind: {
         rule: { upToDate: 1 }, decision: { codeChanged: 1 }, recipe: { outOfDate: 1 },
-        pitfall: { notChecked: 1 }, fact: { notChecked: 1 }, procedure: { notChecked: 1 },
+        pitfall: { notChecked: 1 }, fact: { notChecked: 1 }, procedure: { noCheck: 1 },
       },
     });
-    expect(data.knowledge[repo.id].byKind.hint).toMatchObject({ notChecked: 1 });
+    expect(data.knowledge[repo.id].byKind.hint).toMatchObject({ noCheck: 1 });
+  });
+
+  it("does not report a last code check from a checkless note's cached verdict", async () => {
+    const repo = project("checkless");
+    const note = entry("remember", "fact");
+    saveEntry(notesDir(repo.id), note);
+    verdict(repo.id, repo.path, note, "held");
+    await getHome();
+    const summary = (await waitForSnapshot()).knowledge[repo.id];
+    expect(summary).toMatchObject({ total: 1, noCheck: 1, upToDate: 0, notChecked: 0, byKind: { fact: { noCheck: 1 } } });
+    expect(summary.checkedAt).toBeUndefined();
+  });
+
+  it("keeps only checks from the edit second or later in Home counts and the last check time", async () => {
+    const repo = project("edited");
+    const changed = entry("newclaim", "rule"), current = entry("checked", "fact");
+    changed.mex.source.ref = "mex edit " + at(-500);
+    current.mex.source.ref = "mex edit " + at(-2_100);
+    for (const note of [changed, current]) {
+      recordScopeCheck(note);
+      saveEntry(notesDir(repo.id), note);
+    }
+    verdict(repo.id, repo.path, changed, "held", at(-2_000));
+    verdict(repo.id, repo.path, current, "held", at(-3_000).replace(".000Z", "Z"));
+    await getHome();
+    const summary = (await waitForSnapshot()).knowledge[repo.id];
+    expect(summary).toMatchObject({
+      total: 2, upToDate: 1, notChecked: 1, noCheck: 0, checkedAt: at(-3_000),
+      byKind: { rule: { notChecked: 1 }, fact: { upToDate: 1 } },
+    });
   });
 
   it("deduplicates cross-checkout review cards, ranks contradictions first, and counts beyond the preview", async () => {
@@ -361,6 +397,7 @@ describe("machine Hub Home", () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const repo = project("repo");
     const good = entry("count123", "rule");
+    recordScopeCheck(good);
     saveEntry(notesDir(repo.id), good);
     await getHome();
     const first = await waitForSnapshot();

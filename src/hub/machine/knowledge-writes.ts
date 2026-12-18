@@ -8,13 +8,14 @@ import {
   MachineKnowledgeRestoreRequestSchema,
 } from "@mex/hub-contracts/machine";
 import type { z } from "zod";
-import { KNOWLEDGE_LIMITS, KnowledgeError } from "../../knowledge/entry.js";
+import { KNOWLEDGE_LIMITS, KnowledgeError, serializeEntry } from "../../knowledge/entry.js";
 import { confirmHint, forgetHint } from "../../knowledge/hints.js";
-import { edit, forget, wrong, recordWrong, restoreDropped, tickLearned } from "../../knowledge/mutations.js";
+import { edit, forget, wrong, recordWrong, replacePersonalFields, restoreDropped, tickLearned } from "../../knowledge/mutations.js";
 import { rebuildNative } from "../../knowledge/native.js";
 import { queueNativeRebuild } from "../../knowledge/native-queue.js";
 import { refreshKnowledgeChecks } from "../../knowledge/refresh-checks.js";
-import { note, type KnowledgeOptions } from "../../knowledge/store.js";
+import { withPersonalNoteChecks } from "../../knowledge/personal-checks.js";
+import { note, personalSnapshot, type KnowledgeOptions } from "../../knowledge/store.js";
 import { applyTeamWrite, type TeamPreview } from "../../knowledge/team.js";
 import { knowledgeProject } from "../../knowledge/context.js";
 import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/index.js";
@@ -179,16 +180,15 @@ export class KnowledgeWrites {
     } catch { return original; }
   }
 
-  async #finish(repoId: string, options: KnowledgeOptions, shared: boolean, approved = false) {
+  async #finish(repoId: string, options: KnowledgeOptions, shared: boolean, checkAfterSave = false) {
     const published = shared ? repoId : this.#publishedRepo(options, repoId);
-    if (approved) {
-      // Proposals were skipped by the evaluator. Give a newly active item the
-      // same local check as setup before refreshing the dashboard.
+    if (checkAfterSave) {
+      // Evaluate the published revision, after releasing the writer lock.
       try {
         const writer = openRecord(options);
         try { await refreshKnowledgeChecks(writer, published, options.projectPath, AbortSignal.timeout(20_000)); }
         finally { writer.close(); }
-      } catch { /* Approval committed. A missing checker must not retry the decision. */ }
+      } catch { /* The save committed. An unavailable checker must not retry it. */ }
     }
     try {
       if (shared) rebuildNative(options, { sharedOnly: true, force: true });
@@ -213,7 +213,7 @@ export class KnowledgeWrites {
     const options = this.#options(repoId);
     const oneLine = fields.oneLine ?? fields.text.split(/\r?\n/u, 1)[0].slice(0, KNOWLEDGE_LIMITS.oneLineCharacters).trim();
     const saved = note({ ...fields, oneLine }, options, new Date(this.now()));
-    const published = await this.#finish(repoId, options, false);
+    const published = await this.#finish(repoId, options, false, saved.entry.mex.checks.length > 0);
     return this.#detail(knowledgeKey(published, "onlyYou", saved.entry.mex.id));
   }
 
@@ -231,18 +231,20 @@ export class KnowledgeWrites {
     if (approveProposal && audience !== "onlyYou") throw badKnowledgeRequest("Only a personal suggestion can be accepted here.");
     const at = new Date(this.now());
     return this.#resolveConflict(key, request, async () => {
+      let checkAfterSave = false;
       if (audience === "team") {
         const current = this.#teamEntry(identity, options, Boolean(apply));
         const { preview, token } = teamEditRevision(current, fields, options, previewRevision, at);
         this.#expect(preview, expectedRevision, Boolean(apply));
         if (!apply) return writePreview(preview, options.projectPath, token);
         applyTeamWrite(preview, preview.revision, options, fields.text);
-      } else if (audience === "hint") {
-        confirmHint(id, fields, options, at, expectedRevision);
       } else {
-        edit(id, fields, options, at, expectedRevision, { approveProposal });
+        const saved = audience === "hint"
+          ? confirmHint(id, fields, options, at, expectedRevision)
+          : edit(id, fields, options, at, expectedRevision, { approveProposal });
+        checkAfterSave = saved.entry.mex.checks.length > 0;
       }
-      const published = await this.#finish(repoId, options, audience === "team", approveProposal);
+      const published = await this.#finish(repoId, options, audience === "team", checkAfterSave);
       return this.#detail(knowledgeKey(published, audience === "hint" ? "onlyYou" : audience, id), audience === "team" ? options.projectPath : undefined);
     });
   }
@@ -346,10 +348,29 @@ export class KnowledgeWrites {
         const current = await this.#detail(key, request.checkout);
         if (current.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
         if (current.proposal) throw badKnowledgeRequest("Accept this suggestion first. mex checks it when you do.");
-        if (!current.checks.length) throw badKnowledgeRequest("This item has no recorded checks.");
+        if (!current.checks.length && (identity.audience !== "onlyYou" || current.status !== "noCheck"
+          || current.source.type !== "note" || current.editBlocked)) throw badKnowledgeRequest("This item has no recorded checks.");
         const binary = nativeBinary(options.env);
         if (!binary) throw new HubRequestError(503, "CHECKS_UNAVAILABLE", "Checks are unavailable", "Reinstall mex to restore the check tool.");
         const project = knowledgeProject(options);
+        if (!current.checks.length) {
+          // An explicit request can add missing checks to an older personal note.
+          // Keep the original wording, author and dates. Never re-record a failed check.
+          const before = personalSnapshot(identity.id, options, project);
+          if (project.projectId !== identity.repoId || revisionOf(before.content) !== request.expectedRevision) {
+            throw new KnowledgeError("STALE_ENTRY", "The item changed.");
+          }
+          const { checks } = withPersonalNoteChecks(before.entry, project, options).mex;
+          if (!checks.length) return current;
+          const saved = replacePersonalFields(identity.id, entry => {
+            if (entry.mex.checks.length || entry.mex.source.type !== "person") throw badKnowledgeRequest("Open the current note and try again.");
+            return { ...entry, mex: { ...entry.mex, checks } };
+          }, options, before.content, { projectId: project.projectId, revision: request.expectedRevision });
+          const published = await this.#finish(identity.repoId, options, false, true);
+          const refreshed = await this.#detail(knowledgeKey(published, "onlyYou", identity.id));
+          if (refreshed.revision !== revisionOf(serializeEntry(saved.entry))) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
+          return refreshed;
+        }
         // An explicit check can be the first native write, before any agent session.
         // The evaluator owns check history and reports if it couldn't save.
         const started = this.now();

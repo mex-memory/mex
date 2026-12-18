@@ -60,13 +60,20 @@ function CheckTarget({ kind, target }: Pick<Detail["checks"][number], "kind" | "
   return <><span>{checkKindLabels[kind]}</span> <span aria-hidden="true">·</span> <code>{target}</code></>;
 }
 
-function Checks({ checks, summary, now }: { checks: Detail["checks"]; summary: Detail["checkSummary"]; now: Date }) {
-  // A repo-wide check also timestamps items with no automatic check.
-  if (!checks.length && (!summary?.checkedAt || summary.status === "notChecked")) {
-    return <p>No checks. mex can’t tell automatically if this goes out of date.</p>;
+function Checks({ checks, summary, now, personal, searched }: {
+  checks: Detail["checks"]; summary: Detail["checkSummary"]; now: Date; personal: boolean; searched: boolean;
+}) {
+  if (!checks.length && (!summary?.checkedAt || summary.status === "notChecked" || summary.status === "noCheck")) {
+    return <p role={searched ? "status" : undefined}>
+      {searched ? "mex couldn’t find a code reference to check." : "mex has no automatic check for this item."}{" "}
+      {personal ? "To add one, include a file path or a package script such as npm test in your note." : "Review it yourself when the code changes."}
+    </p>;
   }
   return (
     <>
+      {checks.length > 0 && checks.every(check => check.kind === "scope") && (
+        <p>mex only checks whether files match {checks.length === 1 ? "this path" : "these paths"}. You’ll need to judge whether the code follows the rule.</p>
+      )}
       {summary?.status === "notChecked" ? (
         <p>{summary.checkedAt
           ? <>mex couldn’t verify this item. Last attempt <KnowledgeDate at={summary.checkedAt} relativeTo={now} />.</>
@@ -368,7 +375,9 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
       if (result.type === "ok") {
         if (action === "check") setCheckRun(result.item);
         if (item.proposal) restoreEdit.current = true;
-        setNotice(action === "check" ? "Check finished" : item.proposal ? "Rule accepted" : "Made permanent");
+        if (action === "check") {
+          if (result.item.checks.length) setNotice(item.checks.length ? "Check finished" : "Code check added");
+        } else setNotice(item.proposal ? "Rule accepted" : "Made permanent");
         onUpdated(result.item);
       }
     }, (error) => setActionError(knowledgeSaveError(error, "Couldn’t finish. Reload the item and try again.")));
@@ -377,6 +386,9 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
   const checked = checkRun?.revision === item?.revision && checkRun &&
     (!item?.checkSummary?.checkedAt || Date.parse(checkRun.checkSummary?.checkedAt ?? "") >= Date.parse(item.checkSummary.checkedAt))
     ? checkRun : item;
+  const personalNote = item?.audience === "onlyYou" && item.source.type === "note" && !item.editBlocked;
+  const searched = !!item && checkRun?.key === item.key && checkRun.revision === item.revision && !checkRun.checks.length;
+  const canFindChecks = personalNote && item.status === "noCheck" && !searched;
   const editPreview = review?.type === "preview" ? review : null;
   const retirement = forget?.preview;
 
@@ -435,8 +447,10 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                       </a>}
                     </DetailSection>
                     {!item.proposal && <DetailSection narrow={narrow} title="Check">
-                      <Checks checks={checked?.checks ?? item.checks} now={now} summary={checked?.checkSummary} />
-                      {item.checks.length > 0 && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("check")} size="sm" type="button" variant="outline">Check now</Button>}
+                      <Checks checks={checked?.checks ?? item.checks} now={now} summary={checked?.checkSummary} personal={personalNote} searched={searched} />
+                      {(item.checks.length > 0 || canFindChecks) && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("check")} size="sm" type="button" variant="outline">
+                        {item.checks.length ? "Check now" : "Find checks"}
+                      </Button>}
                       {checked?.checkNotSaved && <p>This result is shown here. mex couldn’t save it to the repo’s check history.</p>}
                     </DetailSection>}
                     <DetailSection narrow={narrow} title="History">

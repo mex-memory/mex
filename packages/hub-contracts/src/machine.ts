@@ -63,12 +63,13 @@ const isoTimeSchema = z.string().datetime({ offset: true });
 
 export const MachineKnowledgeKindSchema = z.enum(["rule", "recipe", "decision", "pitfall", "procedure", "fact", "hint"]);
 export const MachineKnowledgeAudienceSchema = z.enum(["onlyYou", "team", "hint"]);
-export const MachineKnowledgeStatusSchema = z.enum(["upToDate", "codeChanged", "outOfDate", "notChecked"]);
+export const MachineKnowledgeStatusSchema = z.enum(["upToDate", "codeChanged", "outOfDate", "notChecked", "noCheck"]);
 export const MachineKnowledgeStatusCountsSchema = z.object({
   upToDate: countSchema,
   codeChanged: countSchema,
   outOfDate: countSchema,
   notChecked: countSchema,
+  noCheck: countSchema.default(0),
 });
 
 export const MachineKnowledgeSummarySchema = MachineKnowledgeStatusCountsSchema.extend({

@@ -110,7 +110,7 @@ export function buildKnowledgeCommands(): Command[] {
         const savedBy = process.env.CLAUDECODE?.trim() && process.env.CLAUDECODE.trim() !== "0" ? "claude-code" as const
           : process.env.CODEX_THREAD_ID?.trim() ? "codex" as const : undefined;
         const saved = note({ text, kind: opts.decision ? "decision" : opts.kind, scope: opts.scope.length ? opts.scope : undefined, oneLine: opts.oneLine, commit, supersedes: opts.supersedes, ...(savedBy ? { savedBy } : {}) }, { projectPath: process.cwd() });
-        await queueRuleFiles();
+        await queueRuleFiles(saved.entry);
         const forAgent = savedBy ? `\nTell the person it is saved for new sessions in every agent. \`mex forget ${saved.entry.mex.id}\` removes it; \`mex edit ${saved.entry.mex.id} "<text>"\` makes it their own words.` : "";
         if (opts.json) console.log(JSON.stringify({ ok: true, ...saved }));
         else console.log(`Saved personal note ${saved.entry.mex.id} ${saved.label}\n${saved.entry.mex.one_line}${commit ? `\nNot yet accepted: it comes into force when ${commit.sha.slice(0, 7)} lands on the default branch.` : ""}${quoteNote}${forAgent}`);
@@ -214,7 +214,7 @@ export function buildKnowledgeCommands(): Command[] {
           if (!(error instanceof KnowledgeError) || error.code !== "NOT_FOUND") throw error;
           const { confirmHint } = await import("./hints.js");
           const saved = confirmHint(id, input, options);
-          await queueRuleFiles();
+          await queueRuleFiles(saved.entry);
           if (opts.json) console.log(JSON.stringify({ ok: true, ...saved }));
           else console.log(`Confirmed personal note ${id}\n${saved.entry.mex.one_line}`);
           return;
@@ -236,7 +236,7 @@ export function buildKnowledgeCommands(): Command[] {
           return;
         }
         const saved = edit(id, input, options);
-        await queueRuleFiles();
+        await queueRuleFiles(saved.entry);
         if (opts.json) console.log(JSON.stringify({ ok: true, ...saved }));
         else console.log(`Updated personal note ${id}\n${saved.entry.mex.one_line}`);
       });
@@ -451,7 +451,18 @@ async function sharedRuleFiles(options: { projectPath: string }): Promise<string
 }
 
 /** Personal note changes reach the hidden local rule files at once, even with a session open. */
-async function queueRuleFiles(): Promise<void> {
+async function queueRuleFiles(saved?: import("./entry.js").KnowledgeEntry): Promise<void> {
+  if (saved?.mex.status === "active" && saved.mex.checks.length) {
+    try {
+      const { knowledgeProject } = await import("./context.js");
+      const { openRecord } = await import("../record/index.js");
+      const { refreshKnowledgeChecks } = await import("./refresh-checks.js");
+      const project = knowledgeProject({ projectPath: process.cwd() });
+      const writer = openRecord({ projectPath: project.root });
+      try { await refreshKnowledgeChecks(writer, project.projectId, project.root, AbortSignal.timeout(20_000)); }
+      finally { writer.close(); }
+    } catch { /* The note is already saved. A connected agent can check it later. */ }
+  }
   const { queueNativeRebuild } = await import("./native-queue.js");
   queueNativeRebuild(process.cwd(), { local: true, manual: true });
 }

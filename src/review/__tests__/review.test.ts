@@ -17,6 +17,7 @@ import { reviewQueue } from "../queue.js";
 import { reviewAction, type ReviewAction } from "../actions.js";
 import { stageReview, groupId, learningReviewId, reviewQuiet } from "../state.js";
 import * as teamWrites from "../../knowledge/team.js";
+import * as knowledgeChecks from "../../knowledge/refresh-checks.js";
 
 let suite: string, binary: string, base: string, root: string, home: string, project: string, writer: RecordWriter;
 const now = Date.parse("2026-11-16T10:00:00Z"), text = "tests use vitest because this project chose it.";
@@ -160,10 +161,34 @@ it.each(["entry", "checks", "head", "privacy", "authority", "source"])("refuses 
   expect(existsSync(join(root, ".mex", "learned"))).toBe(false);
 });
 it("applies an edited personal correction, clearing old checks and leaving team bytes alone", async () => {
+  const refresh = vi.spyOn(knowledgeChecks, "refreshKnowledgeChecks");
   const entry = await queued(), words = "tests use vitest for deterministic results.";
   await apply("edit", "1", { text: words });
+  expect(refresh).not.toHaveBeenCalled();
   const changed = parseEntry(readFileSync(personalPath(entry.mex.id), "utf8")); expect(changed.text).toBe(words); expect(changed.mex.checks).toEqual([]);
   expect(changed.mex.source.quote).toBe(words); expect(queue().waiting).toBe(0); expect(writer.setting(project, `learning.note.${entry.mex.id}`)).toBeUndefined();
+});
+it("previews and saves fresh checks for a personal correction without touching the team tree", async () => {
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { test: "vitest", verify: "vitest --run" } }));
+  const entry = await queued(), words = "Run `npm run verify`.";
+  const refresh = vi.spyOn(knowledgeChecks, "refreshKnowledgeChecks").mockImplementation(async (_record, id, checkout, signal) => {
+    expect(id).toBe(project);
+    expect(checkout).toBe(writer.checkout(root)!.path);
+    expect(signal?.aborted).toBe(false);
+    // A second writer can take the lock and see the corrected bytes.
+    writer.db.exec("BEGIN IMMEDIATE; ROLLBACK");
+    expect(parseEntry(readFileSync(personalPath(entry.mex.id), "utf8")).text).toBe(words);
+  });
+  const { preview } = await reviewAction("1", "edit", options(), { text: words }, deps());
+  expect(refresh).not.toHaveBeenCalled();
+  expect(preview.diff).toContain("/scripts/verify");
+  expect(parseEntry(readFileSync(personalPath(entry.mex.id), "utf8")).mex.checks).toEqual(entry.mex.checks);
+  await reviewAction("1", "edit", options(), { text: words, apply: true, expect: preview.revision }, deps());
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(expandPersonal(entry.mex.id, options()).entry.mex.checks).toMatchObject([
+    { kind: "key", role: "supporting", target: { file: "package.json", pointer: "/scripts/verify" } },
+  ]);
+  expect(existsSync(join(root, ".mex", "learned"))).toBe(false);
 });
 it("keeps the same revision after the clock crosses midnight", async () => {
   await queued();

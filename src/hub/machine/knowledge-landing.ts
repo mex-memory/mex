@@ -1,7 +1,8 @@
 import type { MachineKnowledgeLandingSchema } from "@mex/hub-contracts/machine";
 import type { z } from "zod";
 import type { KnowledgeData } from "./knowledge.js";
-import { compareRows, emptyStatusCounts, ensureRepo, itemSummary, partialNotes, scopedRows } from "./knowledge-list.js";
+import { compareRows, ensureRepo, itemSummary, partialNotes, scopedRows } from "./knowledge-list.js";
+import { emptyStatusCounts } from "./read.js";
 import { countForgotten } from "./knowledge-forgotten.js";
 import type { KnowledgeRow } from "./knowledge-snapshot.js";
 

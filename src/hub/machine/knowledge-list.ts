@@ -11,7 +11,7 @@ import type { LocationOptions } from "../../record/location.js";
 import type { KnowledgeData } from "./knowledge.js";
 import type { KnowledgeSearch, RecallRanking } from "./knowledge-search.js";
 import { PROJECT_ID, type Audience, type KnowledgeRow, type KnowledgeSnapshot } from "./knowledge-snapshot.js";
-import { readStore } from "./read.js";
+import { emptyStatusCounts, readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
 
 const querySchema = z.object({
@@ -19,7 +19,7 @@ const querySchema = z.object({
   q: z.string().trim().max(KNOWLEDGE_LIMITS.queryCharacters).default(""),
   kind: MachineKnowledgeKindSchema.optional(),
   audience: MachineKnowledgeAudienceSchema.optional(),
-  status: MachineKnowledgeStatusSchema.or(z.literal("proposed")).optional(),
+  status: MachineKnowledgeStatusSchema.or(z.literal("proposed")).or(z.literal("no-check").transform(() => "noCheck" as const)).optional(),
   source: MachineKnowledgeSourceSchema.optional(),
   trial: z.literal("true").optional(),
   area: z.string().min(1).max(512).optional(),
@@ -60,8 +60,6 @@ export function parseKnowledgeKey(key: string): { repoId: string; audience: Audi
   }
   return { repoId, audience: audience as Audience, id };
 }
-
-export const emptyStatusCounts = () => ({ upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0 });
 
 export function* scopedRows(snapshot: KnowledgeSnapshot | undefined, repo?: string) {
   if (!snapshot) return;

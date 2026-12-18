@@ -24,8 +24,10 @@ export const kindCopy = {
 } satisfies Record<KnowledgeKind, { title: string; description: string }>;
 
 function GroupStatus({ counts }: { counts: KnowledgeStatusCounts }) {
-  const breakdown = knowledgeStatuses.map(({ key, label }) => `${number.format(counts[key])} ${label.toLowerCase()}`).join(", ");
   const present = knowledgeStatuses.filter(({ key }) => counts[key] > 0);
+  const breakdown = present.map(({ key, label }) =>
+    `${number.format(counts[key])} ${key === "noCheck" ? "without a code check" : label.toLowerCase()}`
+  ).join(", ");
   return (
     <div aria-label={breakdown} className={styles.groupStatus} role="img" title={breakdown}>
       <div aria-hidden="true" className={styles.statusBar}>

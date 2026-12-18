@@ -27,7 +27,7 @@ export function KnowledgeEditor({ draft, onChange, onSave, onCancel, error, pend
   return (
     <form className={`${styles.form} ${styles.editor}`} onSubmit={(event) => { event.preventDefault(); onSave(); }}>
       {unavailable && <p className={styles.error} role="alert">{draft.approveProposal ? "This suggestion was already handled." : "This item was removed."} Copy your changes before leaving this page.</p>}
-      {draft.approveProposal && !unavailable && <p className={styles.help}>If you make changes, mex saves your version as a personal note. The original source and checks only apply to the original wording.</p>}
+      {draft.approveProposal && !unavailable && <p className={styles.help}>If you edit this rule, mex saves your version as a personal note and looks for new checks in your text and file paths.</p>}
       <fieldset className={styles.form} disabled={pending}>
         <KnowledgeEditFields draft={draft} onChange={onChange} singleRule={singleRule.current} />
       </fieldset>

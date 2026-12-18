@@ -6,6 +6,7 @@ import { personalSnapshot, type KnowledgeOptions, type NoteInput, type PersonalE
 import { references } from "./references.js";
 import { gateEntry, sanitizeText, stripHidden, hasSecret } from "./gates.js";
 import { knowledgeProject } from "./context.js";
+import { withPersonalNoteChecks } from "./personal-checks.js";
 import { claimHash, KEPT_PREFIX, readKept, restorableTrial, saveTombstone, tombstone, type Retirement, type Tombstone } from "./state.js";
 import { entryLabel } from "./labels.js";
 import { recordVerified } from "./gate.js";
@@ -101,19 +102,22 @@ function current(writer: RecordWriter, options: KnowledgeOptions, id: string, st
  * its claim, source and status. Proposed notes can be changed this way too;
  * an edit of the claim goes through edit() instead.
  */
-export function replacePersonalFields(id: string, change: (entry: KnowledgeEntry) => KnowledgeEntry, options: KnowledgeOptions, expected?: string): PersonalEntry {
+export function replacePersonalFields(id: string, change: (entry: KnowledgeEntry) => KnowledgeEntry, options: KnowledgeOptions, expected?: string,
+  guard?: { projectId: string; revision: string }): PersonalEntry {
   assertId(id);
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
-    const found = current(writer, options, id, ["active", "proposed"]);
-    if (expected !== undefined && found.content !== expected) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before changing it.");
+    const found = current(writer, options, id, guard ? ["active"] : ["active", "proposed"], guard?.revision);
+    if ((guard && found.projectId !== guard.projectId) || (expected !== undefined && found.content !== expected)) {
+      throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before changing it.");
+    }
     const changed = change(found.entry);
     for (const field of ["id", "kind", "source", "evidence", "one_line", "status", "created"] as const) {
       if (JSON.stringify(changed.mex[field]) !== JSON.stringify(found.entry.mex[field])) throw new KnowledgeError("INVALID_CHANGE", `This change can't alter the entry's ${field}.`);
     }
     if (changed.text !== found.entry.text) throw new KnowledgeError("INVALID_CHANGE", "This change can't alter the entry's text.");
-    replaceEntryFile(found.directory, id, found.content, serializeEntry(changed));
+    replaceEntryFile(found.directory, id, found.content, serializeEntry(changed), guard?.revision);
     return { level: "personal", label: entryLabel(changed, "personal"), entry: changed };
   } finally {
     try { writer.db.exec("ROLLBACK"); } catch { /* do not hide the outcome */ }
@@ -141,18 +145,27 @@ export function edit(id: string, input: NoteInput, options: KnowledgeOptions, no
   if (approveProposal && (!expectedRevision || replaceMasked)) throw new KnowledgeError("INVALID_CHANGE", "Open this suggestion before accepting it.");
   // A replacement of a withheld note never returns the old text. Require
   // the exact byte revision and run the same gates on the new claim.
-  const before = personalSnapshot(id, options, undefined, undefined, !(replaceMasked && expectedRevision), approveProposal);
-  const context = references(knowledgeProject(options).root);
-  const changed = gateEntry(editedEntry(before.entry, input, now), context);
-  assertPersonQuote(changed, sanitizeText(input.text, context));
-  if (approveProposal) return setLearnedStatus(id, options, "active", now, expectedRevision, { content: before.content, changed });
+  const project = knowledgeProject(options), context = references(project.root);
+  const before = personalSnapshot(id, options, project, context, !(replaceMasked && expectedRevision), approveProposal);
+  const gated = gateEntry(editedEntry(before.entry, input, now), context);
+  assertPersonQuote(gated, sanitizeText(input.text, context));
+  if (approveProposal) {
+    // The exact bytes compared here are pinned again inside the approval transaction.
+    const original = parseEntry(before.content);
+    const rewritten = gated.text !== original.text || gated.mex.one_line !== original.mex.one_line
+      || gated.mex.kind !== original.mex.kind || JSON.stringify(gated.mex.scope) !== JSON.stringify(original.mex.scope);
+    return setLearnedStatus(id, options, "active", now, expectedRevision, {
+      content: before.content, projectId: project.projectId, changed: rewritten ? withPersonalNoteChecks(gated, project, options) : undefined,
+    });
+  }
+  const changed = withPersonalNoteChecks(gated, project, options);
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
     const found = current(writer, options, id, undefined, expectedRevision);
-    if (found.content !== before.content) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before editing.");
+    if (found.projectId !== project.projectId || found.content !== before.content) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before editing.");
     replaceEntryFile(found.directory, id, found.content, serializeEntry(changed), expectedRevision);
-    return { level: "personal", label: before.label, entry: changed };
+    return { level: "personal", label: entryLabel(changed, "personal"), entry: changed };
   } finally {
     // Only a lock is held here; the filesystem publication is the edit's commit.
     try { writer.db.exec("ROLLBACK"); } catch { /* do not hide an edit outcome */ }
@@ -261,7 +274,7 @@ export function untickLearned(id: string, options: KnowledgeOptions, now = new D
 }
 
 function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | "proposed", now: Date, expectedRevision?: string,
-  edit?: { content: string; changed: KnowledgeEntry }): PersonalEntry {
+  edit?: { content: string; projectId: string; changed?: KnowledgeEntry }): PersonalEntry {
   assertId(id);
   const writer = openRecord(options);
   try {
@@ -270,7 +283,7 @@ function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | 
     const found = current(writer, options, id, from, expectedRevision);
     // A dashboard decision is tied to the opened revision. Recheck refusal
     // under the same lock, since an untick also records state outside the file.
-    if ((edit && (found.content !== edit.content || found.entry.mex.status !== "proposed")) ||
+    if ((edit && (found.projectId !== edit.projectId || found.content !== edit.content || found.entry.mex.status !== "proposed")) ||
       (expectedRevision && to === "active" && learnedRefused(writer, found.projectId, found.entry, found.content))) {
       throw new KnowledgeError("STALE_ENTRY", "This suggestion changed. Open it again.");
     }
@@ -280,19 +293,16 @@ function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | 
     }
     // Saving an unchanged suggestion keeps its evidence and checks. A rewrite
     // is the person's own claim. Never renew the old proof for the new words.
-    const original = found.entry;
-    const rewritten = edit && (edit.changed.text !== original.text || edit.changed.mex.one_line !== original.mex.one_line
-      || edit.changed.mex.kind !== original.mex.kind || JSON.stringify(edit.changed.mex.scope) !== JSON.stringify(original.mex.scope));
-    const changed = rewritten ? edit.changed : reviewedStatus(original, to);
+    const changed = edit?.changed ?? reviewedStatus(found.entry, to);
     const before = snapshotNotes(writer, found.projectId);
     if (before.files.get(id) !== found.content) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again.");
     const after = serializeEntry(changed);
     const files = new Map(before.files).set(id, after);
     publishNotes(writer, found.projectId, before, files, () => {
-      if (rewritten) {
+      if (edit?.changed) {
         recordApproval(writer, found.projectId, id, now);
         forgetObservations(writer.db, found.projectId, id);
-      } else recordStatusChange(writer, found.projectId, original, found.content, after, to, now);
+      } else recordStatusChange(writer, found.projectId, found.entry, found.content, after, to, now);
     }, { locked: true });
     return { level: "personal", label: entryLabel(changed, "personal"), entry: changed };
   } finally {

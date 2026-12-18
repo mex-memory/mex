@@ -11,6 +11,7 @@ import { prepareTeamWrite, applyTeamWrite } from "../team.js";
 import { parseEntry, serializeEntry } from "../entry.js";
 import { MEMORY_LIMITS } from "../host-memory.js";
 import { knowledgeProject } from "../context.js";
+import * as noteChecks from "../note-checks.js";
 import { realPath } from "../../record/project.js";
 
 let root: string, repo: string, home: string, claude: string, codex: string, memory: string;
@@ -201,6 +202,28 @@ describe("hint lifecycle under a fake clock", () => {
     clock("2030-01-01T00:00:00Z"); expireHints(options());
     expect(expand(id, options()).level).toBe("personal"); expect(readHints(options()).entries).toEqual([]);
     expect(hintStatus(options()).confirmed).toBe(1);
+  });
+  it("checks the person's corrected wording and scope only after validation, outside the writer lock", () => {
+    topic("fixtures.md", "Use old fixture names in the legacy suite."); refreshHints(options());
+    const id = readHints(options()).entries[0].entry.mex.id, project = knowledgeProject(options());
+    const check = { kind: "scope" as const, role: "supporting" as const, target: { glob: "src/jsx/**" }, saw: { count: 2 }, files: {} };
+    const derive = vi.spyOn(noteChecks, "deriveNoteChecks").mockImplementation(() => {
+      const lock = openRecord(options());
+      try { lock.db.exec("BEGIN IMMEDIATE; ROLLBACK"); } finally { lock.close(); }
+      return [check];
+    });
+    try {
+      const text = "Prefer reusable JSX fixtures.", scope = ["src/jsx/**"];
+      expect(() => confirmHint(id, { text: "gh\u200bp_" + "x".repeat(36), scope }, options())).toThrow(/possible secret/);
+      expect(derive).not.toHaveBeenCalled();
+      const saved = confirmHint(id, { text, scope }, options());
+      expect(derive).toHaveBeenCalledTimes(1);
+      expect(derive).toHaveBeenCalledWith(text, project.root, expect.objectContaining({
+        scope, env: options().env, projectId: project.projectId, recordDirectory: project.location.directory,
+      }));
+      expect(saved.entry.mex.checks).toEqual([check]);
+      expect(expand(id, options()).entry.mex.checks).toEqual([check]);
+    } finally { derive.mockRestore(); }
   });
   it("keeps a forgotten hint hidden after both destination restoration and a new source observation", () => {
     const text = "Fixtures use fixed input because failures must reproduce.";

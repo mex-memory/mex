@@ -9,7 +9,9 @@ import { retiredIds } from "../../knowledge/state.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import { registeredProjectIds } from "./home-metrics.js";
-import { activeCheckouts, checkoutCollation, knowledgeStatus, mostRecentCheckout, readStore } from "./read.js";
+import {
+  activeCheckouts, checkoutCollation, currentKnowledgeVerdict, emptyStatusCounts, knowledgeEditedAt, knowledgeStatus, mostRecentCheckout, readStore,
+} from "./read.js";
 import { compareReview, emptyReview, projectReview, REVIEW_BYTES, REVIEW_PROJECT_BYTES, REVIEW_READ_NOTE, type ProjectReview, type ReviewPoint } from "./review-snapshot.js";
 
 export const NEEDS_LIMIT = 20;
@@ -18,9 +20,8 @@ export const HOME_SNAPSHOT_BUDGET_MS = 5_000;
 
 type NeedsCount = MachineHome["needsCount"][string];
 type Knowledge = MachineHome["knowledge"][string];
-type StatusCounts = Omit<Knowledge, "total" | "onlyYou" | "team" | "updatingSince" | "byKind" | "checkedAt" | "onTrial" | "proposals">;
 type Kind = keyof Knowledge["byKind"];
-type ScopedEntry = { id: string; kind: Kind; level: "onlyYou" | "team" };
+type ScopedEntry = { id: string; kind: Kind; level: "onlyYou" | "team"; hasChecks: boolean; editedAt?: number };
 interface ProjectSnapshot {
   review: ProjectReview;
   knowledge?: Knowledge;
@@ -32,15 +33,11 @@ export interface HomeSnapshot {
   projects: Map<string, ProjectSnapshot>;
 }
 
-function emptyCounts(): StatusCounts {
-  return { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0 };
-}
-
 function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, project: string, home: string, checkout: string | undefined, checkTime: () => void): Knowledge {
   const scan = entryInventory(retiredIds(reader, project), checkTime);
   const entries: ScopedEntry[] = [];
-  const collect = (level: ScopedEntry["level"]) => ({ mex: { id, kind } }: KnowledgeEntry) => {
-    entries.push({ id, kind, level });
+  const collect = (level: ScopedEntry["level"]) => ({ mex: { id, kind, checks, source } }: KnowledgeEntry) => {
+    entries.push({ id, kind, level, hasChecks: checks.length > 0, editedAt: knowledgeEditedAt(source) });
   };
   let proposals = 0;
   scan(containedDirectory(home, ["projects", project, "notes"]), 0, collect("onlyYou"), (entry, raw) => {
@@ -48,27 +45,33 @@ function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, pr
   });
   if (checkout) scan(containedDirectory(checkout, [".mex", "learned"]), 1, collect("team"));
 
-  const ids = new Set(entries.map(({ id }) => id));
+  // A cached verdict for a checkless note must not advance the last code check.
+  const ids = new Set(entries.filter(entry => entry.hasChecks).map(({ id }) => id));
   const verdictRows = hooks && checkout && ids.size ? hooks.all<{ entry_id: string; verdict: string; checked_at: string }>(`SELECT entry_id,verdict,checked_at FROM verdicts
     WHERE project_id=? AND checkout=? ${checkoutCollation} AND entry_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
     project, checkout, JSON.stringify([...ids]), KNOWLEDGE_LIMITS.entries + 1) : [];
   if (verdictRows.length > KNOWLEDGE_LIMITS.entries) throw new Error("Home verdict scan limit exceeded");
-  const verdicts = new Map(verdictRows.map(({ entry_id, verdict }) => [entry_id, verdict]));
+  const verdicts = new Map(verdictRows.map(row => [row.entry_id, row]));
   const prefix = learnedTrialKey("");
   const trialIds = new Set(reader.all<{ id: string }>(`SELECT substr(key,?) AS id FROM settings
     WHERE scope=? AND key GLOB ? AND value='trial' LIMIT ?`,
   prefix.length + 1, project, prefix + "*", KNOWLEDGE_LIMITS.entries + 1).map(({ id }) => id));
-  const latest = verdictRows.reduce((last, row) => row.checked_at > last ? row.checked_at : last, "");
-  const checkedAt = latest && Number.isFinite(Date.parse(latest)) ? new Date(latest).toISOString() : undefined;
-  const knowledge: Knowledge = { ...emptyCounts(), total: entries.length, onlyYou: 0, team: 0, byKind: {}, onTrial: 0, proposals, checkedAt };
-  for (const { id, kind, level } of entries) {
-    const field = knowledgeStatus(verdicts.get(id));
+  let latest = -Infinity;
+  const knowledge: Knowledge = { ...emptyStatusCounts(), total: entries.length, onlyYou: 0, team: 0, byKind: {}, onTrial: 0, proposals };
+  for (const { id, kind, level, hasChecks, editedAt } of entries) {
     checkTime();
+    const saved = hasChecks ? currentKnowledgeVerdict(verdicts.get(id), editedAt) : undefined;
+    const field = knowledgeStatus(saved?.verdict, hasChecks);
+    if (saved) {
+      const time = Date.parse(saved.checked_at);
+      if (time > latest) latest = time;
+    }
     if (level === "onlyYou" && trialIds.has(id)) knowledge.onTrial!++;
     knowledge[level]++;
     knowledge[field]++;
-    (knowledge.byKind[kind] ??= emptyCounts())[field]++;
+    (knowledge.byKind[kind] ??= emptyStatusCounts())[field]++;
   }
+  if (Number.isFinite(latest)) knowledge.checkedAt = new Date(latest).toISOString();
   return knowledge;
 }
 
