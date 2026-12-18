@@ -355,6 +355,8 @@ describe("machine Setup job controls", () => {
       const resumed = MachineSetupStepSchema.parse(await (await act(repo, paused, "resume")).json());
       expect(resumed.state).toBe("queued");
       expect(await (await act(repo, resumed, "cancel")).json()).toMatchObject({ state: "cancelled" });
+      const index = await snapshot("/setup", data => !!data.repos);
+      expect(index.repos?.find(row => row.repoId === repo.id)?.status).toBe(kind === "learn-deeper" ? "done" : "stopped");
     } finally {
       finish();
       await batch;

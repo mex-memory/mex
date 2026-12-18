@@ -100,8 +100,9 @@ export function readSetupTarget(reader: SetupReader, hooks: RecordReader | undef
   return selectTarget(reader, hooks, location, now, repoId, project.kind, checkouts);
 }
 
-function statusFor(target: SetupTarget | undefined, rows: readonly JobRow[]): MachineSetupRepoStatus["status"] {
+function statusFor(target: SetupTarget | undefined, steps: readonly JobRow[]): MachineSetupRepoStatus["status"] {
   if (target?.missing) return "missing";
+  const rows = steps.filter(({ kind }) => kind !== "learn-deeper");
   if (rows.some(({ state }) => state === "failed")) return "failed";
   if (rows.some(({ state }) => !TERMINAL_STATES.includes(state))) return "running";
   if (rows.some(({ state }) => state === "cancelled")) return "stopped";

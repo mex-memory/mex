@@ -24,13 +24,14 @@ type SetupPhase = Parameters<typeof JobStateBadge>[0]["phase"];
 /** The repo list uses the same badges as the step rows. */
 function setupStatus(repo: MachineRepoSetup | undefined): [SetupPhase, string] {
   if (!repo) return ["stopped", "No setup run"];
-  if (repo.steps.some(({ state }) => state === "failed")) return ["failed", "Needs attention"];
+  const steps = repo.steps.filter(({ kind }) => kind !== "learn-deeper");
+  if (steps.some(({ state }) => state === "failed")) return ["failed", "Needs attention"];
   const questions = repo.questions.filter(({ outcome }) => !outcome).length;
   if (questions) return ["waiting", questions === 1 ? "1 question waiting" : `${questions} questions waiting`];
-  if (repo.steps.some(({ state }) => ["queued", "running", "paused", "waiting"].includes(state))) return ["running", "In progress"];
+  if (steps.some(({ state }) => ["queued", "running", "paused", "waiting"].includes(state))) return ["running", "In progress"];
   if (repo.learnDeeper?.state === "offered") return ["queued", "Deep analysis available"];
-  if (repo.steps.some(({ state }) => state === "cancelled")) return ["stopped", "Stopped"];
-  if (repo.steps.some(({ state }) => state === "done with gaps")) return ["doneWithGaps", "Done with gaps"];
+  if (steps.some(({ state }) => state === "cancelled")) return ["stopped", "Stopped"];
+  if (steps.some(({ state }) => state === "done with gaps")) return ["doneWithGaps", "Done with gaps"];
   return ["done", "Done"];
 }
 

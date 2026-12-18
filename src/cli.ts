@@ -211,7 +211,6 @@ async function uninstalledHere(): Promise<boolean> {
 
 async function runDashboardEntry(options: RepoStartOptions): Promise<void> {
   dashboardEntry = true;
-  const { canSetUpHere, readLanding } = await import("./hub/landing.js");
   const { frontDoor, launchPermissionMessage, outsideSandboxLine, remoteConnection } = await import("./hub/front-door.js");
   const door = frontDoor();
   try {
@@ -221,15 +220,17 @@ async function runDashboardEntry(options: RepoStartOptions): Promise<void> {
       const { runInstall } = await import("./install/cli.js");
       await runInstall({});
     }
-    const setupHere = () => canSetUpHere(realpathSync(process.cwd()), process.env);
-    if (door.caller === "person" && door.connection !== "local" && setupHere()) {
+    // Local dashboard launches load the repo readers alongside the new helper in runMachineHub.
+    const setupHere = async () => (await import("./hub/landing.js")).canSetUpHere(realpathSync(process.cwd()), process.env);
+    if (door.caller === "person" && door.connection !== "local" && await setupHere()) {
       showFirstRunNotice();
       await runRepoStartCommand(options, () => openDashboard(options, door, { openBrowser: false }));
       return;
     }
     let firstSetup = true;
     let firstAgentRepo: string | undefined;
-    if (door.caller === "agent" && !remoteConnection(door) && setupHere()) {
+    if (door.caller === "agent" && !remoteConnection(door) && await setupHere()) {
+      const { readLanding } = await import("./hub/landing.js");
       firstSetup = readLanding({}, process.cwd(), process.env).firstSetup;
       const setupOutput: string[] = [];
       const result = await startRepo(options, { interactive: false, freeOnly: true, write: line => setupOutput.push(line) });

@@ -1,5 +1,5 @@
 import { hostname, platform as osPlatform } from "node:os";
-import { OPEN_MEX_COMMAND, type MachineRepoSetup } from "@mex/hub-contracts/machine";
+import { OPEN_MEX_COMMAND, setupUnfinished, type SetupStatus } from "@mex/hub-contracts/machine";
 import { detectCaller, type Caller, type CallerInput } from "../repo-start/caller.js";
 import type { BrowserLaunch } from "./browser.js";
 import type { MachineHubLaunch } from "./machine/command.js";
@@ -35,8 +35,6 @@ export function remoteConnection(door: FrontDoor): boolean {
   return door.connection === "ssh" || door.connection === "forwarded";
 }
 
-type SetupStatus = Pick<MachineRepoSetup, "missingCheckout" | "offerRevision" | "learnDeeper" | "questions" | "steps">;
-
 export function landingPath(input: {
   cwd: string;
   canSetUpHere: boolean;
@@ -46,13 +44,7 @@ export function landingPath(input: {
   if (!input.canSetUpHere || !input.hasRepos) return "/";
   if (!input.repo) return "/#" + new URLSearchParams({ folder: input.cwd });
   const { id, setup } = input.repo;
-  // Same conditions as setupUnfinished in the dashboard's HubShell.
-  const unfinished = setup === null || !setup.missingCheckout && (
-    !!setup.offerRevision || setup.learnDeeper?.state === "offered"
-    || setup.questions.some(({ outcome }) => !outcome)
-    || setup.steps.some(({ state }) => state !== "done" && state !== "done with gaps")
-  );
-  return `/repos/${encodeURIComponent(id)}${unfinished ? "/setup" : ""}`;
+  return `/repos/${encodeURIComponent(id)}${setupUnfinished(setup) ? "/setup" : ""}`;
 }
 
 export function outsideSandboxLine(): string {

@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { dashboardNotRunningLine, frontDoor, frontDoorLines, landingPath, launchPermissionMessage, outsideSandboxLine, type FrontDoor } from "../front-door.js";
+import type { SetupStatus } from "@mex/hub-contracts/machine";
 import type { MachineHubLaunch } from "../machine/command.js";
 
 describe("dashboard landing", () => {
@@ -20,6 +21,15 @@ describe("dashboard landing", () => {
     expect(folderHint).toBe("/#folder=%2Fwork%2Fa+%26+b");
   });
 
+  it.each(["queued", "running", "paused", "failed", "cancelled", "done"] as const)(
+    "opens Home after local setup when optional Deep analysis is %s", state => {
+      const step = { kind: "learn-deeper" as const, jobId: "run", label: "Deep analysis", scope: null, state,
+        startedAt: "2026-12-18T00:00:00.000Z", finishedAt: null };
+      const setup = { ...repo.setup, steps: [{ ...step, kind: "file-index" as const, state: "done" as const }, step] };
+      expect(landingPath({ ...start, repo: { ...repo, setup } })).toBe(page);
+    },
+  );
+
   it("uses the dashboard's rule for unfinished setup", () => {
     expect(landingPath({ ...start, repo })).toBe(page);
     expect(landingPath({ ...start, repo: { ...repo, setup: null } })).toBe(page + "/setup");
@@ -27,9 +37,10 @@ describe("dashboard landing", () => {
       { offerRevision: "rev" },
       { learnDeeper: { state: "offered" } },
       { questions: [{ outcome: undefined }] },
-      { steps: [{ state: "running" }] },
+      { steps: [{ kind: "graph-build", state: "running" }] },
+      { steps: [{ kind: "file-index", state: "cancelled" }, { kind: "learn-deeper", state: "done" }] },
     ] as const) {
-      const setup = { ...repo.setup, ...change } as NonNullable<NonNullable<Parameters<typeof landingPath>[0]["repo"]>["setup"]>;
+      const setup = { ...repo.setup, ...change } as SetupStatus;
       expect(landingPath({ ...start, repo: { ...repo, setup } })).toBe(page + "/setup");
       expect(landingPath({ ...start, repo: { ...repo, setup: { ...setup, missingCheckout: true } } })).toBe(page);
     }

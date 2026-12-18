@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { MachineHookGuard, MachineProject, MachineRepoSetup } from "@mex/hub-contracts/machine";
+import { setupUnfinished, type MachineHookGuard, type MachineProject, type MachineRepoSetup } from "@mex/hub-contracts/machine";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "../components/primitives/button";
@@ -164,15 +164,6 @@ function KnowledgeHeader({ title, action }: {
     </div>
     {action}
   </header>;
-}
-
-function setupUnfinished(repo?: MachineRepoSetup | null) {
-  if (repo === null) return true;
-  return !!repo && !repo.missingCheckout && (
-    !!repo.offerRevision || repo.learnDeeper?.state === "offered" ||
-    repo.questions.some(({ outcome }) => !outcome) ||
-    repo.steps.some(({ state }) => state !== "done" && state !== "done with gaps")
-  );
 }
 
 const sectionTitle = { knowledge: "Knowledge", activity: "Activity", settings: "Settings" } as const;

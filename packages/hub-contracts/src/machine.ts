@@ -530,6 +530,18 @@ export const MachineSetupSchema = z.object({ repos: z.array(MachineRepoSetupSche
 export type MachineSetup = z.infer<typeof MachineSetupSchema>;
 export type MachineRepoSetup = z.infer<typeof MachineRepoSetupSchema>;
 export type MachineSetupStep = z.infer<typeof MachineSetupStepSchema>;
+
+export type SetupStatus = Pick<MachineRepoSetup, "missingCheckout" | "offerRevision" | "learnDeeper" | "questions" | "steps">;
+
+/** Once accepted, Deep analysis is an independent job on Home and Activity. */
+export function setupUnfinished(repo?: SetupStatus | null): boolean {
+  if (repo === null) return true;
+  return !!repo && !repo.missingCheckout && (
+    !!repo.offerRevision || repo.learnDeeper?.state === "offered" ||
+    repo.questions.some(({ outcome }) => !outcome) ||
+    repo.steps.some(({ kind, state }) => kind !== "learn-deeper" && state !== "done" && state !== "done with gaps")
+  );
+}
 export type MachineDeepAgentId = z.infer<typeof MachineDeepAgentIdSchema>;
 export type MachineDeepOffer = z.infer<typeof MachineDeepOfferSchema>;
 export type MachineSetupQuote = z.infer<typeof MachineSetupQuoteSchema>;
