@@ -423,8 +423,17 @@ it("Q6 lets a local agent set up for free, opens Setup once and keeps the creden
   const reader = openRecordReadOnly({ home: f.home })!;
   try {
     expect(reader.get("SELECT id FROM jobs WHERE kind='learn-deeper'")).toBeUndefined();
-    const manual = reader.all<{ kind: string }>("SELECT DISTINCT kind FROM jobs JOIN settings ON settings.key=jobs.id WHERE settings.scope='manual-job'");
-    expect(manual.map(row => row.kind).sort()).toEqual(["code-facts", "file-index", "graph-build"]);
+    // --no-wait leaves the existing setup job to check the saved notes once
+    // these three reads finish. A second start must not duplicate any work.
+    const manual = reader.all<{ id: string; kind: string; state: string; checkpoint: string }>(
+      "SELECT jobs.id,kind,state,checkpoint FROM jobs JOIN settings ON settings.key=jobs.id WHERE settings.scope='manual-job'");
+    expect(manual.map(row => row.kind).sort()).toEqual(["code-facts", "file-index", "graph-build", "repo-setup"]);
+    const setup = manual.find(row => row.kind === "repo-setup")!;
+    expect(setup.state).toBe("queued");
+    const checkpoint = JSON.parse(setup.checkpoint);
+    expect(checkpoint.next).toBe("children");
+    expect(checkpoint.jobs.map(({ id }: { id: string }) => id).sort())
+      .toEqual(manual.filter(row => row !== setup).map(row => row.id).sort());
   } finally { reader.close(); }
 });
 
