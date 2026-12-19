@@ -167,6 +167,12 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	if learned {
 		return shapeLearned(s, env, withhold)
 	}
+	// Generated commands require a live check. A script with the same
+	// name cannot restore a failed workspace selector or CI invocation.
+	strict := requiresCommandProof(it.Entry)
+	if strict && (len(it.Entry.Checks) == 0 || env.evaluator() == nil || verdict == changed || verdict == broken) {
+		return withhold()
+	}
 	// Without a live evaluator (the checkout can't be opened) the stored verdicts
 	// below decide, as before; the recheck only ever tightens them.
 	if live := env.evaluator(); live != nil {
@@ -177,6 +183,18 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 		if !learned && len(it.Entry.Checks) > 0 {
 			res := live.EvaluateItem(it.Entry)
 			current := res.Verdict
+			// Avoid opening the file index on a normal, unchanged read.
+			// Only the live file fallback may be resolved here. A stage
+			// hold is still required and the original target cannot move.
+			if verdict == held && kind == "fact" && res.SymbolFilesChanged() {
+				if ix := env.reader(); ix != nil && live.DeliverySymbolsHold(it.Entry, res, ix) {
+					current = held
+				}
+			}
+			if strict && current != held {
+				s.verdict = current
+				return withhold()
+			}
 			// A deliberate crossing is still the rule until that edit is committed.
 			// Missing scope, above, and a check whose target is gone are not that.
 			bad := current == changed || current == broken || verdict == changed || verdict == broken
@@ -576,6 +594,18 @@ func recipeScript(e *entries.Entry) (file, script, run string) {
 		return
 	}
 	return "", "", ""
+}
+
+func requiresCommandProof(e *entries.Entry) bool {
+	if e.Kind == "procedure" && e.Source.Type == "ci" || e.Kind == "recipe" && strings.HasPrefix(e.ID, "mx_setup") {
+		return true
+	}
+	for _, c := range e.Checks {
+		if c.Kind == "command" && c.Target["checkScript"] == true {
+			return true
+		}
+	}
+	return false
 }
 
 func recipeCommandExists(e *entries.Entry, checkout string) bool {

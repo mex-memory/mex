@@ -455,6 +455,9 @@ func ReadTouchesEntries(opts StageOptions) bool {
 					return true
 				}
 			}
+			if c.Kind == "scope" && wanted[str(c.Target, "glob")] {
+				return true
+			}
 			if c.Kind == "pattern" {
 				for p := range wanted {
 					if matchScope(str(c.Target, "scope"), p) {
@@ -499,6 +502,70 @@ func matchScope(scope, path string) bool {
 	return strings.HasPrefix(path, pathscope.Prefix(scope))
 }
 
+// A supporting symbol resolved in its original file depends on the current
+// bytes and the local parser result. A timestamp would revoke a judgement
+// even on an identical rebuild. Keep the snapshot dependency when resolution
+// could depend on other files (including a rename or a relink).
+func (ev *Evaluator) symbolInput(c Check, asOf string) string {
+	fallback := "index " + asOf
+	if ev.index == nil || c.Role != Supporting {
+		return fallback
+	}
+	file, symbol := str(c.Target, "file"), str(c.Target, "symbol")
+	if matches, _ := ev.indexAgreement(file); !matches || ev.files.read(file).err != nil {
+		return fallback
+	}
+	o, miss := ev.index.Outline(file)
+	if miss != nil || o.Dropped != 0 {
+		return fallback
+	}
+	path := strings.Split(symbol, ".")
+	at := findSymbol(o.Symbols, path, true)
+	if at < 0 || at != findSymbol(o.Symbols, path, false) {
+		return fallback
+	}
+	// Include all names, kinds, parent links and spans (including overloads)
+	// and bind the result to its file even in entries with multiple checks.
+	raw, err := json.Marshal(o.Symbols)
+	if err != nil {
+		return fallback
+	}
+	return "symbol outline v1 " + file + " " + hashBytes(raw)
+}
+
+// Exact scope checks beside a file-backed check (common in Deep entries)
+// observe one indexed path. Its bytes are already inputs. Do not tie that
+// observation to a global build timestamp. Retain the snapshot for globs,
+// scopes without file evidence, and any incomplete or ambiguous result.
+func (ev *Evaluator) scopeInput(e *Entry, glob, asOf string) string {
+	fallback := "index " + asOf
+	if ev.literalScopeState(glob) != Pass || ev.indexBehindHead() {
+		return fallback
+	}
+	ix, ok := ev.index.(interface {
+		PathsMatching(string, int) ([]string, bool, error)
+	})
+	if !ok {
+		return fallback
+	}
+	for _, other := range e.Checks {
+		if other.Kind == "scope" {
+			continue
+		}
+		for _, file := range targetFiles(other) {
+			if file != glob || ev.files.read(file).err != nil {
+				continue
+			}
+			paths, more, err := ix.PathsMatching(glob, 1)
+			if err == nil && !more && len(paths) == 1 && paths[0] == glob {
+				return "indexed file v1 " + glob
+			}
+			return fallback
+		}
+	}
+	return fallback
+}
+
 // inputsHash fingerprints everything an entry's verdict depends on: its own
 // file, the current state of every file its checks read, and the file
 // index's snapshot when a check reads the index.
@@ -509,11 +576,30 @@ func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 	if l.Entry.Kind == "rule" && l.Entry.Source.PackageNotice(l.Entry.ID) {
 		lines = append(lines, "package notice proof v2")
 	}
+	// Invalidate pre-upgrade holds even when the changed selector, workflow
+	// or moved declaration was already present during the last evaluation.
+	for _, c := range l.Entry.Checks {
+		if c.Kind == "command" || c.Kind == "symbol" && l.Entry.pinsSymbols() || c.Kind == "key" && workflowWithoutSteps(l.Entry) {
+			lines = append(lines, "command and learned symbol proof v2")
+			break
+		}
+	}
 	for _, c := range l.Entry.Checks {
 		for _, f := range targetFiles(c) {
 			lines = append(lines, "file "+f+" "+inputState(ev.files.read(f)))
 		}
-		if c.Kind == "symbol" || c.Kind == "pattern" || c.Kind == "relation" || c.Kind == "scope" {
+		switch c.Kind {
+		case "symbol":
+			lines = append(lines, ev.symbolInput(c, asOf))
+		case "scope":
+			lines = append(lines, ev.scopeInput(l.Entry, str(c.Target, "glob"), asOf))
+		case "pattern":
+			if c.Role == Supporting && c.Target["expect"] == "exact" && c.Target["match"] == "literal" && exactPatternFile(c.Target) != "" && str(c.Target, "pattern") != "" {
+				lines = append(lines, "live supporting literal v2")
+			} else {
+				lines = append(lines, "index "+asOf)
+			}
+		case "relation":
 			lines = append(lines, "index "+asOf)
 		}
 		if c.Kind == "relation" && str(c.Target, "query") == "calls" && ev.graph != nil {
@@ -523,8 +609,14 @@ func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 		if c.Kind == "pattern" && exactPatternFile(c.Target) == "" && ev.indexBehindHead() {
 			lines = append(lines, "index behind HEAD")
 		}
-		if c.Kind == "scope" && ev.indexBehindHead() {
-			lines = append(lines, "index behind HEAD")
+		if c.Kind == "scope" {
+			glob := str(c.Target, "glob")
+			if status := ev.literalScopeState(glob); status != "" {
+				lines = append(lines, "scope "+glob+" "+string(status))
+			}
+			if ev.indexBehindHead() {
+				lines = append(lines, "index behind HEAD")
+			}
 		}
 		if url := str(c.Target, "url"); c.Kind == "source" && url != "" && ev.urlSource != nil {
 			captured := str(c.Saw, "hash")

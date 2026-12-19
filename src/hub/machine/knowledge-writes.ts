@@ -24,7 +24,7 @@ import { revisionOf } from "../../team/artifacts/revision.js";
 import { knowledgeTarget, readKnowledgeEntry, readKnowledgeItem, type ItemIdentity, type KnowledgeDetail } from "./knowledge-detail.js";
 import { badKnowledgeRequest, knowledgeMissing, parseKnowledgeKey } from "./knowledge-list.js";
 import { knowledgeKey, midnight, itemProposal, itemTrial, retirementDetails, PROJECT_ID } from "./knowledge-snapshot.js";
-import { knowledgeStatus, readStore } from "./read.js";
+import { coverageOf, knowledgeStatus, readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
 
 type EditBody = z.infer<typeof MachineKnowledgeEditRequestSchema>;
@@ -382,7 +382,7 @@ export class KnowledgeWrites {
         const item = checked.find(item => item.level === level && item.entry_hash === "sha256:" + request.expectedRevision);
         if (detail.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
         if (!item) throw badKnowledgeRequest("This item couldn’t be checked. Open the current item and try again.");
-        const status = knowledgeStatus(item.verdict);
+        const status = knowledgeStatus(item.verdict, coverageOf(detail.checks, check => check.exact === true));
         const persisted = detail.checkSummary?.checkedAt;
         const saved = report.stored && checked.length === 1 && detail.checkSummary?.status === status
           && Boolean(persisted && Date.parse(persisted) >= Math.floor(started / 1_000) * 1_000);
@@ -391,7 +391,10 @@ export class KnowledgeWrites {
         const checks = detail.checks.map((check, index) => {
           const found = results?.find(result => result.index === index);
           return { ...check, checkedAt: found ? checkedAt : null,
-            result: found?.status === "pass" ? "held" as const : found?.status === "fail" || found?.status === "gone" ? "broken" as const : null };
+            result: found?.status === "pass" ? "held" as const
+              : found?.status === "fail" || found?.status === "gone"
+                ? found.role === "supporting" || item.verdict === "changed" ? "changed" as const : "broken" as const
+                : found?.files_changed?.length ? "changed" as const : null };
         });
         if (report.stored) await this.changed(identity.repoId);
         return { ...detail, status, checks, checkSummary: { status, checkedAt },

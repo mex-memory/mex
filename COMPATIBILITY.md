@@ -29,6 +29,8 @@ agent's "do nothing" reply on any error, so a MEX failure never stops the agent.
 | Devin (CLI and Desktop) *(0.9.0)* | Session start, prompt, after a tool | Next tool result | Pre-tool block, reason to the model | To check | To check | None documented |
 | Kiro *(0.9.0)* | Session start, prompt | PreCompact adds context | Pre-tool exit 2, reason to the model | To check | To check | Stop confirm dialog |
 
+The knowledge maintenance judge and its check repair use `claude-haiku-5-5` for Claude Code and `gpt-6-luna` for Codex, both at high effort. This selection is independent of the learning setup. If the CLI rejects the effort setting, maintenance cannot silently retry at a lower effort. **Check now** runs locally without a model.
+
 Stop proof checks (continue the turn with a reason the model reads) run on
 Claude Code and Codex. They send the agent back for tests, CI commands and
 required files such as a changeset, never for a generated file or a lockfile. Cursor (`followup_message`), Antigravity (`decision:

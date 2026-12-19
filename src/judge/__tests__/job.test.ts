@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import crossSpawn from "cross-spawn";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -213,7 +214,7 @@ describe("judge job and queue", () => {
     expect((await finish(id)).state).toBe("done");
     const groups = calls.map(c => JSON.parse(c.prompt.split("Evidence follows as JSON:\n")[1]!).entries.map((e: { id: string }) => e.id));
     expect(groups).toEqual([["mx_near000", "mx_near001", "mx_near002", "mx_near003", "mx_near004"], ["mx_near005"], ["mx_faraway"], ["mx_spare00"]]);
-    expect(calls.every(c => c.role === "cheap" && c.automatic && c.purpose === "judge")).toBe(true);
+    expect(calls.every(c => c.role === "maintenance" && c.setup === undefined && c.models === undefined && c.automatic && c.purpose === "judge")).toBe(true);
     expect(readJudgement(writer, projectId, root, "mx_near000")).toMatchObject({ result: "still-true", label: "checked by model", model: "test-cheap" });
   });
   it("includes the claim, check observations and all changes in the file, including the caller", async () => {
@@ -418,6 +419,8 @@ describe("bounded rewrite check repair", () => {
     });
     const id = queue(); await run(id);
     expect(row(id).tokens_used).toBe(240); expect(calls.map(c => c.purpose)).toEqual(["judge", "judge.check-repair"]);
+    expect(calls.map(c => [c.role, c.setup, c.models])).toEqual([["maintenance", undefined, undefined], ["maintenance", undefined, undefined]]);
+    expect(calls.map(c => [c.isolatedText, c.readOnlyTools])).toEqual([[true, undefined], [true, undefined]]);
     expect(readJudgement(writer, projectId, root, "mx_repair00")?.result).toBe("still-true");
     expect(readJudgement(writer, projectId, root, "mx_repair01")?.rewrite?.text).toBe("The current behavior is new.");
     expect(diagnostics).toEqual(expect.arrayContaining([
@@ -425,6 +428,46 @@ describe("bounded rewrite check repair", () => {
       expect.objectContaining({ id: "mx_repair01", phase: "repair", outcome: "rewritten", reason: "repaired" }),
     ]));
     await finish(id); expect(calls).toHaveLength(2);
+  });
+  it.each([
+    ["claude", ["--model", "claude-haiku-5-5", "--effort", "high"]],
+    ["codex", ["--model", "gpt-6-luna", "-c", 'model_reasoning_effort="high"']],
+  ] as const)("launches %s judge and check repair on the pinned maintenance model", async (agent, pinned) => {
+    add("mx_pinned00");
+    deps.recordChecksDetailed = vi.fn(async (_request, checks) => (checks[0] as any).kind === "pattern"
+      ? { errors: [{ index: 0, reason: "The file index does not count this pattern yet" }] } : { checks: minted(), errors: [] });
+    const replies = [{ results: [rewrite("mx_pinned00")] },
+      { results: [{ id: "mx_pinned00", checks: [{ kind: "source", role: "supporting", target: { file: "src/api.ts" } }] }] }];
+    let launched = 0;
+    const spawn = vi.fn((_command: string, _args: readonly string[], options: Parameters<typeof crossSpawn>[2]) => {
+      const text = JSON.stringify(replies[launched++] ?? {});
+      const events = agent === "claude"
+        ? [{ type: "result", subtype: "success", result: text, usage: { input_tokens: 10, output_tokens: 3 } }]
+        : [{ type: "item.completed", item: { type: "agent_message", text } }, { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 3 } }];
+      const out = events.map(e => JSON.stringify(e) + "\n").join("");
+      return crossSpawn(process.execPath, ["-e", `process.stdin.resume();process.stdin.on("end",()=>process.stdout.write(${JSON.stringify(out)}));`], options);
+    });
+    deps.model = request => { calls.push(request); return runModel({ ...request, __internal: { spawn } }); };
+    registerJobKind(createJudgeKind(deps));
+    const id = enqueueJob(writer, { kind: "judge", projectId, params: { checkout: root, agent, near: ["src/api.ts"] } }).job.id;
+    await finish(id);
+    expect(calls.map(c => c.purpose)).toEqual(["judge", "judge.check-repair"]);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    for (const [command, args] of spawn.mock.calls) {
+      expect(command).toBe(agent);
+      expect(args.filter(arg => arg === "--model")).toHaveLength(1);
+      expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 4)).toEqual(pinned);
+      // Both calls must reach the command line as text only: no tools and no user instructions.
+      if (agent === "claude") expect(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 2)).toEqual(["--tools", ""]);
+      else {
+        expect(args.filter(arg => arg.startsWith("model_reasoning_effort="))).toEqual([pinned[3]]);
+        expect(args.slice(args.indexOf("--sandbox"), args.indexOf("--sandbox") + 2)).toEqual(["--sandbox", "read-only"]);
+        expect(args).toEqual(expect.arrayContaining(["--ignore-user-config", "--ignore-rules", "shell_tool", "mcp_servers={}", 'web_search="disabled"']));
+        expect(args[args.indexOf("shell_tool") - 1]).toBe("--disable");
+        expect(args.some(arg => arg.startsWith("model_instructions_file="))).toBe(true);
+      }
+    }
+    expect(readJudgement(writer, projectId, root, "mx_pinned00")).toMatchObject({ result: "rewritten", model: pinned[1] });
   });
   it.each(["source", "symbol", "pattern"])("repairs an overstrong generated %s role before minting a check", async kind => {
     const original = add("mx_rolefix0"), before = readFileSync(original, "utf8");

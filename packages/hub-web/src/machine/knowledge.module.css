@@ -232,6 +232,7 @@ div:has(> .page) {
 .status[data-knowledge-status="codeChanged"] { --status-ink: var(--warning); }
 .status[data-knowledge-status="outOfDate"] { --status-ink: var(--danger); }
 .status[data-knowledge-status="notChecked"] { --status-ink: var(--chart-given); }
+.status[data-knowledge-status="limited"],
 .status[data-knowledge-status="noCheck"] { --status-ink: var(--muted-foreground); }
 
 .itemTable .status {

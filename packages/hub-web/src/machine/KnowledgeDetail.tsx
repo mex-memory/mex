@@ -78,6 +78,9 @@ function Checks({ checks, summary, now, personal, searched }: {
       {checks.length > 0 && checks.every(check => check.kind === "scope") && (
         <p>mex only checks whether files match {checks.length === 1 ? "this path" : "these paths"}. You’ll need to judge whether the code follows the rule.</p>
       )}
+      {summary?.status === "limited" && !checks.every(check => check.kind === "scope") && (
+        <p>The references still match. These checks can’t confirm the full claim.</p>
+      )}
       {summary?.status === "notChecked" ? (
         <p>{summary.checkedAt
           ? <>mex couldn’t verify this item. Last attempt <KnowledgeDate at={summary.checkedAt} relativeTo={now} />.</>
@@ -87,11 +90,11 @@ function Checks({ checks, summary, now, personal, searched }: {
         {summary.checkedAt && <span>Last checked <KnowledgeDate at={summary.checkedAt} relativeTo={now} /></span>}
       </div>}
       {checks.length > 0 && <ul className={styles.checks} role="list">
-        {checks.map(({ kind, target, result, checkedAt }, index) => (
+        {checks.map(({ kind, target, result, checkedAt, exact }, index) => (
           <li key={index}>
             <p className={styles.checkTarget}><CheckTarget kind={kind} target={target} /></p>
             {result && <div className={styles.checkMeta}>
-              <KnowledgeStatusLabel className={styles.status} status={result ? checkStatuses[result] : "notChecked"} />
+              <KnowledgeStatusLabel className={styles.status} status={result === "held" && exact === false ? "limited" : checkStatuses[result]} />
               {checkedAt && <span>Last checked <KnowledgeDate at={checkedAt} relativeTo={now} /></span>}
             </div>}
           </li>
@@ -438,7 +441,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                     {item.text.split(/\r?\n[\t ]*\r?\n/u).map((paragraph, index) => <p key={index}><CodeText text={paragraph} /></p>)}
                   </div>}
                   {item.trial && <div className={styles.trialBox}>
-                    <p><strong>{item.status === "upToDate" ? "Live" : "Temporary"}</strong> · Given {number.format(item.useCount30Days)} {item.useCount30Days === 1 ? "time" : "times"} in the last 30 days{item.trialWrong === false ? ", never marked wrong" : item.trialWrong ? ", marked wrong before" : ""}.</p>
+                    <p><strong>{item.status === "upToDate" || item.status === "limited" ? "Live" : "Temporary"}</strong> · Given {number.format(item.useCount30Days)} {item.useCount30Days === 1 ? "time" : "times"} in the last 30 days{item.trialWrong === false ? ", never marked wrong" : item.trialWrong ? ", marked wrong before" : ""}.</p>
                     {item.audience === "onlyYou" && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("permanent")} size="sm" type="button">Make permanent</Button>}
                   </div>}
                   <div className={styles.detailSections}>
@@ -451,10 +454,11 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                       </a>}
                     </DetailSection>
                     {!item.proposal && <DetailSection narrow={narrow} title="Check">
-                      <Checks checks={checked?.checks ?? item.checks} now={now} summary={checked?.checkSummary} personal={personalNote} searched={searched} />
+                      <Checks checks={checked?.checks ?? item.checks} now={now} summary={checked?.checkSummary ?? item.checkSummary} personal={personalNote} searched={searched} />
                       {(item.checks.length > 0 || canFindChecks) && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("check")} size="sm" type="button" variant="outline">
                         {item.checks.length ? "Check now" : "Find checks"}
                       </Button>}
+                      {item.checks.length > 0 && <p>Check now runs locally without using a model.</p>}
                       {checked?.checkNotSaved && <p>This result is shown here. mex couldn’t save it to the repo’s check history.</p>}
                     </DetailSection>}
                     <DetailSection narrow={narrow} title="History">

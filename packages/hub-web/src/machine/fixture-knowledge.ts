@@ -32,7 +32,7 @@ function fixtureItems(fixture: KnowledgeFixture): KnowledgeFixture {
 }
 
 function summarizeGroup(items: readonly KnowledgeDetail[]) {
-  const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 };
+  const statusCounts = { upToDate: 0, limited: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 };
   for (const { status } of items) statusCounts[status]++;
   const topItems = items.slice(0, 3).map(listItem);
   return { count: items.length, statusCounts, topItems };
@@ -74,7 +74,7 @@ function landingOf(fixture: KnowledgeFixture, scopeId?: string): KnowledgeLandin
 
 function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: string): KnowledgePageData {
   const scoped = fixture.items.filter(({ repoId }) => !filters.scopeId || repoId === filters.scopeId);
-  const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 };
+  const statusCounts = { upToDate: 0, limited: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 };
   const kindCounts: KnowledgePageData["counts"]["kind"] = {};
   const audienceCounts: KnowledgePageData["counts"]["audience"] = {};
   const words = filters.query.trim().toLocaleLowerCase().normalize("NFKC").match(/[\p{L}\p{N}_]+/gu) ?? [];

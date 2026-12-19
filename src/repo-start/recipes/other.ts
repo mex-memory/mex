@@ -94,8 +94,7 @@ export function readPython(files: RepoFiles): { packages: Package[]; found: Foun
       found.push({
         purpose, package: "", command, source: "config", local: "yes", origin: { file: "tox.ini", pointer: at }, match: `tox:${env}`,
         checks: [
-          { kind: "key", role: "complete", target: { file: "tox.ini", pointer: at } },
-          { kind: "command", role: "supporting", target: { run: command, file: "tox.ini", pointer: at } },
+          { kind: "command", role: "complete", target: { run: command, file: "tox.ini", pointer: at, checkScript: true } },
         ],
       });
     }

@@ -5,7 +5,7 @@ import { dirname, join, resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { knowledgeProject } from "../../knowledge/context.js";
-import { parseEntry } from "../../knowledge/entry.js";
+import { CheckSchema, parseEntry } from "../../knowledge/entry.js";
 import { edit, forget } from "../../knowledge/mutations.js";
 import { rebuildNative } from "../../knowledge/native.js";
 import { runNative } from "../../knowledge/check.js";
@@ -51,11 +51,103 @@ describe("setup recipe entries", () => {
       expect(found.label).toBe("[repo, from package.json]");
       expect(found.entry.mex).toMatchObject({ kind: "recipe", scope: ["**"], source: { type: "config", ref: "package.json", producer: "setup-recipe" }, evidence: "docs", status: "active" });
       expect(found.entry.text).toBe(found.entry.mex.one_line);
-      expect(found.entry.mex.checks).toEqual([expect.objectContaining({ kind: "command", role: "complete", target: { file: "package.json", pointer: `/scripts/${role}`, run: `npm run ${role}` }, saw: { exists: true }, files: { "package.json": expect.stringMatching(/^sha256:/u) } })]);
+      expect(found.entry.mex.checks).toEqual([expect.objectContaining({ kind: "command", role: "complete", target: { file: "package.json", pointer: `/scripts/${role}`, run: `npm run ${role}`, checkScript: true }, saw: { exists: true, hash: expect.stringMatching(/^sha256:[a-f0-9]{64}$/u) }, files: { "package.json": expect.stringMatching(/^sha256:/u) } })]);
     }
     expect(recall("Tests", f.options).entries[0]?.label).toBe("[repo, from package.json]");
     expect(f.save().saved).toBe(4);
     expect(f.stored()).toEqual(first);
+  });
+
+  it.each(["pnpm", "yarn", "bun"])("tracks the %s selector and script independently of other manifest fields", manager => {
+    const f = fixture({});
+    f.write("package.json", { name: "root", packageManager: `${manager}@1`, workspaces: ["packages/*"] });
+    const path = "packages/api", file = `${path}/package.json`;
+    const test = "node --test --env-file=not-for-serialization";
+    const manifest = (name: string, command = test, version = "1.0.0") =>
+      f.write(file, { name, version, scripts: { test: command, build: "tsc" } });
+    manifest("@demo/api");
+    const scan = f.scan();
+    expect(JSON.stringify(scan)).not.toContain("not-for-serialization");
+    expect(saveSetupRecipes(scan, f.options)).toMatchObject({ saved: 2, incomplete: false });
+    expect(JSON.stringify(f.stored())).not.toContain("not-for-serialization");
+    const project = knowledgeProject(f.options);
+    const verdicts = () => {
+      const report = runNative(binary, { action: "evaluate", checkout: f.root, project_id: project.projectId,
+        mex_home: f.home, record_directory: project.location.directory, store: false });
+      return ["test", "build"].map(role => report.items?.find(item => item.id === setupRecipeId(path, role))?.verdict);
+    };
+    const entry = expand(setupRecipeId(path, "test"), f.options).entry;
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "command", target: { file, pointer: "/scripts/test", checkScript: true } },
+      { kind: "key", role: "supporting", target: { file, pointer: "/name" }, saw: { value: "@demo/api" } },
+    ]);
+    manifest("@demo/api", test, "2.0.0");
+    expect(verdicts()).toEqual(["held", "held"]);
+    manifest("@demo/api", "echo skipped");
+    expect(verdicts()).toEqual(["broken", "held"]);
+    expect(saveSetupRecipes(scan, f.options)).toMatchObject({ saved: 1, incomplete: true });
+    manifest("@demo/different");
+    expect(verdicts()).toEqual(["broken", "broken"]);
+    manifest("@demo/api");
+    expect(verdicts()).toEqual(["held", "held"]);
+  }, 60_000);
+
+  it("tracks shared and environment-specific tox commands without storing their bodies", () => {
+    const f = fixture({});
+    const write = (cmd: string, extra = "") => f.write("tox.ini",
+      `[tox]\nenvlist = py311, lint\n[testenv]\ncommands =\n    pytest\n    ${cmd}\n[testenv:lint]\ncommands = ruff check .\n${extra}`);
+    write("echo private-command-marker");
+    const scan = f.scan();
+    expect(JSON.stringify(scan)).not.toContain("private-command-marker");
+    expect(saveSetupRecipes(scan, f.options)).toMatchObject({ saved: 2, incomplete: false });
+    expect(JSON.stringify(f.stored())).not.toContain("private-command-marker");
+    const project = knowledgeProject(f.options);
+    const statuses = () => {
+      const result = runNative(binary, { action: "evaluate", checkout: f.root, project_id: project.projectId,
+        mex_home: f.home, record_directory: project.location.directory, store: false });
+      return ["test", "lint"].map(role => result.items?.find(item => item.id === setupRecipeId("", role))?.verdict);
+    };
+    write("echo private-command-marker", "description = static analysis\n");
+    expect(statuses()).toEqual(["held", "held"]);
+    write("echo skipped");
+    expect(statuses()).toEqual(["broken", "held"]);
+  });
+
+  it("binds cargo -p to each member's declared name independently of the manifest version", () => {
+    const f = fixture({});
+    f.write("Cargo.toml", '[workspace]\nmembers = ["crates/*"]\n');
+    const member = (path: string, name: string, version = "0.1.0") =>
+      f.write(`crates/${path}/Cargo.toml`, `[package]\nname = "${name}"\nversion = "${version}"\n`);
+    member("api", "demo-api");
+    member("lib", "demo-lib");
+    expect(f.save()).toMatchObject({ saved: 7, incomplete: false });
+    const id = setupRecipeId("crates/api", "test");
+    expect(expand(id, f.options).entry.mex.checks).toMatchObject([
+      { kind: "command", target: { run: "cargo test -p demo-api" } },
+      { kind: "key", target: { file: "crates/api/Cargo.toml", pointer: "/package/name" }, saw: { value: "demo-api" } },
+    ]);
+    const project = knowledgeProject(f.options);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: project.projectId,
+      mex_home: f.home, record_directory: project.location.directory, store: false }).items?.find(row => row.id === id)?.verdict;
+    member("api", "demo-api", "0.2.0");
+    expect(verdict()).toBe("held");
+    member("api", "renamed-api");
+    expect(verdict()).toBe("changed");
+    expect(f.save()).toMatchObject({ saved: 7, incomplete: false });
+    expect(expand(id, f.options).entry.text).toContain("cargo test -p renamed-api");
+    expect(verdict()).toBe("held");
+  });
+
+  it("allows legacy commands but never treats a malformed digest as an existence check", () => {
+    const target = { file: "package.json", pointer: "/scripts/test", run: "npm run test" };
+    const check = { kind: "command", role: "complete", target, saw: { exists: true }, files: {} };
+    const pinned = { ...check, target: { ...target, checkScript: true } };
+    const hash = `sha256:${"0".repeat(64)}`;
+    expect(CheckSchema.safeParse(check).success).toBe(true);
+    expect(CheckSchema.safeParse(pinned).success).toBe(false);
+    expect(CheckSchema.safeParse({ ...check, saw: { exists: true, hash } }).success).toBe(false);
+    expect(CheckSchema.safeParse({ ...pinned, saw: { exists: true, hash: "sha256:abc" } }).success).toBe(false);
+    expect(CheckSchema.safeParse({ ...pinned, saw: { exists: false, hash } }).success).toBe(false);
   });
 
   it("refreshes commands under the same ids and retires removed recipes without touching a person's note", () => {

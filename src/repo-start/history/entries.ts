@@ -8,6 +8,7 @@
  * type is capped, and statistical facts are skipped in small repositories.
  */
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { globToRegExp } from "../../file-index/glob.js";
@@ -15,10 +16,11 @@ import { parseJsonc } from "../../jsonc.js";
 import { isTestDataPath } from "../../shared/code-corpus.js";
 import type { RecordLocation } from "../../record/location.js";
 import type { GateContext, GateResult, Proposal, ProposedCheck } from "../../knowledge/gate.js";
+import { hasSecret } from "../../knowledge/gates.js";
 import { checkName, ciMatch, disabledIf, isGenerateLine, linePurpose, packageFor } from "../recipes/ci.js";
-import { checkSpan, ciCheckCommand, ciKnownFrom, ciStepFolder, finishHit, inCiFolder, isNotFullCheck, resolveCiLine, type CheckSpan } from "./commands.js";
-import type { RecipesFile } from "../recipes/index.js";
-import { scriptCommand } from "../recipes/node.js";
+import { checkSpan, ciCheckCommand, ciCheckHit, ciKnownFrom, ciStepFolder, finishHit, inCiFolder, isNotFullCheck, resolveCiLine, type CheckSpan } from "./commands.js";
+import { recipeChecks, type RecipesFile } from "../recipes/index.js";
+import { scriptCommand, selectorTarget } from "../recipes/node.js";
 import { pointer, record, RepoFiles, strings } from "../recipes/source.js";
 import type { CodeFactsFile } from "./job.js";
 import { answeredHandEdits } from "../questions/answers.js";
@@ -347,14 +349,17 @@ function generatedDrafts(checkout: string, tracked: string[], facts: CodeFactsFi
     for (const path of history) {
       const row = found.get(path);
       const generator = row?.generators.length === 1 ? row.generators[0]! : undefined;
-      if (!row || !generator || row.commits < 2) { skip(out, "no single generator in history"); continue; }
+      if (!row || !generator || !trackedSet.has(generator) || row.commits < 2) { skip(out, "no single generator in history"); continue; }
       add({
         proposal: proposal({
           key: `generated\nhistory\n${path}`, kind: "pitfall", anchors: { scope: [path] },
           text: `${code(path)} is generated from ${code(generator)}: each of the last ${plural(row.commits, "commit")} that changed it also changed ${code(generator)}. Edit ${code(generator)} and regenerate instead of editing it by hand.`,
           oneLine: `${code(path)} is generated from ${code(generator)}; edit that and regenerate.`,
           label: label(`mined from code, ${row.commits} of ${row.commits} changes came with ${base(generator)}`, `mined from code, ${row.commits} of ${row.commits} changes came with its generator`),
-          source: { type: "mined", ref: path }, checks: [{ kind: "source", role: "complete", target: { file: path } }],
+          source: { type: "mined", ref: path }, checks: [
+            { kind: "source", role: "complete", target: { file: path } },
+            { kind: "source", role: "supporting", target: { file: generator } },
+          ],
         }),
       });
     }
@@ -580,7 +585,32 @@ function eventPhrase(events: string[], file = ""): string {
   return list(events.map(event => event === "pull_request" ? request : event));
 }
 
-interface CiItem { command: string; check: ProposedCheck; span: CheckSpan }
+interface LocalCommand { command: string; check: ProposedCheck; selector?: ProposedCheck }
+interface CiItem extends LocalCommand { invocation: ProposedCheck; directory?: ProposedCheck; span: CheckSpan }
+
+/** Pin the parsed scalar, including all lines of a run block, without retaining the body. */
+function scriptCheck(run: string, file: string, at: string, body: string, role: "complete" | "supporting"): ProposedCheck {
+  return {
+    kind: "command", role, target: { run, file, pointer: at, checkScript: true },
+    saw: { exists: true, hash: `sha256:${createHash("sha256").update(body).digest("hex")}` },
+  };
+}
+
+/** The step and the definition it runs can change independently. Runner commands
+ * are defined by the step itself. Keep both observations only for separate targets. */
+function ciChecks(candidate: CiCandidate, shown: CiItem[]): ProposedCheck[] {
+  const checks: ProposedCheck[] = [];
+  if (candidate.file.startsWith(".github/workflows/")) {
+    checks.push({ kind: "key", role: "complete", target: { file: candidate.file, pointer: candidate.pointer } });
+  }
+  for (const item of shown) {
+    if (item.check.kind === "source" || (item.check.kind === "command" && item.check.target.file !== candidate.file)) checks.push(item.check);
+    if (item.selector) checks.push(item.selector);
+    if (item.directory) checks.push(item.directory);
+  }
+  return [...checks, ...shown.map(item => item.invocation)];
+}
+
 interface CiCandidate {
   file: string;
   kind: "wide" | "scoped";
@@ -640,29 +670,40 @@ function collectCiCommands(workflow: Record<string, unknown>, file: string, file
       // A runner line runs in the step's folder (`cargo test` in `native/engine`). The command
       // says so in the form a person types from the root, so Stop can scope it to that folder.
       // A package script and a recipe are already named from the root.
-      const folder = runner ? ciStepFolder(job, step) : "";
+      const folder = ciStepFolder(job, step);
       if (folder === undefined) { skip(out, "CI step in a folder that can't be named"); return; }
-      const command = inCiFolder(folder, local.command);
+      const command = inCiFolder(runner ? folder : "", local.command);
       if (items.some(item => item.command === command)) return;
-      const check: ProposedCheck = folder && local.check.kind === "command" ? { ...local.check, target: { ...local.check.target, run: command } } : local.check;
-      items.push({ command, check, span: generate ? { kind: "side" } : checkSpan(local.command) });
+      // A job can switch packages while the step's run string stays identical.
+      const directory: ProposedCheck | undefined = typeof rawDir === "string" ? {
+        kind: "key", role: "complete", saw: { value: rawDir }, target: { file, pointer: step["working-directory"] != null
+          ? pointer("jobs", jobName, "steps", index, "working-directory")
+          : pointer("jobs", jobName, "defaults", "run", "working-directory") },
+      } : undefined;
+      items.push({ ...local, command, invocation: scriptCheck(command, file, at, step.run, "complete"),
+        ...(directory ? { directory } : {}), span: generate ? { kind: "side" } : checkSpan(local.command) });
     });
   }
   return { items, steps };
 }
 
 /** Commands a finish line tells the agent to run, from that line and the one after it. */
-function finishCommands(text: string): string[] {
+function finishCommands(text: string): Map<string, string> {
   const rows = lines(text.replace(GENERATED_BLOCK, ""));
-  const out: string[] = [];
-  for (let i = 0; i < rows.length && out.length < 4; i++) {
+  const out = new Map<string, string>();
+  for (let i = 0; i < rows.length && out.size < 4; i++) {
     const line = rows[i]!.trim();
     if (!line || line.length > 500 || line.startsWith("#") || FINISH_NEGATED.test(line) || !FINISH_CUE.test(line)) continue;
     const next = rows[i + 1]?.trim() ?? "";
-    const blob = next && next.length <= 500 && !next.startsWith("#") && !FINISH_NEGATED.test(next) ? `${line}\n${next}` : line;
-    for (const match of blob.matchAll(/`([^`\n]{2,200})`/gu)) {
+    // Keep only the instruction that names the command. A nearby sentence,
+    // unrelated command or generated block must not stand in for that instruction.
+    const continuation = !line.includes("`") && next.length <= 500 && /^(?:[-*+]\s+)?`/u.test(next);
+    const exact = continuation ? `${line}\n${next}` : line;
+    if (FINISH_NEGATED.test(exact) || hasSecret(exact) || /(?:token|password|secret|api[_-]?key)\s*[:=]/iu.test(exact)) continue;
+    for (const match of exact.matchAll(/`([^`\n]{2,200})`/gu)) {
       const command = match[1]!.trim().replace(/^\$\s+/u, "");
-      if (command && !out.includes(command)) out.push(command);
+      if (command && !out.has(command)) out.set(command, exact);
+      if (out.size === 4) break;
     }
   }
   return out;
@@ -724,12 +765,19 @@ function ciDrafts(checkout: string, recipes: RecipesFile | undefined): TypeDraft
     const body = files.read(file);
     if (body === undefined) continue;
     const commands: string[] = [], checks: ProposedCheck[] = [];
-    for (const command of finishCommands(body)) {
+    const instructions = new Set<string>();
+    for (const [command, exact] of finishCommands(body)) {
       const local = scriptCommandAt(files, recipes, command, "", ciMatch(command, recipes?.packages ?? [], "")) ?? finishFrom(files, command);
       if (!local || seen.has(local.command) || commands.includes(local.command)) continue;
       seen.add(local.command);
       commands.push(local.command);
       checks.push(local.check);
+      if (local.selector) checks.push(local.selector);
+      instructions.add(exact);
+      if (local.check.kind === "command" && local.check.target.pointer === "/"
+        && /\.(?:[cm]?js|[cm]?ts|py|sh|ps1)$/iu.test(local.check.target.file)) {
+        checks.push({ kind: "source", role: "supporting", target: { file: local.check.target.file } });
+      }
     }
     const shown = commands.slice(0, 6);
     const pinned = checks.find(check => check.kind === "command");
@@ -740,7 +788,12 @@ function ciDrafts(checkout: string, recipes: RecipesFile | undefined): TypeDraft
         key: `finish\n${file}`, kind: "procedure", anchors: { scope: ["**"] }, text, oneLine: text,
         label: label(`mined from code, a finish line in ${file}`, "mined from code, a finish line"),
         source: { type: "rule-file", ref: file },
-        checks: finishChecks(checks),
+        checks: [
+          ...finishChecks(checks),
+          ...[...instructions].map((exact): ProposedCheck => ({
+            kind: "quote", role: "complete", target: { file, exact, prefix: "", suffix: "" },
+          })),
+        ],
       }),
     });
   }
@@ -786,6 +839,8 @@ function emitCi(out: TypeDrafts, candidate: CiCandidate, main: CiItem[], extras:
   const head = (main.length ? main : extras).slice(0, 6);
   if (!head.length) return;
   const extra = main.length ? extras.filter(item => item.span.note && !head.some(kept => kept.command === item.command)).slice(0, 2) : [];
+  // Reserve enough evidence for each displayed command, including optional feature runs.
+  while (extra.length && ciChecks(candidate, [...head, ...extra]).length > 32) extra.pop();
   const commands = head.map(item => item.command);
   const skipBit = candidate.kind === "wide" && candidate.skips.length ? `, except changes under ${list(candidate.skips.map(code))}` : "";
   const eventBit = candidate.events.length ? ` on ${eventPhrase(candidate.events, candidate.file)}` : "";
@@ -811,7 +866,7 @@ function emitCi(out: TypeDrafts, candidate: CiCandidate, main: CiItem[], extras:
       key: `ci\n${candidate.file}`, kind: "procedure", anchors: { scope: candidate.scopes }, text, oneLine: text,
       label: label(`mined from code, ${shown} of ${candidate.steps} CI steps in ${name} run locally`, `mined from code, ${shown} of ${candidate.steps} CI steps run locally`),
       source: { type: "ci", ref: candidate.file },
-      checks: [{ kind: "key", role: "complete", target: { file: candidate.file, pointer: candidate.pointer } }, ...[...head, ...extra].map(item => item.check).slice(0, 6)],
+      checks: ciChecks(candidate, [...head, ...extra]),
     }),
   });
 }
@@ -832,7 +887,8 @@ function itemFromRun(files: RepoFiles, recipes: RecipesFile | undefined, run: st
   const match = ciMatch(line, packages, "");
   const local = scriptCommandAt(files, recipes, line, "", match) ?? (generate ? undefined : workflowCommand(files, line, "", file, at));
   if (!local) return undefined;
-  return { command: local.command, check: local.check, span: generate ? { kind: "side" } : checkSpan(local.command) };
+  return { ...local, invocation: scriptCheck(local.command, file, at, run, "complete"),
+    span: generate ? { kind: "side" } : checkSpan(local.command) };
 }
 
 const GITLAB_RESERVED = new Set(["stages", "variables", "default", "include", "workflow", "image", "services", "before_script", "after_script", "cache", "pages"]);
@@ -953,12 +1009,13 @@ function circleCandidate(files: RepoFiles, recipes: RecipesFile | undefined): Ci
 }
 
 /** The setup recipe a CI step runs: the command the person types, and its config check. */
-function recipeCommand(recipes: RecipesFile | undefined, file: string, at: string): { command: string; check: ProposedCheck } | undefined {
+function recipeCommand(recipes: RecipesFile | undefined, file: string, at: string): LocalCommand | undefined {
   const recipe = recipes?.recipes.find(item => item.local === "yes" && item.entry.mex.source.type === "config" && OBLIGATIONS.has(item.purpose)
     && item.origin.some(origin => origin.file === file && origin.pointer === at));
   const origin = recipe?.origin[0];
   if (!recipe || !origin) return undefined;
-  return { command: recipe.command, check: { kind: "command", role: "supporting", target: { run: recipe.command, file: origin.file, pointer: origin.pointer } } };
+  const [check, selector] = recipeChecks(recipe);
+  return { command: recipe.command, check: { ...check, role: "supporting" }, ...(selector ? { selector } : {}) };
 }
 
 const SECRET_REFERENCE = /\$\{\{\s*secrets\./u;
@@ -974,7 +1031,7 @@ function runsLocally(recipes: RecipesFile | undefined, file: string, at: string,
 const KEY_FILE = /\.(?:json|jsonc|ya?ml|toml|ini|cfg|properties)$/iu;
 
 /**
- * A package script's key is the complete check. A Makefile target and a script file are not keys
+ * A package script digest is a complete check. A Makefile target and a script file are not keys
  * the config parser can read, so the command check is the complete one. A key on those files
  * would drop the entry.
  */
@@ -982,23 +1039,25 @@ function finishChecks(checks: ProposedCheck[]): ProposedCheck[] {
   const pinned = checks.find(check => check.kind === "command");
   if (!pinned || pinned.kind !== "command") return checks.slice(0, 7);
   const { file, pointer: at } = pinned.target;
-  if (KEY_FILE.test(file) && at !== "/" && at !== "") {
+  if (!pinned.target.checkScript && KEY_FILE.test(file) && at !== "/" && at !== "") {
     const key: ProposedCheck = { kind: "key", role: "complete", target: { file, pointer: at } };
-    return [key, ...checks].slice(0, 7);
+    return [key, ...checks];
   }
-  const command: ProposedCheck = { kind: "command", role: "complete", target: pinned.target };
-  return [command, ...checks.filter(check => check !== pinned)].slice(0, 7);
+  const command: ProposedCheck = { ...pinned, role: "complete" };
+  return [command, ...checks.filter(check => check !== pinned)];
 }
 
 /** A runner CI step, pointed at that step. The workflow file is already a check the evaluator can read. */
 function workflowCommand(files: RepoFiles, line: string, directory: string, file: string, at: string): { command: string; check: ProposedCheck } | undefined {
-  const command = ciCheckCommand(files, line, directory);
-  if (!command) return undefined;
+  const hit = ciCheckHit(files, line, directory);
+  if (!hit) return undefined;
+  const { command } = hit;
+  if (hit.file && hit.pointer === "/") return { command, check: { kind: "source", role: "supporting", target: { file: hit.file } } };
   return { command, check: { kind: "command", role: "supporting", target: { run: command, file, pointer: at } } };
 }
 
 /** A finish-line command that is not a package script or a Makefile target. */
-function finishFrom(files: RepoFiles, command: string): { command: string; check: ProposedCheck } | undefined {
+function finishFrom(files: RepoFiles, command: string): LocalCommand | undefined {
   const hit = finishHit(files, command);
   if (!hit) return undefined;
   return { command: hit.command, check: { kind: "command", role: "supporting", target: { run: hit.command, file: hit.file, pointer: hit.pointer } } };
@@ -1009,21 +1068,27 @@ function finishFrom(files: RepoFiles, command: string): { command: string; check
  * named the way setup recipes name it, so it runs from the root (`npm run -w packages/api
  * generate`); a Makefile target only from a step that runs at the root.
  */
-function scriptCommandAt(files: RepoFiles, recipes: RecipesFile | undefined, line: string, directory: string, match: string | undefined): { command: string; check: ProposedCheck } | undefined {
+function scriptCommandAt(files: RepoFiles, recipes: RecipesFile | undefined, line: string, directory: string, match: string | undefined): LocalCommand | undefined {
   if (!match) return undefined;
   const script = /^script:([^:]*):(.+)$/u.exec(match);
   if (script) {
     const manifest = script[1] ? `${script[1]}/package.json` : "package.json";
-    const scripts = record(files.json(manifest)?.scripts);
+    const config = files.json(manifest);
+    const scripts = record(config?.scripts);
     const body = scripts?.[script[2]!];
     const manager = recipes?.manager;
     if (typeof body !== "string" || !body.trim() || !manager) return undefined;
-    const pkg = recipes.packages.find(item => item.path === script[1]);
-    // The gate verifies workspace scripts in the forms it knows; npm's `-w` form is the same
-    // command, and bun's `--filter` form it can't verify (a drop would hold back the CI sweep).
-    if (pkg?.path && manager === "bun") return undefined;
+    const pkg = recipes.packages.find(item => item.kind === "node" && item.path === script[1]);
+    // npm may name a package in CI even though the local instruction uses its folder.
+    const selected = /(?:^|\s)(?:--workspace|-w|--filter|-F|workspace)[=\s]+(\S+)/u.exec(line)?.[1];
+    const byName = !!pkg?.path && selected === pkg.name;
+    const target = byName && config?.name === pkg.name ? { file: manifest, pointer: "/name" }
+      : selectorTarget(manager, pkg, config?.name);
+    if (pkg?.path && (manager !== "npm" || byName) && !target) return undefined;
     const command = pkg?.path && manager === "npm" ? `npm run -w ${pkg.path} ${script[2]!}` : scriptCommand(manager, script[2]!, pkg);
-    return { command, check: { kind: "command", role: "supporting", target: { run: command, file: manifest, pointer: pointer("scripts", script[2]!) } } };
+    const check = scriptCheck(command, manifest, pointer("scripts", script[2]!), body, "supporting");
+    if (!target || !pkg) return { command, check };
+    return { command, check, selector: { kind: "key", role: "supporting", target, saw: { value: pkg.name } } };
   }
   const make = /^make::(.+)$/u.exec(match);
   if (directory) return undefined;
@@ -1156,7 +1221,7 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
         source: { type: "mined", ref: file },
         checks: [
           { kind: "key", role: "complete", target: { file, pointer: "/postCreateCommand" } },
-          { kind: "command", role: "supporting", target: { run: recipe.command, file: origin.file, pointer: origin.pointer } },
+          ...recipeChecks(recipe).map(check => ({ ...check, role: "supporting" as const })),
         ],
       }),
     });

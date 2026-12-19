@@ -17,6 +17,7 @@ import { judgePending, queuePendingJudgements } from "../judge/pending.js";
 import { filterPending, queuePendingFilters } from "../filter/pending.js";
 import { nativePending, queuePendingNative } from "../knowledge/native-pending.js";
 import { queuePendingFailPass } from "../knowledge/fail-pass-job.js";
+import { dashboardRefresh } from "../knowledge/refresh-checks.js";
 import { queuePendingSetupRefresh, setupRefreshPending } from "../repo-start/refresh.js";
 import { BackgroundGraph } from "../graph/background-warm.js";
 import { compactReviewNeeded, reviewManagedCompaction } from "../compaction/control.js";
@@ -406,6 +407,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     remember(null);
     let lastTelemetry = -Infinity;
     let lastFreshness = -Infinity;
+    const refreshDashboard = dashboardRefresh();
     for (;;) {
       if (!homeExists()) return stop("home-missing");
       if (shutdown.signal.aborted || !backgroundAllowed(writer)) return stop("disabled");
@@ -500,6 +502,9 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       // Code facts follow new commits: re-read a project's history once its HEAD has moved.
       if (clock() - lastFreshness >= 60_000) {
         lastFreshness = clock();
+        if (hubOpenForGuard) {
+          try { await refreshDashboard(writer, shutdown.signal); } catch { /* Another checkout gets the next turn. */ }
+        }
         checkpointLearningRows(writer.db, true);
         try { queueStaleCodeFacts(writer, queueJob, clock()); } catch { /* a missed pass waits for the next one */ }
         // Commands that failed and then passed in a session become recipes.

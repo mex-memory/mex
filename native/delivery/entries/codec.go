@@ -801,6 +801,14 @@ func validCheck(v any) bool {
 	case "command":
 		target = map[string]rule{"run": line, "file": file, "pointer": pointer}
 		saw = map[string]rule{"exists": func(v any) bool { _, ok := v.(bool); return ok }}
+		if t, ok := m["target"].(map[string]any); ok {
+			if _, pinned := t["checkScript"]; pinned {
+				target["checkScript"] = func(v any) bool { return v == true }
+				target["pointer"] = func(v any) bool { return pointer(v) && v != "" }
+				saw["exists"] = func(v any) bool { return v == true }
+				saw["hash"] = hash
+			}
+		}
 	case "section":
 		target = map[string]rule{"file": file, "heading": line}
 		saw = map[string]rule{"hash": hash}

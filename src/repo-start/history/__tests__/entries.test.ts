@@ -64,7 +64,8 @@ async function mine(f: Fixture) {
 const FAKE_HASH = `sha256:${"1".repeat(64)}`;
 /** The evaluator's stand-in: echoes stated observations and makes up the rest. */
 const observeChecks: ObserveChecks = checks => checks.map(check => {
-  const saw = check.saw ?? ({ key: { value: "observed" }, command: { exists: true }, source: { hash: FAKE_HASH }, pattern: { count: 0 } } as Record<string, unknown>)[check.kind];
+  const command = check.kind === "command" && check.target.checkScript ? { exists: true, hash: FAKE_HASH } : { exists: true };
+  const saw = check.saw ?? ({ key: { value: "observed" }, command, quote: { hash: FAKE_HASH }, source: { hash: FAKE_HASH }, pattern: { count: 0 } } as Record<string, unknown>)[check.kind];
   return { check: { ...check, saw, files: {} } as EntryCheck };
 });
 
@@ -150,7 +151,7 @@ describe("generated files and headers", () => {
       expect(entry.mex).toMatchObject({ kind: "pitfall", evidence: "mined", source: { producer: "code-facts" } });
       expect(entry.mex.source.label).toMatch(/^mined from code, \d+ of \d+ /u);
       expect(`${entry.mex.one_line} ${entry.text}`).toMatch(/generated/u);
-      expect(entry.mex.checks.map(check => check.role)).toEqual(["complete"]);
+      expect(entry.mex.checks.map(check => check.role)).toEqual(entry.mex.scope[0] === "out/api.ts" ? ["complete", "supporting"] : ["complete"]);
     }
     expect(byScope(entries, "gen/**")).toMatchObject({
       text: "Files under `gen/` are generated (each carries a \"DO NOT EDIT\" header, written by `protoc-gen-ts`). Don't edit them by hand; change what generates them and regenerate.",
@@ -165,7 +166,10 @@ describe("generated files and headers", () => {
     });
     expect(byScope(entries, "out/api.ts")).toMatchObject({
       text: expect.stringContaining("`out/api.ts` is generated from `proto/api.proto`"),
-      mex: { source: { label: "mined from code, 3 of 3 changes came with api.proto" }, checks: [{ kind: "source", target: { file: "out/api.ts" } }] },
+      mex: { source: { label: "mined from code, 3 of 3 changes came with api.proto" }, checks: [
+        { kind: "source", target: { file: "out/api.ts" } },
+        { kind: "source", role: "supporting", target: { file: "proto/api.proto" } },
+      ] },
     });
     // The literals are counted by the file index the evaluator reads.
     expect(readPatterns(indexDirectory(f.location.directory, f.projectId)).map(item => item.pattern)).toEqual(
@@ -315,7 +319,10 @@ describe("CI path obligations", () => {
         { kind: "key", role: "complete", target: { file: ".github/workflows/ci.yml", pointer: "/on/pull_request/paths" } },
         { kind: "command", role: "supporting", target: { run: "npm run test", file: "package.json", pointer: "/scripts/test" } },
         { kind: "command", role: "supporting", target: { run: "npm run lint", file: "package.json", pointer: "/scripts/lint" } },
-        { kind: "command", role: "supporting", target: { run: "npm run generate", file: "package.json", pointer: "/scripts/generate" } },
+        { kind: "command", role: "supporting", target: { run: "npm run generate", file: "package.json", pointer: "/scripts/generate", checkScript: true } },
+        ...[2, 3, 4].map(index => ({ kind: "command", role: "complete", target: {
+          file: ".github/workflows/ci.yml", pointer: `/jobs/check/steps/${index}/run`, checkScript: true,
+        } })),
       ],
     } });
   });
@@ -338,6 +345,8 @@ describe("CI path obligations", () => {
       mex: { checks: [
         { kind: "key", target: { file: ".github/workflows/api.yml", pointer: "/on/pull_request/paths" } },
         { kind: "command", role: "supporting", target: { run: "npm run -w packages/api generate", file: "packages/api/package.json", pointer: "/scripts/generate" } },
+        { kind: "key", role: "complete", target: { file: ".github/workflows/api.yml", pointer: "/jobs/gen/defaults/run/working-directory" }, saw: { value: "packages/api" } },
+        { kind: "command", role: "complete", target: { file: ".github/workflows/api.yml", pointer: "/jobs/gen/steps/0/run", checkScript: true } },
       ] },
     });
   });
@@ -361,7 +370,10 @@ describe("CI path obligations", () => {
     expect(ci.text).toContain("`cd native/engine && cargo test --locked`");
     expect(ci.mex.checks).toContainEqual(expect.objectContaining({ kind: "command", target: expect.objectContaining({ run: "cd native/engine && cargo test --locked" }) }));
     const gen = procedures.find(entry => entry.mex.source.ref === ".github/workflows/gen.yml")!;
-    expect(gen.mex.checks.slice(1)).toMatchObject([{ kind: "command", target: { run: "cd tools/gen && cargo test", file: ".github/workflows/gen.yml" } }]);
+    expect(gen.mex.checks.slice(1)).toMatchObject([
+      { kind: "key", target: { pointer: "/jobs/gen/steps/0/working-directory" }, saw: { value: "./tools/gen/" } },
+      { kind: "command", target: { run: "cd tools/gen && cargo test", file: ".github/workflows/gen.yml" } },
+    ]);
     expect(procedures.some(entry => entry.mex.source.ref === ".github/workflows/odd.yml")).toBe(false);
   });
 
@@ -388,6 +400,9 @@ describe("CI path obligations", () => {
     expect(api.mex.checks.slice(1)).toMatchObject([
       { kind: "command", role: "supporting", target: { run: "npm run test:api", file: "package.json", pointer: "/scripts/test:api" } },
       { kind: "command", role: "supporting", target: { run: "npm run lint:api", file: "package.json", pointer: "/scripts/lint:api" } },
+      ...[1, 2].map(index => ({ kind: "command", role: "complete", target: {
+        file: ".github/workflows/api.yml", pointer: `/jobs/check/steps/${index}/run`, checkScript: true,
+      } })),
     ]);
   });
 
@@ -438,8 +453,8 @@ describe("CI path obligations", () => {
     expect(procedure).toMatchObject({ text, mex: {
       scope: ["**"], one_line: text, source: { type: "rule-file", ref: "AGENTS.md" },
       checks: [
-        { kind: "key", role: "complete", target: { file: "package.json", pointer: "/scripts/check" } },
-        { kind: "command", role: "supporting", target: { run: "npm run check", file: "package.json", pointer: "/scripts/check" } },
+        { kind: "command", role: "complete", target: { run: "npm run check", file: "package.json", pointer: "/scripts/check", checkScript: true } },
+        { kind: "quote", role: "complete", target: { file: "AGENTS.md", exact: "Run `npm run check` before you finish.", prefix: "", suffix: "" } },
       ],
     } });
     expect(procedure!.text).not.toContain("lint");
@@ -726,6 +741,11 @@ jobs:
     ]);
     expect(texts.join("\n")).not.toContain("pull request");
     expect(texts.join("\n")).not.toContain("$UNRESOLVED");
+    for (const entry of active(f).filter(entry => entry.mex.source.type === "ci")) {
+      expect(entry.mex.checks).toMatchObject([{ kind: "command", role: "complete", target: {
+        file: entry.mex.source.ref, checkScript: true,
+      }, saw: { hash: expect.stringMatching(/^sha256:/u) } }]);
+    }
     expect(texts.join("\n")).not.toContain("`go test");
     expect(texts.join("\n")).not.toContain("[unverified command removed]");
   });
@@ -767,7 +787,7 @@ describe("environment, Docker, dev container and owners", () => {
       text: "On a fresh checkout, run `npm run build`: the dev container runs it after it is created (`.devcontainer/devcontainer.json`).",
       mex: { kind: "recipe", scope: ["**"], checks: [
         { kind: "key", role: "complete", target: { file: ".devcontainer/devcontainer.json", pointer: "/postCreateCommand" } },
-        { kind: "command", role: "supporting", target: { run: "npm run build", file: "package.json", pointer: "/scripts/build" } },
+        { kind: "command", role: "supporting", target: { run: "npm run build", file: "package.json", pointer: "/scripts/build", checkScript: true } },
       ] },
     });
     const owners = entries.filter(entry => entry.mex.source.ref === ".github/CODEOWNERS").sort((a, b) => a.mex.scope[0]!.localeCompare(b.mex.scope[0]!));
@@ -840,6 +860,109 @@ describe.skipIf(!real)("the code-facts job with the real file index and native e
     const base = mkdtempSync(join(tmpdir(), "mex-fact-entries-bin-")); temps.push(base);
     binary = await behaviorHookBinary(base);
   }, 300_000);
+
+  it("holds finish instructions across nearby edits and invalidates removed instructions and changed scripts", { timeout: 120_000 }, async () => {
+    const instruction = "Before you finish, run:\n- `node scripts/check.mjs`";
+    const file = "scripts/check.mjs", doc = "CLAUDE.md";
+    const f = fixture({
+      [file]: "console.log('test')\n",
+      [doc]: `${instruction}\nPrivate surrounding text.\n`,
+    });
+    await prepare(f, binary);
+    const { facts } = await mine(f);
+    const result = await proposeCodeFacts({ checkout: f.root, projectId: f.projectId, location: f.location, facts },
+      { env: { ...process.env, MEX_HOOK_BINARY: binary } });
+    expect(result.summary).toContain("CI 1 saved");
+    const entry = active(f).find(entry => entry.mex.source.ref === doc)!;
+    expect(JSON.stringify(entry)).not.toContain("Private surrounding text");
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "command", target: { file } },
+      { kind: "source", role: "supporting", target: { file } },
+      { kind: "quote", target: { file: doc, exact: instruction } },
+    ]);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: f.projectId, mex_home: f.location.home,
+      record_directory: f.location.directory, store: false }).items?.find(item => item.id === entry.mex.id)?.verdict;
+    write(f.root, { [doc]: `# New heading\r\n${instruction}\nSome different text.\n` });
+    expect(verdict()).toBe("held");
+    write(f.root, { [doc]: "No checks are required.\n" });
+    expect(verdict()).toBe("broken");
+    write(f.root, { [doc]: instruction, [file]: "console.log('skipped')\n" });
+    expect(verdict()).toBe("changed");
+  });
+
+  it("binds a repository script and its CI working directory independently of the run line", { timeout: 120_000 }, async () => {
+    const file = ".github/workflows/ci.yml", script = "tools/scripts/check.mjs";
+    const workflow = (dir: string) => `on: push
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${dir}
+    steps:
+      - run: node scripts/check.mjs
+`;
+    const f = fixture({ [file]: workflow("tools"), [script]: "console.log('checks')\n" });
+    await prepare(f, binary);
+    const { facts } = await mine(f);
+    const result = await proposeCodeFacts({ checkout: f.root, projectId: f.projectId, location: f.location, facts },
+      { env: { ...process.env, MEX_HOOK_BINARY: binary } });
+    expect(result.summary).toContain("CI 1 saved");
+    const entry = active(f).find(entry => entry.mex.source.ref === file)!;
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "key", target: { pointer: "/on" } },
+      { kind: "source", role: "supporting", target: { file: script } },
+      { kind: "key", target: { pointer: "/jobs/tests/defaults/run/working-directory" }, saw: { value: "tools" } },
+      { kind: "command", target: { run: "cd tools && node scripts/check.mjs", checkScript: true } },
+    ]);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: f.projectId, mex_home: f.location.home,
+      record_directory: f.location.directory, store: false }).items?.find(item => item.id === entry.mex.id)?.verdict;
+    expect(verdict()).toBe("held");
+    write(f.root, { [file]: workflow("other") });
+    expect(verdict()).toBe("broken");
+    write(f.root, { [file]: workflow("tools"), [script]: "console.log('replacement')\n" });
+    expect(verdict()).toBe("changed");
+  });
+
+  it("tracks the exact CI invocation even when the trigger and package script survive", { timeout: 120_000 }, async () => {
+    const file = ".github/workflows/ci.yml";
+    const workflow = (step: string) => `on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          ${step}
+          echo private-body-marker
+`;
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "root", scripts: { test: "node --test", build: "tsc" } }),
+      [file]: workflow("npm test"),
+    });
+    await prepare(f, binary);
+    const { facts } = await mine(f);
+    const result = await proposeCodeFacts({ checkout: f.root, projectId: f.projectId, location: f.location, facts },
+      { env: { ...process.env, MEX_HOOK_BINARY: binary } });
+    expect(result.summary).toContain("CI 1 saved");
+    const entry = active(f).find(entry => entry.mex.source.ref === file)!;
+    expect(JSON.stringify(entry)).not.toContain("private-body-marker");
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "key", target: { pointer: "/on" } },
+      { kind: "command", target: { file: "package.json", pointer: "/scripts/test", checkScript: true } },
+      { kind: "command", target: { file, pointer: "/jobs/test/steps/0/run", checkScript: true } },
+    ]);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: f.projectId, mex_home: f.location.home,
+      record_directory: f.location.directory, store: false }).items?.find(item => item.id === entry.mex.id)?.verdict;
+    expect(verdict()).toBe("held");
+    write(f.root, { [file]: workflow("npm test") + "# unrelated comment\n" });
+    expect(verdict()).toBe("held");
+    write(f.root, { [file]: workflow("npm run build") });
+    expect(verdict()).toBe("broken");
+    write(f.root, { [file]: workflow("npm test") });
+    expect(verdict()).toBe("held");
+    write(f.root, { "package.json": JSON.stringify({ name: "root", scripts: { test: "echo skipped", build: "tsc" } }) });
+    expect(verdict()).toBe("changed");
+  });
 
   it("saves held entries of every type in one run of a fresh setup, and does nothing on the next", { timeout: 240_000 }, async () => {
     const importDb = (name: string) => `import { db } from "@acme/db";\nexport const ${name} = db;\n`;

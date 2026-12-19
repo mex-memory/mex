@@ -1,7 +1,7 @@
 import { existsSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { openRecordReadOnly } from "../record/index.js";
-import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
+import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, reviewGuidanceOnly, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
 import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { references, type References } from "./references.js";
@@ -43,10 +43,23 @@ export function isSetupRecipe(entry: KnowledgeEntry): boolean {
  */
 export const MAX_SETUP_RECIPES = 120;
 
+/**
+ * A setup recipe's checks: the complete command check first, then only supporting
+ * keys for what the command selects (a workspace package's declared name).
+ */
+function setupRecipeChecks(entry: KnowledgeEntry): boolean {
+  const [command, ...keys] = entry.mex.checks;
+  return command?.kind === "command" && command.role === "complete" && keys.length <= 1
+    && keys.every(check => check.kind === "key" && check.role === "supporting" && check.target.member === undefined
+      && check.target.file === command.target.file && typeof check.saw.value === "string"
+      && (check.target.pointer === "/name" || (check.target.pointer === "/package/name"
+        && command.target.pointer === "/package/name" && command.target.file.endsWith("/Cargo.toml")
+        && command.target.run.endsWith(` -p ${check.saw.value}`))));
+}
+
 /** Refresh only setup-owned personal entries. */
 export function refreshSetupRecipes(entries: KnowledgeEntry[], options: KnowledgeOptions, retireMissing = true, now = new Date()): GateResult[] {
-  if (entries.length > MAX_SETUP_RECIPES || entries.some(entry => !isSetupRecipe(entry) || entry.mex.status !== "active"
-    || entry.mex.checks.length !== 1 || entry.mex.checks[0]?.kind !== "command" || entry.mex.checks[0]?.role !== "complete")) {
+  if (entries.length > MAX_SETUP_RECIPES || entries.some(entry => !isSetupRecipe(entry) || entry.mex.status !== "active" || !setupRecipeChecks(entry))) {
     throw new KnowledgeError("INVALID_ENTRY", `Setup requires at most ${MAX_SETUP_RECIPES} recipes with complete command checks.`);
   }
   return proposeSync(entries.map(entry => proposalFromEntry(entry, "setup-recipe")), {
@@ -169,6 +182,10 @@ export function gateRecall(items: RecallItem[], options: KnowledgeOptions, proje
     if (learned.has(item.id) && verdict !== "held") {
       if (verdict === "changed") kept.push({ ...item, verdict, one_line: "MEX is re-checking this learned entry.",
         source: { type: item.source.type, ref: "" }, why: undefined });
+      continue;
+    }
+    if (agent && entry && reviewGuidanceOnly(entry.entry)) {
+      kept.push({ ...item, one_line: "Review guidance (behavior unverified): " + item.one_line });
       continue;
     }
     kept.push(verdict === "changed" ? { ...item, verdict: "changed" } : item);

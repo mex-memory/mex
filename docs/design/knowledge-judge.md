@@ -35,8 +35,14 @@ unresolved work. A model batch contains at most five entries sharing a source
 file. Hints retain their separate disposable lifecycle; unknown entries and
 retired or ambiguous duplicate IDs are not certified by the judge.
 
-Every model call uses the shared text-only runner with role `cheap`, purpose
-`judge`, and an automatic allowance reservation. Model names, the machine-wide
+Judgment and check repair use the shared text-only runner with the
+`maintenance` role and an automatic allowance reservation. Claude Code uses
+`claude-haiku-5-5` and Codex uses `gpt-6-luna`, both at high effort.
+Both requests use an isolated text session. The runner supplies the
+prepared evidence without loading the repository's agent instructions
+or opening tools. Manual checks and the dashboard timer never invoke it.
+An unsupported effort setting cannot trigger a lower-effort retry.
+Model names, the machine-wide
 queue, usage accounting, cap and window policies stay with that runner. A cap
 hold leaves the job waiting at the same batch without counting a failure.
 An edit holds an already queued job too; it cannot bypass the idle deadline
@@ -90,7 +96,16 @@ did not change. Cached answers bind those observations too. Publication checks
 runner ownership under the local record transaction. An in-flight change
 discards the answer. A branch or HEAD
 change between batches ends the old job with a gap; a subsequent hook request
-can start a job for the new position.
+can start a job for the new position. The native confirmation reader accepts
+a detached checkout only at its exact full commit ID and with an empty
+branch. Branch ownership checks still require a named branch.
+
+An identical index rebuild alone does not expire an exact supporting
+symbol whose complete outline and file contents match. This also applies
+to an accompanying exact scope with confirmed indexed membership and a
+live supporting literal. An index mismatch, changed span, changed evidence
+file, missing target, new entry revision or different Git position requires
+fresh evidence. Old keys are never reinterpreted as new confirmations.
 
 Judgments and their structured payload commit together before the generic job
 checkpoint. A killed runner can replay that batch without another call when

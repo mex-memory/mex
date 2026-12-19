@@ -10,7 +10,7 @@ import { openHooksReadOnly, openRecordReadOnly, recordLocation, type RecordReade
 import type { LocationOptions } from "../../record/location.js";
 import { registeredProjectIds } from "./home-metrics.js";
 import {
-  activeCheckouts, checkoutCollation, currentKnowledgeVerdict, emptyStatusCounts, knowledgeEditedAt, knowledgeStatus, mostRecentCheckout, readStore,
+  activeCheckouts, checkCoverage, checkoutCollation, currentKnowledgeVerdict, emptyStatusCounts, knowledgeEditedAt, knowledgeStatus, mostRecentCheckout, readStore,
 } from "./read.js";
 import { compareReview, emptyReview, projectReview, REVIEW_BYTES, REVIEW_PROJECT_BYTES, REVIEW_READ_NOTE, type ProjectReview, type ReviewPoint } from "./review-snapshot.js";
 
@@ -21,7 +21,7 @@ export const HOME_SNAPSHOT_BUDGET_MS = 5_000;
 type NeedsCount = MachineHome["needsCount"][string];
 type Knowledge = MachineHome["knowledge"][string];
 type Kind = keyof Knowledge["byKind"];
-type ScopedEntry = { id: string; kind: Kind; level: "onlyYou" | "team"; hasChecks: boolean; editedAt?: number };
+type ScopedEntry = { id: string; kind: Kind; level: "onlyYou" | "team"; coverage: ReturnType<typeof checkCoverage>; editedAt?: number };
 interface ProjectSnapshot {
   review: ProjectReview;
   knowledge?: Knowledge;
@@ -37,7 +37,7 @@ function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, pr
   const scan = entryInventory(retiredIds(reader, project), checkTime);
   const entries: ScopedEntry[] = [];
   const collect = (level: ScopedEntry["level"]) => ({ mex: { id, kind, checks, source } }: KnowledgeEntry) => {
-    entries.push({ id, kind, level, hasChecks: checks.length > 0, editedAt: knowledgeEditedAt(source) });
+    entries.push({ id, kind, level, coverage: checkCoverage(checks), editedAt: knowledgeEditedAt(source) });
   };
   let proposals = 0;
   scan(containedDirectory(home, ["projects", project, "notes"]), 0, collect("onlyYou"), (entry, raw) => {
@@ -46,7 +46,7 @@ function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, pr
   if (checkout) scan(containedDirectory(checkout, [".mex", "learned"]), 1, collect("team"));
 
   // A cached verdict for a checkless note must not advance the last code check.
-  const ids = new Set(entries.filter(entry => entry.hasChecks).map(({ id }) => id));
+  const ids = new Set(entries.filter(entry => entry.coverage !== "none").map(({ id }) => id));
   const verdictRows = hooks && checkout && ids.size ? hooks.all<{ entry_id: string; verdict: string; checked_at: string }>(`SELECT entry_id,verdict,checked_at FROM verdicts
     WHERE project_id=? AND checkout=? ${checkoutCollation} AND entry_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
     project, checkout, JSON.stringify([...ids]), KNOWLEDGE_LIMITS.entries + 1) : [];
@@ -58,10 +58,10 @@ function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, pr
   prefix.length + 1, project, prefix + "*", KNOWLEDGE_LIMITS.entries + 1).map(({ id }) => id));
   let latest = -Infinity;
   const knowledge: Knowledge = { ...emptyStatusCounts(), total: entries.length, onlyYou: 0, team: 0, byKind: {}, onTrial: 0, proposals };
-  for (const { id, kind, level, hasChecks, editedAt } of entries) {
+  for (const { id, kind, level, coverage, editedAt } of entries) {
     checkTime();
-    const saved = hasChecks ? currentKnowledgeVerdict(verdicts.get(id), editedAt) : undefined;
-    const field = knowledgeStatus(saved?.verdict, hasChecks);
+    const saved = coverage !== "none" ? currentKnowledgeVerdict(verdicts.get(id), editedAt) : undefined;
+    const field = knowledgeStatus(saved?.verdict, coverage);
     if (saved) {
       const time = Date.parse(saved.checked_at);
       if (time > latest) latest = time;

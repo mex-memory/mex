@@ -11,6 +11,7 @@ import { containedDirectory } from "../knowledge/files.js";
 import { stripHidden } from "../knowledge/gates.js";
 import { ruleFormat } from "../knowledge/rule-files.js";
 import { safePath } from "./harvest/evidence.js";
+import { shortHash } from "../record/project.js";
 import { bindGitCheckout } from "../record/git-checkout.js";
 import { repositoryFromRemote, type Repository } from "./source.js";
 
@@ -150,9 +151,14 @@ function knowledgePath(path: string): boolean {
     && !/^patterns\/(?:index|readme)\.md$/iu.test(path);
 }
 
-function scratchPath(home: string, jobId: string, create: boolean): string | undefined {
+// SQLite can write a temporary index and still fail to open the immutable
+// snapshot if the final path exceeds MAX_PATH. Leave room for the checkout
+// digest and snapshot suffix, while keeping all source bytes inside MEX home.
+const compactScratch = (home: string) => process.platform === "win32" && home.length > 98;
+
+function scratchPath(home: string, jobId: string, create: boolean, compact = compactScratch(home)): string | undefined {
   if (!/^[a-f0-9-]{36}$/u.test(jobId)) throw new Error("Invalid learning job identity.");
-  return containedDirectory(home, ["learn-checks", jobId], create);
+  return containedDirectory(home, compact ? ["lc", shortHash(jobId)] : ["learn-checks", jobId], create);
 }
 
 const REMOVAL_BUSY = new Set(["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"]);
@@ -196,7 +202,12 @@ async function removeScratch(dir: string): Promise<void> {
 
 /** A resumed owner reclaims only the abandoned staging directories for its own job. */
 export async function clearLearningChecks(home: string, jobId: string): Promise<void> {
-  const root = scratchPath(home, jobId, false);
+  await clearBatches(scratchPath(home, jobId, false));
+  // A previous version may have staged this job under its original UUID.
+  if (compactScratch(home)) await clearBatches(scratchPath(home, jobId, false, false));
+}
+
+async function clearBatches(root: string | undefined): Promise<void> {
   if (!root) return;
   const entries = await readdir(root, { withFileTypes: true });
   if (entries.length > 16 || entries.some(item => !item.isDirectory() || !/^batch-[A-Za-z0-9]{6}$/u.test(item.name))) {

@@ -187,7 +187,7 @@ func (r *Reader) read(id, entryHash string) (proof, string, bool) {
 	if inputsHash(p) != p.InputsHash {
 		return proof{}, "", false
 	}
-	at, ok := gitstate.Read(r.checkout)
+	at, ok := gitstate.ReadForJudgement(r.checkout)
 	if !ok || at != p.Position {
 		return proof{}, "", false
 	}
@@ -206,7 +206,7 @@ func (r *Reader) read(id, entryHash string) (proof, string, bool) {
 		}
 		seen[f.Path] = true
 	}
-	if now, ok := gitstate.Read(r.checkout); !ok || now != at {
+	if now, ok := gitstate.ReadForJudgement(r.checkout); !ok || now != at {
 		return proof{}, "", false
 	}
 	return p, raw, true

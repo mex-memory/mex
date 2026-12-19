@@ -41,7 +41,7 @@ func readRegular(name string, max int64) ([]byte, error) {
 
 var oid = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`) })
 
-func headRef(checkout string) (dir, ref string, ok bool) {
+func readHead(checkout string) (dir, head string, ok bool) {
 	dir = filepath.Join(checkout, ".git")
 	info, err := os.Lstat(dir)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
@@ -61,11 +61,7 @@ func headRef(checkout string) (dir, ref string, ok bool) {
 	if err != nil {
 		return "", "", false
 	}
-	ref = strings.TrimSpace(strings.TrimPrefix(string(data), "ref: "))
-	if !strings.HasPrefix(string(data), "ref: ") || !strings.HasPrefix(ref, "refs/heads/") || strings.Contains(ref, "..") || strings.ContainsAny(ref, "\\\x00\r\n\t ") {
-		return "", "", false
-	}
-	return dir, ref, true
+	return dir, string(data), true
 }
 
 // Read Git metadata, never execute a repository command on a hook. Unusual or
@@ -78,8 +74,37 @@ func Read(checkout string) (Position, bool) {
 // ReadWithRef also returns the branch named by HEAD when it has no commit yet.
 // Callers that need ownership proof must still check proven.
 func ReadWithRef(checkout string) (at Position, ref string, proven bool) {
-	dir, ref, ok := headRef(checkout)
+	return readPosition(checkout, false)
+}
+
+// ReadForJudgement also accepts a detached commit for a confirmation recorded
+// at exactly that commit with no branch. Never use it to establish ownership.
+func ReadForJudgement(checkout string) (Position, bool) {
+	at, _, ok := readPosition(checkout, true)
+	return at, ok
+}
+
+func readPosition(checkout string, allowDetached bool) (at Position, ref string, proven bool) {
+	dir, raw, ok := readHead(checkout)
 	if !ok {
+		return Position{}, "", false
+	}
+	if !strings.HasPrefix(raw, "ref: ") {
+		// A detached HEAD is one full object ID, optionally followed by a
+		// single line ending. No abbreviations, zero OID, or extra records.
+		if allowDetached {
+			head, lf := strings.CutSuffix(raw, "\n")
+			if lf {
+				head = strings.TrimSuffix(head, "\r")
+			}
+			if oid().MatchString(head) && strings.Trim(head, "0") != "" {
+				return Position{Head: head}, "", true
+			}
+		}
+		return Position{}, "", false
+	}
+	ref = strings.TrimSpace(strings.TrimPrefix(raw, "ref: "))
+	if !strings.HasPrefix(ref, "refs/heads/") || strings.Contains(ref, "..") || strings.ContainsAny(ref, "\\\x00\r\n\t ") {
 		return Position{}, "", false
 	}
 	common := dir

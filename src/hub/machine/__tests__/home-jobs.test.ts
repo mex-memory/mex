@@ -328,9 +328,9 @@ describe("machine Hub Home", () => {
     const data = await waitForSnapshot();
     expect(data.pending).toBeUndefined();
     expect(data.knowledge[repo.id]).toMatchObject({
-      total: 7, onlyYou: 3, team: 4, proposals: 2, upToDate: 1, codeChanged: 1, outOfDate: 1, notChecked: 2, noCheck: 2, onTrial: 1, checkedAt: at(),
+      total: 7, onlyYou: 3, team: 4, proposals: 2, upToDate: 0, limited: 1, codeChanged: 1, outOfDate: 1, notChecked: 2, noCheck: 2, onTrial: 1, checkedAt: at(),
       byKind: {
-        rule: { upToDate: 1 }, decision: { codeChanged: 1 }, recipe: { outOfDate: 1 },
+        rule: { upToDate: 0, limited: 1 }, decision: { codeChanged: 1 }, recipe: { outOfDate: 1 },
         pitfall: { notChecked: 1 }, fact: { notChecked: 1 }, procedure: { noCheck: 1 },
       },
     });
@@ -362,8 +362,8 @@ describe("machine Hub Home", () => {
     await getHome();
     const summary = (await waitForSnapshot()).knowledge[repo.id];
     expect(summary).toMatchObject({
-      total: 2, upToDate: 1, notChecked: 1, noCheck: 0, checkedAt: at(-3_000),
-      byKind: { rule: { notChecked: 1 }, fact: { upToDate: 1 } },
+      total: 2, upToDate: 0, limited: 1, notChecked: 1, noCheck: 0, checkedAt: at(-3_000),
+      byKind: { rule: { notChecked: 1 }, fact: { upToDate: 0, limited: 1 } },
     });
   });
 
@@ -411,17 +411,17 @@ describe("machine Hub Home", () => {
     const updating = await getHome();
     expect(updating.generatedAt).toBe(first.generatedAt);
     expect(updating.knowledge[repo.id]).toMatchObject({ total: 1, notChecked: 1, updatingSince: at(15_000) });
-    expect((await waitForSnapshot()).knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 1 });
+    expect((await waitForSnapshot()).knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 0, limited: 1 });
 
     writeFileSync(join(notesDir(repo.id), "invalid.md"), "invalid Markdown");
     seedJob("finished", "done", { kind: "graph-verify", finished: at(19_000) });
     clock += 15_000;
     vi.advanceTimersByTime(15_000);
-    expect((await getHome()).knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 1, updatingSince: at(30_000) });
+    expect((await getHome()).knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 0, limited: 1, updatingSince: at(30_000) });
     await vi.waitFor(async () => {
       const data = await getHome();
       expect(data.generatedAt).toBe(at(30_000));
-      expect(data.knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 1, updatingSince: at(30_000) });
+      expect(data.knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 0, limited: 1, updatingSince: at(30_000) });
     });
   });
 

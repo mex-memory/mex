@@ -494,6 +494,7 @@ func Build(opts Options) (result Result, buildErr error) {
 	results := map[string]*check.Result{}
 	var crossed *crossing.Set
 	var crossedOnce bool
+	var symbolDeadline time.Time
 	verdictOf := func(c candidate) string {
 		key := c.level + "/" + c.hash
 		v, ok := verdicts[key]
@@ -501,8 +502,20 @@ func Build(opts Options) (result Result, buildErr error) {
 			v = check.Broken
 			if !evaluator.MissingScope(c.entry.Scope) {
 				res := evaluator.EvaluateItem(c.entry)
-				// The regular brief evaluator has no index. Resolve only a person's
-				// path-only note here, never replace a changed or broken verdict.
+				// Personal facts may survive sibling edits. Share a single
+				// optional index budget across the brief, even on manual reads.
+				if c.level == "personal" && c.entry.Kind == "fact" && !c.entry.Learned() && res.SymbolFilesChanged() {
+					if symbolDeadline.IsZero() {
+						symbolDeadline = time.Now().Add(record.ReaderOperationTimeout)
+						if !opts.Deadline.IsZero() && opts.Deadline.Before(symbolDeadline) {
+							symbolDeadline = opts.Deadline
+						}
+					}
+					if time.Now().Before(symbolDeadline) && learnedProof().NoteSymbols(evaluator, c.entry, res, symbolDeadline) {
+						res.Verdict = check.Held
+					}
+				}
+				// Resolve a person's path-only note separately.
 				if res.Verdict == check.Unknown && c.level == "personal" && c.entry.Source.Type == "person" &&
 					len(c.entry.Checks) != 0 && c.entry.Checks[0].Kind == "scope" {
 					res = learnedProof().NoteScopes(c.entry)

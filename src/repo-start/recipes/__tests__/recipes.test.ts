@@ -110,6 +110,11 @@ describe("readers", () => {
     const packages = [{ path: "packages/api", name: "@demo/api", kind: "node" as const }];
     expect(ciMatch("pnpm --filter @demo/api test", packages, "")).toBe("script:packages/api:test");
     expect(ciMatch("npm run build -w packages/api", packages, "")).toBe("script:packages/api:build");
+    expect(ciMatch("pnpm --filter absent run test", packages, "")).toBeUndefined();
+    expect(ciMatch("pnpm -w run test", packages, "packages/api")).toBe("script::test");
+    expect(ciMatch("npm run test -- --filter text", packages, "")).toBe("script::test");
+    expect(ciMatch("yarn workspace absent run test", packages, "")).toBeUndefined();
+    expect(ciMatch("npm run test -w @demo/api -w other", packages, "")).toBeUndefined();
     expect(ciMatch("./gradlew :app:test", packages, "")).toBe("gradle:app:test");
     expect(ciMatch("tox -e lint", packages, "")).toBe("tox:lint");
   });
@@ -275,15 +280,19 @@ describe.skipIf(!real)("checks recorded through the real evaluator", () => {
     expect(file.checks).toBe("recorded");
     for (const recipe of file.recipes) expect(recipe.entry.mex.checks.length, recipe.command).toBeGreaterThan(0);
     const test = file.recipes.find(recipe => recipe.command === "pnpm --filter @demo/dal run test")!;
-    expect(test.entry.mex.checks.map(check => `${check.kind}:${check.role}`)).toEqual(["key:complete", "command:supporting"]);
-    expect(test.entry.mex.checks[0]).toMatchObject({ saw: { value: "vitest" } });
+    expect(test.entry.mex.checks.map(check => `${check.kind}:${check.role}`)).toEqual(["command:complete", "key:supporting"]);
+    expect(test.entry.mex.checks[0]).toMatchObject({ target: { checkScript: true }, saw: { exists: true, hash: expect.stringMatching(/^sha256:/u) } });
+    expect(test.entry.mex.checks[1]).toMatchObject({ target: { pointer: "/name" }, saw: { value: "@demo/dal" } });
     const tox = file.recipes.find(recipe => recipe.command === "tox -e lint")!;
-    expect(tox.entry.mex.checks[0]).toMatchObject({ kind: "key", saw: { value: "ruff check ." } });
+    expect(tox.entry.mex.checks).toMatchObject([
+      { kind: "command", role: "complete", target: { checkScript: true }, saw: { exists: true, hash: expect.stringMatching(/^sha256:/u) } },
+    ]);
+    expect(JSON.stringify(tox.entry)).not.toContain("ruff check .");
 
     // Remove the script: the same targets can no longer be recorded, so the stored checks no longer hold.
     writeFileSync(join(root, "packages/dal/package.json"), json({ name: "@demo/dal", scripts: { build: "tsc -b" } }));
     writeFileSync(join(root, "tox.ini"), "[tox]\nenvlist = py311\n\n[testenv]\ncommands = pytest\n");
     const again = recordChecks(hook, root, [...test.entry.mex.checks, ...tox.entry.mex.checks].map(check => ({ kind: check.kind as "key", role: check.role, target: check.target as never })));
-    expect(again).toEqual([undefined, undefined, undefined, undefined]);
+    expect(again).toEqual([undefined, expect.objectContaining({ saw: { value: "@demo/dal" } }), undefined]);
   });
 });

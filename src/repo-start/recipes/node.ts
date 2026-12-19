@@ -42,6 +42,18 @@ export function scriptCommand(manager: Manager, script: string, pkg: Package | u
   }
 }
 
+/**
+ * The manifest key a workspace command selects its package by, when that is the
+ * package's declared name: pnpm, yarn and bun filter by `name`, so a rename leaves
+ * the command selecting nothing. npm's `--workspace` names the folder, which the
+ * script check's file already pins. `declared` is the manifest's `name` as read now;
+ * a name that was only inferred from the folder has no key to check.
+ */
+export function selectorTarget(manager: Manager | null | undefined, pkg: Package | undefined, declared: unknown): { file: string; pointer: string } | undefined {
+  if (!pkg?.path || pkg.kind !== "node" || !manager || manager === "npm" || typeof declared !== "string" || declared !== pkg.name) return undefined;
+  return { file: `${pkg.path}/package.json`, pointer: pointer("name") };
+}
+
 /** Whether a folder path matches a workspace glob (`**` any depth, `*` one segment). */
 export function globMatcher(pattern: string): (path: string) => boolean {
   const clean = pattern.replace(/^\.\//u, "").replace(/\/+$/u, "");
@@ -117,12 +129,13 @@ export function readNode(files: RepoFiles): NodeScan {
       if (!script) continue;
       const command = scriptCommand(manager, script, packages[index]);
       const at = pointer("scripts", script);
+      const selector = selectorTarget(manager, packages[index], manifest.name);
       found.push({
         purpose, package: path, command, source: "config", local: "yes", origin: { file, pointer: at },
         match: `script:${path}:${script}`,
         checks: [
-          { kind: "key", role: "complete", target: { file, pointer: at } },
-          { kind: "command", role: "supporting", target: { run: command, file, pointer: at } },
+          { kind: "command", role: "complete", target: { run: command, file, pointer: at, checkScript: true } },
+          ...(selector ? [{ kind: "key" as const, role: "supporting" as const, target: selector }] : []),
         ],
       });
     }

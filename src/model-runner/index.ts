@@ -177,7 +177,7 @@ export async function runModel(request: ModelRequest): Promise<ModelResult> {
       prompt: request.prompt, input: request.agent === "copilot" ? undefined : request.agent === "claude" ? evidence : request.prompt,
       jsonObjectOutput: request.agent === "gemini", purpose: request.purpose,
       maxLineBytes: MAX_MODEL_STREAM_BYTES,
-      requestedModel: model, automatic: request.automatic, consented: request.consented, executionDirectory,
+      requestedModel: model, requireEffort: request.role === "maintenance", automatic: request.automatic, consented: request.consented, executionDirectory,
       signal: controller.signal, timeoutMs: timeout,
       totalTimeoutMs: Number.isFinite(timeout) ? Math.max(1, Math.min(MAX_PROCESS_TIMEOUT_MS, timeout)) : MAX_PROCESS_TIMEOUT_MS,
       onStdoutChunk: chunk => {

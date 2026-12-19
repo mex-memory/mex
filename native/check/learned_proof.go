@@ -2,6 +2,7 @@ package check
 
 import (
 	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/graph"
@@ -219,6 +220,22 @@ func (p *LearnedProof) decide(item *entries.Item, rel string) LearnedVerdict {
 	// This includes an old crossing whose exception no longer applies.
 	p.NeedsStage = true
 	return LearnedVerdict{Verdict: res.Verdict, Model: res.Label != "", Result: &res}
+}
+
+// NoteSymbols shares the lazy index with the brief, without changing the
+// ordinary evaluator's limits, learned verdicts, or evaluation budget.
+func (p *LearnedProof) NoteSymbols(ev *Evaluator, note *entries.Entry, res Result, deadline time.Time) bool {
+	if p == nil || ev == nil || note.Learned() || note.Kind != "fact" || !time.Now().Before(deadline) {
+		return false
+	}
+	p.ensureIndex()
+	if p.index == nil {
+		return false
+	}
+	bounded := *ev
+	bounded.deliveryScopes = map[string]bool{}
+	bounded.deadline = deadline
+	return bounded.DeliverySymbolsHold(note, res, p.index)
 }
 
 // NoteScopes reuses the checkout's lazy index for a person's path-only note.

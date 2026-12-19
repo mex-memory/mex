@@ -108,13 +108,15 @@ registerJobKind<RefreshParams, Record<string, never>>({
   scope: "project",
   // Each read compares with what is stored and writes only differences.
   sideEffects: "idempotent",
-  async runBatch({ params, writer, job }) {
-    const { automaticWorkEnabled } = await import("../controls/index.js");
-    if (!job.project_id || !existsSync(params.checkout) || !automaticWorkEnabled(writer, job.project_id)) return { checkpoint: {}, done: true, results: 0, summary: "Nothing to refresh" };
+  async runBatch({ params, writer, job, signal }) {
+    const { automaticCheckoutEnabled } = await import("../controls/index.js");
+    if (!job.project_id || !existsSync(params.checkout) || !automaticCheckoutEnabled(writer, job.project_id, params.checkout)) return { checkpoint: {}, done: true, results: 0, summary: "Nothing to refresh" };
     // Only what setup read is refreshed: a checkout bare mex never ran in has nothing to refresh.
     const { readFactFile } = await import("./facts.js");
     if (!readFactFile(writer.location, job.project_id, "setup.json")) return { checkpoint: {}, done: true, results: 0, summary: "Setup hasn't run here; nothing to refresh" };
     const done = await refreshSetup(params.checkout, job.project_id);
+    const { maintainKnowledge } = await import("../knowledge/refresh-checks.js");
+    await maintainKnowledge(writer, job.project_id, params.checkout, signal);
     return { checkpoint: {}, done: true, results: done.commands, summary: done.rebuilt ? `${done.commands} commands, ${done.ruleFiles ? "rule files" : "no rule-file"} changes, ${done.hints} hints changed` : "Nothing new since the last read" };
   },
 });

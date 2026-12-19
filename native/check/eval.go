@@ -3,6 +3,7 @@ package check
 import (
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
 	"time"
@@ -82,6 +83,7 @@ type Result struct {
 type Evaluator struct {
 	files        *files
 	scopeMissing map[string]bool
+	scopeFiles   map[string]Status
 	deadline     time.Time
 	index        Index
 	graph        Graph
@@ -187,15 +189,30 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	// about, so no judgment is needed and it is broken however the checks
 	// were weighted.
 	scriptsGone := len(e.Checks) > 0
+	legacyWorkflow := workflowWithoutSteps(e)
+	learned := e.pinsSymbols()
 	for i, c := range e.Checks {
 		if ev.overdue() {
 			res.Verdict = Unknown
 			return res
 		}
-		r := ev.runWithTriggers(c, e.When)
+		var r CheckResult
+		if c.Kind == "symbol" && learned {
+			// A matching implementation under another name cannot vouch
+			// for prose naming this particular declaration.
+			r = ev.symbolCheck(c, true)
+		} else {
+			r = ev.runWithTriggers(c, e.When)
+		}
 		r.Index, r.Kind, r.Role = i, c.Kind, c.Role
 		if c.Kind != "legacy-grounding" && c.Kind != "fixture" {
 			r.FilesChanged = ev.floor(c, res.Inputs)
+		}
+		// Older CI procedures only recorded the trigger and a local
+		// script. A changed workflow might have dropped the invocation.
+		// We cannot reconstruct the old steps from a file digest alone.
+		if legacyWorkflow && c.Kind == "key" && str(c.Target, "file") == e.Source.Ref && r.Status == Pass && len(r.FilesChanged) > 0 {
+			r.Status, r.Reason = Floor, "workflow changed since its commands were observed"
 		}
 		// A moved line range is stale even if the words still match. A
 		// learned locator must pass the same exact check during recall.
@@ -314,7 +331,7 @@ func (ev *Evaluator) runWithTriggers(c Check, when []entries.Trigger) CheckResul
 	case "value":
 		return ev.valueCheck(c)
 	case "symbol":
-		return ev.symbolCheck(c)
+		return ev.symbolCheck(c, false)
 	case "legacy-grounding":
 		return CheckResult{Status: Floor, Reason: "legacy grounding needs review"}
 	case "pattern":
@@ -389,6 +406,24 @@ func (ev *Evaluator) key(c Check) CheckResult {
 	return CheckResult{Status: Pass, Now: now}
 }
 
+func (e *Entry) pinsSymbols() bool {
+	return e.Source.Learned(e.ID) || entries.LearnedID(e.ID)
+}
+
+// workflowWithoutSteps detects the legacy trigger-only workflow check.
+// An exact hash of the invocation permits unrelated workflow edits.
+func workflowWithoutSteps(e *Entry) bool {
+	if e.Kind != "procedure" || e.Source.Type != "ci" {
+		return false
+	}
+	for _, c := range e.Checks {
+		if c.Kind == "command" && c.Target["checkScript"] == true && str(c.Target, "file") == e.Source.Ref {
+			return false
+		}
+	}
+	return true
+}
+
 // command: the script, target or step a command runs still exists.
 func (ev *Evaluator) command(c Check) CheckResult {
 	file, pointer := str(c.Target, "file"), str(c.Target, "pointer")
@@ -396,8 +431,13 @@ func (ev *Evaluator) command(c Check) CheckResult {
 	if !ok {
 		return res
 	}
+	_, pinned := c.Target["checkScript"]
+	_, hashed := c.Saw["hash"]
+	if pinned != hashed || pinned && (c.Target["checkScript"] != true || c.Saw["exists"] != true || pointer == "" || !hashPattern().MatchString(str(c.Saw, "hash"))) {
+		return CheckResult{Status: Fail, Reason: "invalid script proof"}
+	}
 	exists := false
-	if isMakefile(file) {
+	if isMakefile(file) && !pinned {
 		exists = makeTargets(data)[strings.TrimPrefix(strings.ReplaceAll(strings.ReplaceAll(pointer, "~1", "/"), "~0", "~"), "/")]
 	} else {
 		doc, err := parseConfig(file, data)
@@ -407,15 +447,26 @@ func (ev *Evaluator) command(c Check) CheckResult {
 			// and not empty. An edit that leaves it non-empty keeps the check: the
 			// command the person runs is unchanged, the same way a make target stays
 			// held while its recipe changes. A real pointer on a parsed file still has to resolve.
-			if errors.Is(err, errUnsupported) && (pointer == "" || pointer == "/") {
+			if !pinned && errors.Is(err, errUnsupported) && (pointer == "" || pointer == "/") {
 				exists = len(strings.TrimSpace(string(data))) > 0
 			} else {
 				return CheckResult{Status: Floor, Reason: file + " can't be parsed"}
 			}
 		} else {
 			value, found := resolvePointer(doc, pointer)
-			if s, isString := value.(string); found && (!isString || strings.TrimSpace(s) != "") {
-				exists = true
+			body, text := value.(string)
+			script := path.Base(file) == "package.json" && strings.HasPrefix(pointer, "/scripts/")
+			exists = found && (text && strings.TrimSpace(body) != "" || !text && !script && !pinned)
+			if exists && script {
+				if selector := workspaceSelector(str(c.Target, "run")); selector != "" {
+					name, _ := resolvePointer(doc, "/name")
+					if name != selector {
+						return CheckResult{Status: Fail, Reason: file + " no longer names the selected workspace"}
+					}
+				}
+			}
+			if exists && pinned && hashBytes([]byte(body)) != str(c.Saw, "hash") {
+				return CheckResult{Status: Fail, Reason: file + " script text changed", Now: true}
 			}
 		}
 	}
@@ -427,6 +478,23 @@ func (ev *Evaluator) command(c Check) CheckResult {
 		return CheckResult{Status: Gone, Reason: fmt.Sprintf("%s no longer defines %s", file, pointer), Now: false}
 	}
 	return CheckResult{Status: Fail, Reason: fmt.Sprintf("%s now defines %s", file, pointer), Now: true}
+}
+
+// Match only name selectors emitted by setup. npm's workspace selector
+// names a directory, so a package rename does not invalidate it.
+func workspaceSelector(run string) string {
+	w := strings.Fields(run)
+	if len(w) != 5 {
+		return ""
+	}
+	switch {
+	case w[0] == "pnpm" && w[1] == "--filter" && w[3] == "run",
+		w[0] == "yarn" && w[1] == "workspace" && w[3] == "run":
+		return w[2]
+	case w[0] == "bun" && w[1] == "run" && w[2] == "--filter":
+		return w[3]
+	}
+	return ""
 }
 
 // section: a Markdown section's text, ignoring whitespace.

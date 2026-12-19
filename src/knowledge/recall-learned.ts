@@ -8,7 +8,7 @@ import { openRecordReadOnly } from "../record/index.js";
 import { cachedVerdicts, nativeBinary, runNative, type CheckResult, type Verdict } from "./check.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { KnowledgeError } from "./contract.js";
-import type { KnowledgeEntry } from "./entry.js";
+import { reviewGuidanceOnly, type KnowledgeEntry } from "./entry.js";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { practiceDelivery, practiceLine, versionPinned } from "../learn-deeper/practice.js";
 import { hasSecret } from "./gates.js";
@@ -141,7 +141,8 @@ export function describeLearnedRecall(item: StoredEntry, options: KnowledgeOptio
   if (practiceDelivery(mex.practice, practiceClaim(item.entry)) === "nowhere") {
     return { ...result, action: "withheld", message: "Withheld. A specific release or version needs confirmation from recent pull requests." };
   }
-  return { ...result, action: "given", message: `Current checks hold.${evidence ? " " + evidence : ""}${boundary}`,
+  const status = reviewGuidanceOnly(item.entry) ? "Review guidance. Current behavior is unverified." : "Current checks hold.";
+  return { ...result, action: "given", message: `${status}${evidence ? " " + evidence : ""}${boundary}`,
     claim: mex.one_line, why: item.entry.text, ...(mex.fix ? { fix: mex.fix } : {}),
     ...(item.level === "personal" && mex.source.quote ? { quote: mex.source.quote } : {}),
     sources: sourceLinks(item.entry, item.level, options, project) };

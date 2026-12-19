@@ -173,7 +173,8 @@ function preflight(p: Proposal, tree: string, date: string, source: () => Return
     const storedChecks = checks.map(check => {
       const { saw, ...request } = check;
       if (!Object.hasOwn(defaults, check.kind)) invalid("Unsupported proposed check.");
-      return { ...request, saw: saw === undefined ? defaults[check.kind] : saw, files: {} };
+      const placeholder = check.kind === "command" && check.target.checkScript ? { exists: true, hash: FINGERPRINT } : defaults[check.kind];
+      return { ...request, saw: saw === undefined ? placeholder : saw, files: {} };
     });
     const { type, ref, quote } = p.source;
     if (p.source.text !== undefined && (typeof p.source.text !== "string" || Buffer.byteLength(p.source.text) > 1024 * 1024)) invalid("Source text exceeds its verification limit.");
