@@ -21,7 +21,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-const SchemaVersion = 19
+const SchemaVersion = 20
 
 // Node adds record.db columns this reader does not use. Keep this at Node's RECORD_SCHEMA_VERSION.
 const RecordSchemaVersion = 9
@@ -58,6 +58,7 @@ var hookMigrationFiles = [...]string{
 	"0017_session_activity.sql",
 	"0018_runner_parts.sql",
 	"0019_rule_use.sql",
+	"0020_activity_projection.sql",
 }
 
 type migration struct {
@@ -114,7 +115,23 @@ func migrate(ctx context.Context, db *sql.DB, migrations []migration) error {
 				if step.version != current+1 {
 					return fmt.Errorf("missing hooks.db migration %d", current+1)
 				}
-				if _, err := conn.ExecContext(ctx, step.sql); err != nil {
+				sqlText := step.sql
+				if current == 19 && step.version == 20 {
+					// Early dashboard builds used 19 for activity before rule use landed.
+					// Upgrade either layout without discarding sessions or usage history.
+					var preview bool
+					if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_profiles') AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='rule_use_ends')").Scan(&preview); err != nil {
+						return err
+					}
+					if preview {
+						raw, err := schemas.ReadFile("schema/hooks/0019_rule_use.sql")
+						if err != nil {
+							return err
+						}
+						sqlText = string(raw)
+					}
+				}
+				if _, err := conn.ExecContext(ctx, sqlText); err != nil {
 					return err
 				}
 				if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", step.version)); err != nil {
@@ -904,6 +921,7 @@ type Reader struct {
 	db      *sql.DB
 	Version int
 	budget  budget
+	unlock  func()
 }
 type Project struct {
 	ID, RootPath, Kind, CreatedAt string
@@ -915,6 +933,7 @@ func OpenRecord(location Location) (*Reader, error) { return openRecord(location
 
 // evaluationReader is the read budget of a check someone asked for: long
 // enough to open and read the record on a loaded machine.
+// Keep src/record/restore.ts's lockless reader grace period longer than this.
 const evaluationReader = 2 * time.Second
 
 // OpenEvaluationRecord opens the record for an explicit check. Live hooks use
@@ -924,27 +943,38 @@ func OpenEvaluationRecord(location Location) (*Reader, error) {
 }
 
 func openRecord(location Location, limits budget) (*Reader, error) {
-	if _, err := os.Stat(location.Record); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), limits.reader)
+	defer cancel()
+	unlock, err := lockRecordRead(ctx, location.Record)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseTruncatedRecordWithSidecars(location.Record); err != nil {
+		unlock()
 		return nil, err
 	}
 	db, err := openDatabase(location.Record, true)
 	if err != nil {
+		unlock()
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limits.reader)
-	defer cancel()
 	version, err := schemaVersion(ctx, db)
 	if err == nil && version > RecordSchemaVersion {
 		err = futureSchema("record.db", version, RecordSchemaVersion)
 	}
 	if err != nil {
 		_ = db.Close()
+		unlock()
 		return nil, err
 	}
-	return &Reader{db, version, limits}, nil
+	return &Reader{db, version, limits, unlock}, nil
 }
 
-func (reader *Reader) Close() error { return reader.db.Close() }
+func (reader *Reader) Close() error {
+	err := reader.db.Close()
+	reader.unlock()
+	return err
+}
 
 // CheckoutProjectID is the hook path: native path normalization and one indexed
 // read, never Git. Only an unregistered checkout may need ResolveProject.

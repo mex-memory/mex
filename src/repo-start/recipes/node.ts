@@ -42,6 +42,18 @@ export function scriptCommand(manager: Manager, script: string, pkg: Package | u
   }
 }
 
+/**
+ * The manifest key a workspace command selects its package by, when that is the
+ * package's declared name: pnpm, yarn and bun filter by `name`, so a rename leaves
+ * the command selecting nothing. npm's `--workspace` names the folder, which the
+ * script check's file already pins. `declared` is the manifest's `name` as read now;
+ * a name that was only inferred from the folder has no key to check.
+ */
+export function selectorTarget(manager: Manager | null | undefined, pkg: Package | undefined, declared: unknown): { file: string; pointer: string } | undefined {
+  if (!pkg?.path || pkg.kind !== "node" || !manager || manager === "npm" || typeof declared !== "string" || declared !== pkg.name) return undefined;
+  return { file: `${pkg.path}/package.json`, pointer: pointer("name") };
+}
+
 /** Whether a folder path matches a workspace glob (`**` any depth, `*` one segment). */
 export function globMatcher(pattern: string): (path: string) => boolean {
   const clean = pattern.replace(/^\.\//u, "").replace(/\/+$/u, "");
@@ -82,6 +94,32 @@ export function buildOrder(packages: Array<{ path: string; name: string; deps: s
   return order;
 }
 
+/** Recognize only lists of print/exit commands. A redirect to a file, a
+ * substitution, a pipe or an unfamiliar shell construct may do real work. */
+export function onlyPrints(body: string): boolean {
+  if (!body.trim() || body.length > 4096 || /[$][(]|\x60/u.test(body)) return false;
+  const plain = body.replace(/'[^'\n]*'|"(?:[^"\\\n]|\\.)*"/gu, "word").replace(/\s1?>&2(?=\s|;|$)/gu, " ");
+  const commands = plain.trim().replace(/;$/u, "").split(/&&|\|\||[;\n]/u);
+  return commands.every(command => !/['"\\|&<>#()]/u.test(command)
+    && /^(?:echo|printf|true|false|:|exit)(?:\s|$)/u.test(command.trim()));
+}
+
+// Optional workspaces sometimes skip a script when their sources aren't
+// checked out. Never resolve a symlink or interpret an arbitrary shell path.
+const SOURCE_GUARD = /^(?:if\s+)?\[\s+-(?:d|e)\s+(?:\.\/)?(src|source|tests?|specs?|__tests__)\/?\s+\]\s*(?:;\s*then\s+[^;]+;\s*else\s+(.+?)\s*;\s*fi|&&\s*[^|]+\|\|\s*(.+))$/u;
+
+function doesWork(scripts: Record<string, unknown>, name: string, files: RepoFiles, folder: string): boolean {
+  const text = (key: string) => typeof scripts[key] === "string" ? (scripts[key] as string).trim() : "";
+  if (name === "test" && /^(?:vitest|jest)\s+(?:run\s+)?--passWithNoTests(?:=true)?$/u.test(text(name))) return false;
+  return !!text(name) && [`pre${name}`, name, `post${name}`].some(key => {
+    const body = text(key);
+    if (!body || onlyPrints(body)) return false;
+    const skip = body.length <= 4096 && SOURCE_GUARD.exec(body);
+    if (skip && onlyPrints(skip[2] ?? skip[3]!)) return files.isDirectory(folder ? folder + "/" + skip[1] : skip[1]!);
+    return true;
+  });
+}
+
 export function readNode(files: RepoFiles): NodeScan {
   const root = files.json("package.json");
   const { manager, lockfiles } = managerOf(files, root);
@@ -113,16 +151,18 @@ export function readNode(files: RepoFiles): NodeScan {
     if (!scripts) continue;
     const file = path ? `${path}/package.json` : "package.json";
     for (const [purpose, names] of SCRIPT_PURPOSES) {
-      const script = names.find(name => typeof scripts[name] === "string" && (scripts[name] as string).trim() !== "");
+      // `echo 'no tests'` is a placeholder, not a test command to recommend.
+      const script = names.find(name => doesWork(scripts, name, files, path));
       if (!script) continue;
       const command = scriptCommand(manager, script, packages[index]);
       const at = pointer("scripts", script);
+      const selector = selectorTarget(manager, packages[index], manifest.name);
       found.push({
         purpose, package: path, command, source: "config", local: "yes", origin: { file, pointer: at },
         match: `script:${path}:${script}`,
         checks: [
-          { kind: "key", role: "complete", target: { file, pointer: at } },
-          { kind: "command", role: "supporting", target: { run: command, file, pointer: at } },
+          { kind: "command", role: "complete", target: { run: command, file, pointer: at, checkScript: true } },
+          ...(selector ? [{ kind: "key" as const, role: "supporting" as const, target: selector }] : []),
         ],
       });
     }

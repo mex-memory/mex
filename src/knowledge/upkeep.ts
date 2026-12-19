@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EntryIdSchema, isLearnedEntry, KnowledgeError, type KnowledgeEntry } from "./entry.js";
+import { EntryIdSchema, isLearnedEntry, supportingLiteral, KnowledgeError, type KnowledgeEntry } from "./entry.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { recordVerified } from "./gate.js";
 import { openHooksReadOnly, openRecord, type RecordReader, type RecordWriter } from "../record/index.js";
@@ -7,6 +7,7 @@ import { shortHash } from "../record/project.js";
 import { isAgentCaller } from "../repo-start/caller.js";
 import { expand } from "./store.js";
 import { ruleUseLedger } from "../learn-deeper/rule-use.js";
+import { recordReviewAnswer } from "../review/answers.js";
 
 const DAY = 86_400_000;
 export const UNANCHORED_MAX_MS = 90 * DAY;
@@ -53,14 +54,16 @@ export function stageAgeReview(writer: RecordWriter, project: string, target: Om
   stageUpkeep(writer, project, { ...target, kind: "age" }, "This rule has gone 90 days without verification.", `${target.entryHash}\n${verified}`, at);
 }
 
-export function upkeepAction(action: "restore" | "verify", id: string, options: KnowledgeOptions, at = Date.now()): void {
+export function upkeepAction(action: "restore" | "verify", id: string, options: KnowledgeOptions, at = Date.now(), validate?: (writer: RecordWriter) => void): string {
   if (isAgentCaller(options.env)) throw new KnowledgeError("INVALID_OPTION", "A person must make this Review decision.");
   const project = knowledgeProject(options);
-  const { entry } = expand(id, options);
+  const { entry, level } = expand(id, options);
   if (!isLearnedEntry(entry.mex)) throw new KnowledgeError("INVALID_OPTION", "This is not a learned rule.");
+  const key = `${project.projectId}:${level === "team" ? "team" : "onlyYou"}:${id}`;
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
+    validate?.(writer);
     if (action === "restore") {
       if (writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, noiseKey(id)).changes === 0) {
         throw new KnowledgeError("NOT_FOUND", "This rule's speed bump is already on.");
@@ -74,7 +77,10 @@ export function upkeepAction(action: "restore" | "verify", id: string, options: 
       writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, reportHoldKey(project.root, id));
       dismiss(writer, project.projectId, "report", id);
     }
+    recordReviewAnswer(writer, project.projectId, `upkeep.${action}.${id}`, at,
+      action === "restore" ? "Restored" : "Verified", entry.mex.one_line, key);
     writer.db.exec("COMMIT");
+    return key;
   } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
   finally { writer.close(); }
 }
@@ -82,9 +88,10 @@ export function upkeepAction(action: "restore" | "verify", id: string, options: 
 export function unanchored(entry: KnowledgeEntry): boolean {
   return !entry.mex.checks.some(check => {
     switch (check.kind) {
-      case "fixture": case "pattern": case "symbol": case "quote": case "until": case "key": case "value": case "command": case "section": case "relation": return true;
+      case "pattern": return !supportingLiteral(check);
+      case "fixture": case "symbol": case "quote": case "until": case "key": case "value": case "command": case "section": case "relation": return true;
       case "source": return "file" in check.target;
-      case "scope": return check.target.glob !== "**";
+      case "scope": return false; // Matching a path says nothing about a rule’s continued validity.
       default: return false;
     }
   });

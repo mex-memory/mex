@@ -60,6 +60,38 @@ func fixtureCheck(c Check, when []entries.Trigger) CheckResult {
 	return CheckResult{Status: Pass, Now: true}
 }
 
+// A literal scope depends on file presence, not file contents. Read this
+// once for the verdict and its cache key, even with a lagging file index.
+func (ev *Evaluator) literalScopeState(glob string) Status {
+	if !safeRelative(glob) || strings.ContainsAny(glob, "*?[]{}") {
+		return ""
+	}
+	if status, ok := ev.scopeFiles[glob]; ok {
+		return status
+	}
+	var err error
+	if ev.files.root == nil {
+		err = ev.files.read(glob).err
+	} else {
+		var info os.FileInfo
+		info, err = ev.files.root.Stat(glob)
+		if err == nil && !info.Mode().IsRegular() {
+			err = errMissing
+		}
+	}
+	status := Pass
+	if errors.Is(err, os.ErrNotExist) || errors.Is(err, errMissing) {
+		status = Gone
+	} else if err != nil {
+		status = Floor
+	}
+	if ev.scopeFiles == nil {
+		ev.scopeFiles = make(map[string]Status)
+	}
+	ev.scopeFiles[glob] = status
+	return status
+}
+
 func (ev *Evaluator) scopeCheck(c Check) CheckResult {
 	if ev.deliveryScopes != nil {
 		if ev.deliveryScopes[str(c.Target, "glob")] {
@@ -69,10 +101,12 @@ func (ev *Evaluator) scopeCheck(c Check) CheckResult {
 	}
 	// An exact file is checked on disk: a rename or delete must not wait for the
 	// file index to catch up, or recall and the check stage hold a stale rule.
-	if glob := str(c.Target, "glob"); safeRelative(glob) && !strings.ContainsAny(glob, "*?[]{}") {
-		if r := ev.files.read(glob); errors.Is(r.err, errMissing) {
-			return CheckResult{Status: Gone, Reason: glob + " no longer exists", Now: 0}
-		}
+	glob := str(c.Target, "glob")
+	switch ev.literalScopeState(glob) {
+	case Gone:
+		return CheckResult{Status: Gone, Reason: glob + " no longer exists", Now: 0}
+	case Floor:
+		return CheckResult{Status: Floor, Reason: glob + " can't be checked"}
 	}
 	ix, ok := ev.index.(interface {
 		PathsMatching(string, int) ([]string, bool, error)

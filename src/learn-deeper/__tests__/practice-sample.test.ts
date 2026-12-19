@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { SourceError } from "../forge.js";
+import { SourceError, Stopped } from "../forge.js";
+import { emptyHarvestEvidence } from "../harvest/estimate.js";
+import { practiceClient } from "../harvest/index.js";
 import { fetchPracticeSample, PRACTICE_COMMIT_CAP, PRACTICE_FILE_CAP } from "../practice-sample.js";
 
 const until = "2026-06-01T00:00:00.000Z";
@@ -48,6 +50,29 @@ function graphql(queries: string[]) {
 }
 
 describe("practice sample", () => {
+  it("checks recent merges only within the harvest request budget and active run", async () => {
+    const source = { ...repo, host: "github.com" as const };
+    const plan = { id: "current", source, requestBudget: 3 };
+    const cursor = { sources: {}, run: { id: plan.id, requests: 2, evidence: emptyHarvestEvidence } };
+    let opens = 0;
+    const open = async () => {
+      opens++;
+      return { repo: source, anonymous: false, get: async () => undefined, graphql: async () => ({ ok: true }) };
+    };
+    await expect(practiceClient({ ...plan, id: "other" }, cursor, open)).resolves.toBeUndefined();
+    await expect(practiceClient(plan, cursor, open, AbortSignal.abort())).rejects.toBeInstanceOf(Stopped);
+    const client = await practiceClient(plan, cursor, open);
+    await expect(client!.graphql("query", {})).resolves.toEqual({ ok: true });
+    await expect(client!.graphql("query", {})).rejects.toBeInstanceOf(SourceError);
+    await expect(practiceClient(plan, cursor, open)).resolves.toBeUndefined();
+    expect(opens).toBe(1);
+    expect(cursor.run.requests).toBe(plan.requestBudget);
+    cursor.run.requests = 10_001;
+    const continued = await practiceClient({ ...plan, requestBudget: "unlimited" }, cursor, open);
+    await expect(continued!.graphql("query", {})).resolves.toEqual({ ok: true });
+    expect(cursor.run.requests).toBe(10_002);
+  });
+
   it("keeps a bot, drops a merge at the window end, and does not call a model", async () => {
     const queries: string[] = [];
     const sample = await fetchPracticeSample(graphql(queries), repo, until);
@@ -57,6 +82,39 @@ describe("practice sample", () => {
     expect(sample?.find(item => item.number === 2)?.addedFiles).toEqual([".changelog/12.fixed"]);
     expect(sample?.some(item => item.number === 3)).toBe(false);
     expect(queries.some(query => query.includes("PracticeDetail"))).toBe(true);
+  });
+
+  it("reads past four search pages, 48 calls and the first pages of merge files and commits", async () => {
+    let calls = 0;
+    const mergedAt = "2026-05-31T10:00:00Z";
+    const sample = await fetchPracticeSample(async (query, variables) => {
+      calls++;
+      if (query.includes("PracticeCount")) return { search: { issueCount: 500 } };
+      if (query.includes("PracticePage")) {
+        const page = Number(variables.cursor);
+        return { search: { pageInfo: { hasNextPage: page < 4, endCursor: String(page + 1) },
+          nodes: Array.from({ length: 100 }, (_, index) => ({ number: page * 100 + index + 1, mergedAt })) } };
+      }
+      if (query.includes("PracticeConnection")) {
+        const files = query.includes("files(first:");
+        expect(variables.after).toBe(files ? "filepage" : "commitpage");
+        const page = { totalCount: files ? 3 : 2, pageInfo: { hasNextPage: false },
+          nodes: files ? [{ path: "extra.md", changeType: "ADDED" }] : [{ commit: { messageHeadline: "fix: later" } }] };
+        return { repository: { pullRequest: { [files ? "files" : "commits"]: page } } };
+      }
+      const repository: Record<string, unknown> = {};
+      for (const [_, id] of query.matchAll(/pullRequest\(number: (\d+)\)/gu)) {
+        const first = row(Number(id), mergedAt);
+        repository["n" + id] = { ...first,
+          files: { ...first.files, totalCount: 3, pageInfo: { hasNextPage: true, endCursor: "filepage" } },
+          commits: { ...first.commits, totalCount: 2, pageInfo: { hasNextPage: true, endCursor: "commitpage" } } };
+      }
+      return { repository };
+    }, repo, until);
+    expect(calls).toBeGreaterThan(48);
+    expect(sample).toHaveLength(100);
+    expect(sample?.[0]).toMatchObject({ number: 500, filesTruncated: false, commitsTruncated: false,
+      addedFiles: [".changelog/12.fixed", "extra.md"], commits: ["fix: thing", "fix: later"] });
   });
 
   it("returns nothing when the window is still paging or the host is not GitHub", async () => {
@@ -73,7 +131,7 @@ describe("practice sample", () => {
     expect(used).toBe(false);
   });
 
-  it("does not sample a window too large to read, and halves a query the host refuses", async () => {
+  it("rejects an incomplete response and halves a query the host refuses", async () => {
     const huge: string[] = [];
     expect(await fetchPracticeSample(async query => {
       huge.push(query);

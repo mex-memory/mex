@@ -115,12 +115,12 @@ it("keeps contributor docs the raw bound would drop when their quote still fits"
   // These numbers are the uncalibrated quote of the two decision sections alone.
   // The raw bound used to stop there and leave the contributor file out.
   const decisionOnly = { estimate: 49_688, ceiling: 74_532 };
-  const plan: HarvestPlan = {
+  const plan = {
     checkout, head, defaultHead: head, id: "fixture", source: { host: "github.com", slug: "example/transport" },
     agent: "codex", since: "2026-01-01T00:00:00.000Z", until: at, mode: "backfill",
     budget: 92_000, requestBudget: 0, gaps: [], ...decisionOnly,
     inventory: { bands: [], hotPaths: [], revertLinks: {}, local: { revert: [], cause: [], adr: [{ id: adr, at }], doc: [{ id: doc, at }] } },
-  };
+  } satisfies HarvestPlan;
   const kept = await harvestBatch(plan, undefined, { tree });
   const ids = [
     `doc:${adr}#considered-options`, `doc:${adr}#decision`,
@@ -180,12 +180,12 @@ it("includes evidence the quote can afford when the raw bound cannot, and the ra
   const tree = new PinnedTree(checkout, head, new Map([[path, head]]));
   vi.spyOn(tree, "lastChanged").mockResolvedValue(at);
   vi.spyOn(tree, "read").mockImplementation(async file => file === path ? body : undefined);
-  const plan: HarvestPlan = {
+  const plan = {
     checkout, head, defaultHead: head, id: "sections", source: { host: "github.com", slug: "example/transport" },
     agent: "codex", since: "2026-01-01T00:00:00.000Z", until: at, mode: "backfill",
     budget: 960_000, requestBudget: 0, gaps: [], estimate: 1, ceiling: 1,
     inventory: { bands: [], hotPaths: [], revertLinks: {}, local: { revert: [], cause: [], adr: [], doc: [{ id: path, at }] } },
-  };
+  } satisfies HarvestPlan;
   const full = await harvestBatch(plan, undefined, { tree });
   const quote = estimateCensus(censusFor(full.candidates, tree), "codex").total;
   const raw = projectHarvestSpend(full.cursor.run!.evidence, "codex");

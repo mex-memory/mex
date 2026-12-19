@@ -11,6 +11,35 @@ func (e *Entry) Learned() bool {
 	return e.Source.Producer == "learn-deeper" || LearnedID(e.ID)
 }
 
+// ReviewQualifier distinguishes historical review guidance from a
+// behavioral check. Keep this in the rendered text, not the saved claim.
+func (e *Entry) ReviewQualifier() string {
+	if !e.Learned() || e.Source.Type != "review" || e.RecentDecision() {
+		return ""
+	}
+	scope := false
+	for _, c := range e.Checks {
+		switch c.Kind {
+		case "scope":
+			scope = true
+		case "pattern":
+			if c.Role != "supporting" || c.Target["match"] != "literal" || c.Target["expect"] != "exact" {
+				return ""
+			}
+		case "source":
+			if url, _ := c.Target["url"].(string); url == "" {
+				return ""
+			}
+		default:
+			return ""
+		}
+	}
+	if !scope {
+		return ""
+	}
+	return "Review guidance (behavior unverified): "
+}
+
 func (e *Entry) LearnedTrial() bool {
 	return e.Learned() && strings.HasPrefix(e.Source.Label, "Learned, trial. ")
 }

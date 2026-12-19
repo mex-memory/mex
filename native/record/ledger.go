@@ -24,6 +24,7 @@ type LeverObservation struct {
 	TokensRemoved int    `json:"tokens_removed"`
 	TokensAdded   int    `json:"tokens_added,omitempty"`
 	HookMS        int64  `json:"hook_ms"`
+	OriginalBytes int    `json:"original_bytes,omitempty"`
 }
 
 // LedgerTerm covers savings with the same carry length. The unsuffixed lever
@@ -78,7 +79,7 @@ func (hooks *Hooks) RecordLeverObservation(session Session, key string, at time.
 	if hooks.counterOnly || !leverForHost(o.Lever, session.Agent) || o.Lever == LeverCompaction ||
 		(o.Kind != "saving" && o.Kind != "refetch" && o.Kind != "denial") ||
 		o.TokensRemoved < 0 || o.TokensRemoved > 8<<20 || o.TokensAdded < 0 || o.TokensAdded > 8<<20 ||
-		o.HookMS < 0 || o.HookMS > 60_000 {
+		o.HookMS < 0 || o.HookMS > 60_000 || o.OriginalBytes < 0 {
 		return errors.New("invalid lever observation")
 	}
 	detail, err := json.Marshal(o)

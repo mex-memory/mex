@@ -6,7 +6,8 @@ import { buildIndex } from "../file-index/build.js";
 import { globToRegExp } from "../file-index/glob.js";
 import { openIndex } from "../file-index/read.js";
 import { indexDirectory } from "../file-index/store.js";
-import { registerLiterals } from "../knowledge/check.js";
+import { currentVerdicts, registerLiterals } from "../knowledge/check.js";
+import { knowledgeProject } from "../knowledge/context.js";
 import { isLearnedEntry, parseEntry, serializeEntry } from "../knowledge/entry.js";
 import { isMirrorRule } from "../knowledge/folder-mirror.js";
 import { isPackageNotice } from "../knowledge/package-notice.js";
@@ -17,6 +18,7 @@ import { learnedRefused, learnedRefusalKey, learnedWaitingKey } from "../knowled
 import { readNotes, snapshotNotes } from "../knowledge/personal-store.js";
 import { producerEntryId } from "../knowledge/producers.js";
 import { claimHash, retiredClaimHashes, tombstone } from "../knowledge/state.js";
+import { teamClaims } from "../knowledge/team.js";
 import { ModelWaitError, type runModel } from "../model-runner/index.js";
 import { modelAgent } from "../model-runner/agents.js";
 import { isModelLaunchError, ModelRunError } from "../model-runner/errors.js";
@@ -26,12 +28,14 @@ import type { RecordWriter } from "../record/index.js";
 import type { BatchContext } from "../record/jobs.js";
 import { learningRunPrefix, UNPARSED_REPLY } from "../record/learning-rows.js";
 import { shortHash } from "../record/project.js";
-import { activityFor, saveActivity, sourceSubject, stageOfCall, type DeepActivity, type Subject } from "./activity.js";
+import { activityFor, noteDeepRules, saveActivity, saveDeepRules, sourceSubject, stageOfCall, type DeepActivity, type DeepRule, type Subject } from "./activity.js";
 import { rememberNote, rememberObservationLinks, rememberObservations, rememberSetting } from "./cancel.js";
 import { coverageKey, knownHotPaths, learningProof, makeNoteProof, noteKey, readTeamCoverage, recentProofSources, saveSourceReads, sourceRead, type SourceRef } from "./coverage.js";
 import { dispositionKey, mergeDispositions, readDispositions, type CandidateDisposition } from "./dispositions.js";
 import { partitionKnownNames, scanForTree } from "./known-names.js";
 import { recordPublicationDrops, recordUnknownNames } from "./publication-drops.js";
+import { planMaintenance } from "./maintenance.js";
+import { contradicts, withOptionalWatches, withReviewedTargets, type RecordedChecks } from "./maintenance-targets.js";
 import { withCommandEvidence, withGuideEvidence, withVersionEvidence } from "./instruction-evidence.js";
 import { repositoryNameLookup, rewriteRepositoryNames } from "./repository-names.js";
 import type { WriterModel } from "./entries.js";
@@ -39,7 +43,7 @@ import { Stopped } from "./forge.js";
 import { revision, type PinnedTree } from "./git.js";
 import { candidateSignal, mergeGapLines } from "./harvest/evidence.js";
 import { censusQuote, PATTERNS_PER_BATCH, packDocumentSources } from "./harvest/estimate.js";
-import { fillReviewBatch, finishRecentPulls, harvestBatch } from "./harvest/index.js";
+import { fillReviewBatch, finishRecentPulls, practiceClient, harvestBatch } from "./harvest/index.js";
 import { resolveRecentPaths } from "./recent-paths.js";
 import { groundedRecent } from "./recent-grounding.js";
 import { parseRecent, recentDiagnosis, recentInput, recentRepairPrompt, RECENT_SETTING, type RecentPull } from "./recent-decisions.js";
@@ -61,7 +65,7 @@ import { localFix } from "./draft-evidence.js";
 import { supportsEarlyRule } from "./early-replacement.js";
 import { localChoices } from "./local-choice.js";
 import { qualifyReviewDrafts, reviewTargets, type ReviewTarget } from "./review-target.js";
-import { observationCutoff, readObservations, saveObservations, supportObservations, type StoredObservation } from "./observations.js";
+import { observationCutoff, observationPage, readObservations, saveObservations, supportObservations, type StoredObservation } from "./observations.js";
 import { LEARN_KIND, promptEstimate, reviewWindow, type LearningPlan } from "./plan.js";
 import { chunkCandidates, REUSED_READ, REVIEW_FILL_PROGRESS, reviewFillGroup, screenMetaKey, ScreenReviewChanged, takeScreenRead, type ScreenTake } from "./screen-read.js";
 import { promptText, type PromptParts } from "./prompt-parts.js";
@@ -110,6 +114,7 @@ export const PipelineState = z.object({
     z.literal(DECISION_FIDELITY_VERSION), z.literal(COMPLETE_RECENT_VERSION), z.literal(RECENT_GROUNDING_VERSION), z.literal(RECENT_REVERT_VERSION),
     z.literal(CONDITIONAL_CHOICE_VERSION), z.literal(REVIEW_TARGET_VERSION), z.literal(DOCUMENT_EVIDENCE_VERSION), z.literal(DOCUMENT_CONTEXT_VERSION)]),
   phase: Phase, cursor: z.unknown().optional(),
+  observationCursor: z.object({ at: z.string().max(64), id: z.string().max(128) }).optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
   early: z.boolean(), batches: z.number().int().nonnegative(), written: z.number().int().nonnegative(),
   counts: z.record(z.string().max(64), z.number().finite().nonnegative()),
@@ -140,6 +145,7 @@ export interface PipelineDeps {
   now: () => number;
   /** Forge access for the harvest; undefined for local-only runs. */
   client?: HarvestDeps["client"];
+  openPracticeClient?: () => Promise<HarvestDeps["client"]>;
   lookupRepository?: (slug: string) => Promise<string | null>;
   knownPaths?: HarvestDeps["knownPaths"];
   savedChange?: HarvestDeps["savedChange"];
@@ -165,12 +171,16 @@ export interface PipelineInput {
 }
 
 const key = (job: { id: string }, name: string) => learningRunPrefix(job.id) + name;
+// Preserve the original stage keys on page one. Later pages each get their
+// own model replies and publication receipt so a replay cannot repeat work.
+const windowName = (written: number) => written ? "window." + written : "window";
+
 export function publishedBatch(reader: Pick<RecordWriter, "setting">, job: Context["job"]): boolean {
   if (!job.checkpoint || !job.project_id) return false;
   const parsed = PipelineState.safeParse(JSON.parse(job.checkpoint).v2);
   if (!parsed.success) return false;
   const { phase, early } = parsed.data;
-  const name = phase === "write" ? "window" : phase === "triage" && !early ? "early" : undefined;
+  const name = phase === "write" ? windowName(parsed.data.written) : phase === "triage" && !early ? "early" : undefined;
   return !!name && !!reader.setting(job.project_id, key(job, name + ".done"));
 }
 
@@ -249,6 +259,7 @@ function updateActivity(input: PipelineInput, item?: Subject, result?: string): 
       const { stage, startedAt, subject, title } = first;
       activity.current = active.length === 1 ? { startedAt, subject, title }
         : { startedAt, subject: `${active.length} ${stage === 1 ? "source" : "rule"} batches` };
+      if (active.length > 1) activity.source = { subject, title };
     }
     saveActivity(context, activity);
   } catch { /* Observing a job cannot hold up the job. */ }
@@ -321,7 +332,8 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
   const estimate = promptEstimate(prompt, plan.agent, role === "cheap" ? 0 : rules);
   // Procedure naming is a trial on the automatic allowance, not part of the consented quote.
   const procedure = name.startsWith("procedure.");
-  const fits = () => tokenCount(estimate) <= plan.ceiling - recordedModelSpend(writer, job.id, undefined, true);
+  const fits = () => plan.ceiling === "unlimited"
+    || tokenCount(estimate) <= plan.ceiling - recordedModelSpend(writer, job.id, undefined, true);
   if (!weekly && !procedure && !fits()) throw new ModelWaitError("cap", CEILING_WAIT);
   if (weekly && sessionsActive(writer, deps.now())) throw new AgentActive();
   const before = Number(writer.db.prepare("SELECT max(id) id FROM model_batches WHERE job_id=?").get(job.id)?.id ?? 0);
@@ -426,6 +438,38 @@ function citedEvidence(sources: readonly Candidate[]): string {
 }
 
 /**
+ * The entries an optional watch must agree with, chosen as the gate chooses them
+ * when it saves the rule. An entry's own earlier copy, the note it replaces and an
+ * entry whose code has already changed don't count, so a stale watch can't keep a
+ * new rule from getting one. Hints hold no checks. Entries are read once, and only
+ * after a watch was added. Verdicts are read only after a mismatch.
+ */
+function recordedChecks({ context, plan }: PipelineInput, proposals: readonly Proposal[]): RecordedChecks {
+  const options = { projectPath: plan.checkout, home: context.writer.location.home };
+  const read = () => {
+    const project = knowledgeProject(options);
+    const entries = [
+      ...[...readNotes(project.location.home, project.projectId).files.values()].map(raw => ({ level: "personal", mex: parseEntry(raw).mex })),
+      ...teamClaims(project.root).entries.map(({ mex }) => ({ level: "team", mex })),
+    ].filter(({ mex }) => mex.status === "active" && !project.retired.has(mex.id));
+    return { project, entries };
+  };
+  let held: ReturnType<typeof read> | undefined;
+  let verdicts: ReturnType<typeof currentVerdicts>;
+  return (i, added) => {
+    const { project, entries } = held ??= read();
+    const proposal = proposals[i]!, own = proposal.id ?? producerEntryId(proposal.producer, proposal.key);
+    const different = entries.filter(({ level, mex }) => mex.id !== own && !(level === "personal" && mex.id === proposal.replaces)
+      && mex.checks.some(other => added.some(check => contradicts(check, other))));
+    if (!different.length) return [];
+    // An unknown verdict still counts as a conflict.
+    verdicts ??= currentVerdicts(options, project) ?? new Map();
+    return different.filter(({ level, mex }) => !["changed", "broken"].includes(verdicts!.get(`${level}/${mex.id}`) ?? "unknown"))
+      .flatMap(({ mex }) => mex.checks);
+  };
+}
+
+/**
  * Every learned entry is screened here, before it is saved. Docs, the norm
  * writer, pattern proof, the gate, and triage publish through publishDrafts.
  * Recent decisions publish through publishRecent. Procedures publish through
@@ -434,7 +478,8 @@ function citedEvidence(sources: readonly Candidate[]): string {
  */
 async function withPublicationChecks<T>(input: PipelineInput, proposals: readonly Proposal[], areas: readonly string[],
   run: (checked: PublicationChecks, kept: Proposal[], nameDrops: NameDrop[]) => Promise<T>,
-  extra?: (proposal: Proposal) => string | undefined): Promise<T> {
+  extra?: (proposal: Proposal) => string | undefined,
+  reviewed?: (proposal: Proposal) => readonly Candidate[] | undefined): Promise<T> {
   const { deps, context, plan } = input;
   const known = new Map<Proposal, ReadonlySet<string>>();
   const originals = new Map<Proposal, Proposal>();
@@ -480,8 +525,10 @@ async function withPublicationChecks<T>(input: PipelineInput, proposals: readonl
     }
     if (witnesses.every(witness => witness.left === 0)) break;
   }
+  const maintenance = planMaintenance(deps.tree, kept);
+  for (const path of maintenance.paths) wanted.add(path);
   const literals = checks.flatMap(check => check.kind === "pattern" && check.target.match === "literal" ? [check.target.pattern] : []);
-  return deps.tree.withPatternCheckTree(context.writer.location.home, context.job.id, [...wanted], maxFiles, async (checkTree, _staged, unreadRules) => {
+  return deps.tree.withPatternCheckTree(context.writer.location.home, context.job.id, [...wanted], maxFiles, async (checkTree, staged, unreadRules) => {
     if (unreadRules.length) input.gaps.add("Some rule files could not be read for duplicate checks.");
     const recordDirectory = join(checkTree, ".mex");
     const projectId = "f-" + shortHash(checkTree);
@@ -489,7 +536,18 @@ async function withPublicationChecks<T>(input: PipelineInput, proposals: readonl
     registerLiterals(recordDirectory, projectId, literals);
     await buildIndex({ root: checkTree, projectId, recordDirectory, workers: 0 });
     const checked = guardEvidence ? withCommandEvidence(kept, checkTree) : kept;
-    return run({ checkTree, checkIndex: { projectId, recordDirectory } }, checked, screened.dropped);
+    const index = { checkout: checkTree, projectId, recordDirectory };
+    const recorded = recordedChecks(input, checked);
+    let maintained = withOptionalWatches(checked, () => maintenance.apply(checked, staged, index), recorded);
+    if (reviewed) {
+      // Every step since screening keeps the order, so a position still names the original proposal.
+      const sources = (i: number) => {
+        const proposal = screened.kept[i]!;
+        return reviewed(originals.get(proposal) ?? proposal);
+      };
+      maintained = await withReviewedTargets(maintained, sources, staged, index, recorded);
+    }
+    return run({ checkTree, checkIndex: { projectId, recordDirectory } }, maintained, screened.dropped);
   });
 }
 
@@ -627,6 +685,8 @@ async function writeProcedure(input: PipelineInput, project: string, index: numb
   const reply = await call(input, name, promptText(procedurePrompt), "cheap", 0, fixedOf(procedurePrompt));
   const proposal = procedureProposal(sample, reply.text, reply.model, plan);
   if (!proposal) return 0;
+  const text = proposal.oneLine ?? proposal.text;
+  noteDeepRules(context, [{ id, text, status: "checking" }]);
   let count = 0;
   await withPublicationChecks(input, [proposal], sample.paths, async (checked, kept, nameDrops) => propose(kept, {
     projectPath: plan.checkout, home: context.writer.location.home, ...checked,
@@ -639,6 +699,9 @@ async function writeProcedure(input: PipelineInput, project: string, index: numb
       recordUnknownNames(gate, project, context.job.id, nameDrops);
       if (nameDrops.length) add(input.state.counts, "producer-dropped.unknown-name", nameDrops.length);
       recordPublicationDrops(gate, project, context.job.id, kept, results);
+      saveDeepRules({ writer: gate, job: context.job }, accepted.length
+        ? [{ id, text, status: "question", entryId: accepted[0]!.entryId }]
+        : [{ id, text, status: "dropped", reason: "Couldn’t save it as a rule." }]);
       const set = gate.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
       for (const item of accepted) {
         const rows = reviewRows(gate, project, context.job.id);
@@ -677,7 +740,8 @@ function saveChecked(input: PipelineInput, items: readonly Observation[]): void 
   db.exec("BEGIN IMMEDIATE");
   try {
     ensureOwner(input);
-    rememberObservations(input.context.writer, input.context.job, saveObservations(db, project, items, cutoff(input)));
+    const fullRun = !input.weekly && input.plan.ceiling === "unlimited" ? input.context.job.id : undefined;
+    rememberObservations(input.context.writer, input.context.job, saveObservations(db, project, items, cutoff(input), fullRun));
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -685,9 +749,14 @@ function saveChecked(input: PipelineInput, items: readonly Observation[]): void 
   }
 }
 
-function allCandidates(context: Context, state: PipelineState): Candidate[] {
+function readCandidates(context: Context, state: PipelineState, pageSources?: ReadonlySet<string>): Candidate[] {
   const candidates = new Map<string, Candidate>();
-  for (let i = 0; i < state.chunks; i++) for (const value of load<Candidate[]>(context, "cand." + i) ?? []) candidates.set(value.id, value);
+  for (let i = 0; i < state.chunks; i++) for (const value of load<Candidate[]>(context, "cand." + i) ?? []) {
+    // Scan the stored chunks one at a time. The writer only needs sources
+    // cited by its current page and the separate, one-time document pass.
+    if (pageSources && !pageSources.has(value.id) && (state.written || value.kind !== "doc")) continue;
+    candidates.set(value.id, value);
+  }
   return [...candidates.values()];
 }
 
@@ -791,7 +860,7 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
   const drafts: Array<Draft & { model: WriterModel }> = [];
   const checkSources = input.state.version >= SOURCE_CHECK_VERSION;
   const decisions = input.state.version >= DECISION_ACTION_VERSION && !input.weekly;
-  const choices = decisions && name === "window" && observations.length
+  const choices = decisions && name !== "early" && observations.length
     ? await localChoices(observations.filter(item => !item.normId), map, input.deps.tree) : undefined;
   const options = { decisions, choices, sources };
   const norms = await runStageCalls(packObservations(observations, prior, legacy, checkSources, options).map((batch, i) => async stageControl => {
@@ -811,10 +880,10 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
     add(counts, "norms", parsed.drafts.length);
     drafts.push(...parsed.drafts.map(draft => ({ ...draft, model: reply.model })));
   }
-  const documents = name === "early" ? [] : candidates.filter(candidate => candidate.kind === "doc" && !candidate.document?.consumerUsage);
+  const documents = name !== "window" ? [] : candidates.filter(candidate => candidate.kind === "doc" && !candidate.document?.consumerUsage);
   const docs = await runStageCalls(packDocumentSources(documents).map((batch, i) => async stageControl => {
     const parts = docsParts(batch, input.state.version >= REPEATED_EVIDENCE_VERSION, input.state.version >= DOCUMENT_EVIDENCE_VERSION);
-    const reply = await call({ ...input, stageControl }, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
+    const reply = await call({ ...input, stageControl, subject: sourceSubject(batch[0], "Contributor docs") }, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
     return { reply, parsed: parseDocs(reply.text, batch, paths, guardEchoes, input.state.version >= REVIEW_TARGET_VERSION,
       input.state.version >= DOCUMENT_EVIDENCE_VERSION) };
   }), modelParallelism(input));
@@ -981,6 +1050,24 @@ async function evaluateDrafts(input: PipelineInput, name: string, counts: Pipeli
   return verdicts;
 }
 
+const gateDropReason: Record<Exclude<GateVerdict, "keep">, string> = {
+  "drop-stale": "The current code contradicts it.",
+  "drop-done": "It describes a change that was already made.",
+  "drop-vague": "It doesn’t say what to do or when.",
+  "drop-tooling": "A tool already checks it.",
+  "drop-generic": "It doesn’t describe a rule specific to this repo.",
+  "drop-duplicate": "An existing rule already covers it.",
+  "drop-no-action": "It doesn’t specify an action.",
+  "drop-default": "It’s already a default for this repo.",
+  "drop-maintainer": "It applies only to maintainers or a personal setup.",
+  "drop-overreach": "It goes beyond what the sources support.",
+  "drop-bundled": "It combines several different actions.",
+};
+
+function ruleUpdate(draft: Draft, status: DeepRule["status"], reason?: string, entryId?: string): DeepRule {
+  return { id: claimHash(draft.entry.claim), text: draft.entry.claim, status, reason, entryId };
+}
+
 type DraftToPublish = { routed: Routed; draft: Draft; earlier?: SavedNorm };
 
 async function publishDrafts(input: PipelineInput, name: string, drafts: DraftToPublish[], counts: PipelineState["counts"],
@@ -992,10 +1079,12 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
     ? await existingKnowledge(deps.tree) : undefined;
   drafts = drafts.filter(({ routed, draft, earlier }) => {
     if (earlier?.refused || retired.has(claimHash(routed.proposal.oneLine ?? "")) || retired.has(claimHash(routed.proposal.text))) {
+      noteDeepRules(context, [ruleUpdate(draft, "dropped", "You previously removed this rule.")]);
       add(counts, "producer-dropped.forgotten");
       return false;
     }
     if (!earlier && known?.(routed.proposal.text, routed.proposal.oneLine ?? draft.entry.claim)) {
+      noteDeepRules(context, [ruleUpdate(draft, "dropped", "An existing rule already covers it.")]);
       add(counts, "producer-dropped.duplicate");
       noteDispositions(context, draft.support.observations.map(({ source }) => ({
         id: source.id, disposition: "duplicate", detail: "drop-duplicate",
@@ -1054,6 +1143,8 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
         reviewers: combined.reviewers.length, proven, status: entry.mex.status,
         route: item.routed.route, signal: combined.pulls.length >= 2 || proven ? "strong" : "weak", link: entry.mex.source.ref });
       saveReviewRows(upsert, project, context.job.id, [...rows.values()]);
+      saveDeepRules({ writer: gate, job: context.job }, [ruleUpdate(item.draft,
+        entry.mex.status === "proposed" ? "question" : "trial", undefined, id)]);
       add(counts, proven ? "proven" : "prose");
       if (item.routed.route === "code-rule" && support.source !== "docs") {
         add(counts, "code-norms");
@@ -1077,8 +1168,10 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
       validate(gate) {
         ensureOwner(input, gate);
         if (gate.setting(project, key(context.job, name + ".done"))) throw new Error("Learning already saved this batch.");
-        const suppressed = new Set(readObservations(gate.db, project, cutoff(input)).filter(item => item.forgotten).map(item => item.id));
-        if (drafts.some(item => item.draft.support.observations.some(observation => suppressed.has(observation.id)))) {
+        // A supporting observation can belong to any page, and can be forgotten
+        // between sending a prompt and publishing the checked answer.
+        const suppressed = gate.db.prepare("SELECT 1 FROM learning_observations WHERE project_id=? AND id=? AND forgotten=1");
+        if (drafts.some(item => item.draft.support.observations.some(observation => suppressed.get(project, observation.id)))) {
           throw new Error("A supporting observation was forgotten while learning.");
         }
         // The note store is sealed for readers by the time the acceptance callback runs.
@@ -1099,6 +1192,28 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
         recordPublicationDrops(gate, project, context.job.id, kept, results);
         for (const result of results) if (result.status === "dropped") add(counts, "producer-dropped." + result.reason);
         if (nameDrops.length) add(counts, "producer-dropped.unknown-name", nameDrops.length);
+        // Screening may drop proposals or replace them with copies. Match by stable ID.
+        const updates: DeepRule[] = [];
+        for (const { proposal } of nameDrops) {
+          const item = byId.get(proposal.id ?? producerEntryId(proposal.producer, proposal.key));
+          if (item) updates.push(ruleUpdate(item.draft, "dropped", "It names something missing from the repo or its sources."));
+        }
+        for (const [index, result] of results.entries()) {
+          const proposal = kept[index]!;
+          const item = byId.get(proposal.id ?? producerEntryId(proposal.producer, proposal.key));
+          if (!item) continue;
+          if (result.status === "dropped") {
+            const reason = result.reason === "duplicate-entry" || result.reason === "duplicate-rule-line" ? "An existing rule already covers it."
+              : result.reason === "check-fails" ? "It didn’t pass the check against the code."
+                : result.reason === "secret" ? "It may contain private text." : "It couldn’t be checked or saved.";
+            updates.push(ruleUpdate(item.draft, "dropped", reason));
+          } else if (result.status === "review") {
+            updates.push(ruleUpdate(item.draft, "question", "It conflicts with another rule."));
+          } else if (result.status === "accepted" && !accepted.some(entry => entry.entryId === result.entryId && entry.change !== "unchanged")) {
+            updates.push(ruleUpdate(item.draft, "dropped", "An existing rule already covers it."));
+          }
+        }
+        saveDeepRules({ writer: gate, job: context.job }, updates);
         add(counts, "saved", saved);
         counts["proven-share"] = (counts["proven-code-norms"] ?? 0) / Math.max(1, counts["code-norms"] ?? 0);
         const set = gate.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
@@ -1108,13 +1223,13 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
   if (proposals.length) await withPublicationChecks(input, proposals, areas, publish, proposal => {
     const item = byProposal.get(proposal);
     return item ? citedEvidence(item.routed.sources) : undefined;
-  });
+  }, proposal => byProposal.get(proposal)?.routed.sources);
   else await publish();
   return saved;
 }
 
 async function writeWindow(input: PipelineInput, state: PipelineState, name: string, candidates: readonly Candidate[],
-  observations: readonly Observation[]): Promise<number> {
+  observations: readonly Observation[], page?: StoredObservation[]): Promise<number> {
   const saved = load<{ saved: number; counts: PipelineState["counts"]; gaps: string[] }>(input.context, name + ".done");
   if (saved) {
     state.counts = { ...saved.counts };
@@ -1122,7 +1237,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
     return saved.saved;
   }
   const project = input.context.job.project_id!;
-  const stored = readObservations(input.context.writer.db, project, cutoff(input));
+  const stored = page ?? readObservations(input.context.writer.db, project, cutoff(input));
   const current = new Set(observations.map(observation => observation.id));
   const eligible = stored.filter(item => !item.forgotten && (!item.normId || current.has(item.id)));
   // Early publication reads only the first batch; the full window may
@@ -1141,7 +1256,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const sources = currentSources && writerSources(selected, currentSources, [...input.deps.tree.paths()]);
   const descriptions = state.version >= CONDITIONAL_CHOICE_VERSION ? currentSources : undefined;
   const drafts = await writeDrafts(input, name, counts, selected, candidates, earlier, legacy, sources);
-  const first = !input.weekly && name === "window" && state.version >= DECISION_ACTION_VERSION
+  const first = !input.weekly && name !== "early" && state.version >= DECISION_ACTION_VERSION
     ? new Map(reviewRows(input.context.writer, project, input.context.job.id).map(row => [row.entryId, row.claim])) : undefined;
   const unique = [...new Map(drafts.map(draft => [draft.support.key, draft])).values()];
   const targets = new Map<string, ReviewTarget>();
@@ -1187,7 +1302,11 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
       if (excluded.size) add(counts, "review.skipped-suggestion", excluded.size);
     }
   }
+  noteDeepRules(input.context, unique.map(draft => ruleUpdate(draft, "checking")));
   const proved = await proveDrafts(input, name, counts, unique.filter(draft => !excluded?.has(draft.support.key)), legacy, savedNorms);
+  const provedKeys = new Set(proved.map(({ draft }) => draft.support.key));
+  noteDeepRules(input.context, unique.filter(draft => !provedKeys.has(draft.support.key))
+    .map(draft => ruleUpdate(draft, "dropped", "Couldn’t check it against the available evidence.")));
   const completeQuotes = state.version >= REPEATED_EVIDENCE_VERSION;
   const queue = proved.flatMap(({ draft, proof: checked }) => {
     // An already enforced rule still fails proof even with suggestions off.
@@ -1197,22 +1316,39 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
     // A restored paragraph or scoped case must pass the gate in its own right. An older matching
     // sentence cannot supply permission to publish it or broaden its scope.
     const independent = proof !== ordinary || !!draft.localContext || !!draft.requiresPattern && draft.support.source === "review";
-    if (independent && old) { add(counts, "local-already-known"); return []; }
+    if (independent && old) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "An existing rule already covers it.")]);
+      add(counts, "local-already-known");
+      return [];
+    }
     if (old?.refused) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "You previously removed this rule.")]);
       add(counts, "producer-dropped.forgotten");
       return [];
     }
-    if (old && !draft.support.observations.some(observation => !stored.find(item => item.id === observation.id)?.normId)) return [];
+    if (old && !draft.support.observations.some(observation => !stored.find(item => item.id === observation.id)?.normId)) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "An existing rule already covers it.")]);
+      return [];
+    }
     if (old && draft.support.earlier === old.id && first?.get(old.id) === old.claim && !supportsEarlyRule(old.entry.mex, proof)) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "The evidence supports a different rule.")]);
       add(counts, "support-unrelated");
       return [];
     }
     if (old && input.context.writer.setting(project, learnedWaitingKey(old.id))) draft.support.refused = true;
     const routed = routeEntry(proof, input.plan.origin, draft.model, { completeQuotes });
-    if ("dropped" in routed || draft.requiresPattern && !routed.proven) { add(counts, "proof-dropped"); return []; }
+    if ("dropped" in routed || draft.requiresPattern && !routed.proven) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "dropped" in routed ? routed.dropped : "Couldn’t confirm the code pattern.")]);
+      add(counts, "proof-dropped");
+      return [];
+    }
     const document = draft.support.source === "docs" && state.version >= DOCUMENT_EVIDENCE_VERSION;
     const passages = document ? documentSupport(draft.entry, proof) : undefined;
-    if (document && !passages) { add(counts, "doc-dropped.incomplete-proof"); return []; }
+    if (document && !passages) {
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "The cited documentation doesn’t support the whole rule.")]);
+      add(counts, "doc-dropped.incomplete-proof");
+      return [];
+    }
     const quote = draft.support.source === "docs" && routed.route === "process-rule" ? proof.quotes[0]?.quote : undefined;
     const contexts = sources && !draft.localContext && draft.support.source === "review"
       ? proof.quotes.map(({ id }) => sources.get(id)?.context) : undefined;
@@ -1235,7 +1371,10 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const repairVerdicts = repairs.length
     ? await evaluateDrafts(input, name + ".split", counts, repairs.map(item => item.rule), earlier, legacy)
     : new Map<string, GateVerdict>();
-  const dropNotes = (support: Draft["support"], detail: string) => {
+  const dropNotes = (draft: Draft, detail: Exclude<GateVerdict, "keep"> | "local-unconfirmed") => {
+    const support = draft.support;
+    noteDeepRules(input.context, [ruleUpdate(draft, "dropped",
+      detail === "local-unconfirmed" ? "Couldn’t verify it against the code." : gateDropReason[detail])]);
     noteDispositions(input.context, support.observations.map(({ source }) => ({
       id: source.id, disposition: detail === "drop-duplicate" ? "duplicate" as const : "dropped" as const, detail,
     })));
@@ -1243,14 +1382,15 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const publish = queue.flatMap(item => {
     const verdict = item.old ? "keep" : verdicts.get(item.rule.id);
     if (item.independent && verdict !== "keep") {
-      dropNotes(item.draft.support, verdict ?? "local-unconfirmed");
+      dropNotes(item.draft, verdict ?? "local-unconfirmed");
       return [];
     }
     if (verdict === "drop-bundled") {
-      if (item.target) { dropNotes(item.draft.support, verdict); return []; }
+      if (item.target) { dropNotes(item.draft, verdict); return []; }
       const parts = keptRepairs(bundledDrafts(item.proof, item.draft, item.rule, state.version >= SOURCE_CHECK_VERSION) ?? [],
         repairVerdicts, part => part.rule.id);
-      if (!parts.length) { dropNotes(item.draft.support, verdict); return []; }
+      if (!parts.length) { dropNotes(item.draft, verdict); return []; }
+      noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", "Split into separate rules for review.")]);
       return parts.flatMap(part => {
         const routed = routeEntry(part.proof, input.plan.origin, item.draft.model, {
           completeQuotes, checkPreferences: state.version >= SOURCE_CHECK_VERSION,
@@ -1259,13 +1399,18 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
         return "dropped" in routed ? [] : [{ draft: { ...part.draft, support: part.proof.cluster }, routed }];
       });
     }
-    if (verdict && verdict !== "keep") { dropNotes(item.draft.support, verdict); return []; }
+    if (verdict && verdict !== "keep") { dropNotes(item.draft, verdict); return []; }
     if (item.target && "review" in item.target) add(counts, "target." + item.target.review);
     const routed = routeEntry(item.proof, input.plan.origin, item.draft.model, {
       gateKept: verdict === "keep", completeQuotes, checkPreferences: !item.old && state.version >= SOURCE_CHECK_VERSION,
       reviewSources: sources, descriptions, target: item.target,
     });
-    return "dropped" in routed ? [] : [{ draft: { ...item.draft, support: item.proof.cluster }, routed, earlier: item.old }];
+    if ("dropped" in routed) {
+      noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", routed.dropped)]);
+      return [];
+    }
+    if (item.old) noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", "An existing rule already covers it.")]);
+    return [{ draft: { ...item.draft, support: item.proof.cluster }, routed, earlier: item.old }];
   });
   const number = await publishDrafts(input, name, publish, counts, candidates);
   state.counts = counts;
@@ -1379,6 +1524,9 @@ async function publishRecent(input: PipelineInput, state: PipelineState, recent:
         const kept = active.get(item.id);
         if (!kept) continue;
         const entry = kept.entry, raw = serializeEntry(entry), hash = sourceDigest(raw);
+        if (kept.change !== "unchanged" && gate.setting(project, learnedTrialKey(item.id)) !== "permanent") {
+          saveDeepRules({ writer: gate, job }, [{ id: claimHash(entry.mex.one_line), text: entry.mex.one_line, status: "trial", entryId: item.id }]);
+        }
         const label = entry.mex.source.label;
         // Review can confirm this exact decision by removing the trial label.
         const confirmed = label?.startsWith(LEARNED_TRIAL_LABEL) ? sourceDigest(serializeEntry({ ...entry, mex: {
@@ -1636,14 +1784,14 @@ async function streamHarvest(input: PipelineInput, state: PipelineState): Promis
   }
   const saveRead = () => save(context, streamKey(context.job), { state, gaps: [...input.gaps] } satisfies ReadCheckpoint);
   if (!checkpoint) saveRead();
-  let candidates = allCandidates(context, state);
+  let candidates = readCandidates(context, state);
   const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
   const first = state.triaged;
   const packedKeys = new Set<string>();
   let unpacked = candidates;
   let open: OpenPack = { batch: [], size: 0 };
   let ready: PRUnit[][] = [];
-  const quote = censusQuote(plan.harvest.agent);
+  const quote = plan.harvest.budget === "unlimited" ? undefined : censusQuote(plan.harvest.agent);
   // The first rules still publish before this stream starts. Only sealed packs can
   // be sent early, so the next window can fill the open pack without changing a prompt.
   await sortBatches(input, state, async function* (stopping) {
@@ -1731,7 +1879,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
           reused = taken;
         }
       }
-      const prior = allCandidates(context, state);
+      const prior = readCandidates(context, state);
       const fresh = await readHarvestWindow(input, state, prior, { reused });
       if (state.harvestDone || !input.weekly && !state.early) {
         const candidates = mergeCandidates(prior, fresh);
@@ -1749,7 +1897,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
     case "triage": {
       const units = load<PRUnit[]>(context, "triage.units." + state.triaged);
       if (!units) throw new Error("The run's sources were cleared. Start deep analysis again.");
-      const candidates = allCandidates(context, state);
+      const candidates = readCandidates(context, state);
       const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
       if (modelParallelism(input) > 1 && state.early && state.harvestDone && state.batches - state.triaged > 1) {
         const calls = [];
@@ -1775,20 +1923,32 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
       return result("Sorted " + state.triaged + " batches of source units", saved);
     }
     case "write": {
-      const ids = new Set<string>();
-      for (let i = 0; i < state.triaged; i++) for (const id of load<string[]>(context, "observations." + i) ?? []) ids.add(id);
       const recent = plan.harvest.recentDecisions ? await readRecent(input) : undefined;
       const submission = recentProcess(recent?.process ?? []);
-      if (submission.observations.length) {
-        saveChecked(input, submission.observations);
-        for (const observation of submission.observations) ids.add(observation.id);
+      if (!state.written && submission.observations.length) saveChecked(input, submission.observations);
+      const page = observationPage(context.writer.db, project, cutoff(input), state.observationCursor);
+      const pending = new Map(page.items.map(item => [item.id, item]));
+      const observations: StoredObservation[] = [];
+      const include = (id: string) => {
+        const item = pending.get(id);
+        if (item) { observations.push(item); pending.delete(id); }
+      };
+      for (let i = 0; i < state.triaged && pending.size; i++) {
+        for (const id of load<string[]>(context, "observations." + i) ?? []) include(id);
       }
-      const observations = readObservations(context.writer.db, project, cutoff(input)).filter(item => ids.has(item.id));
-      const candidates = mergeCandidates(allCandidates(context, state), submission.candidates);
-      const saved = await writeWindow(input, state, "window", candidates, observations);
+      for (const observation of submission.observations) include(observation.id);
+      const full = !input.weekly && plan.ceiling === "unlimited";
+      const sources = full ? new Set(page.items.map(item => item.source.id)) : undefined;
+      const candidates = mergeCandidates(readCandidates(context, state, sources), submission.candidates);
+      const saved = await writeWindow(input, state, windowName(state.written), candidates, observations, page.items);
+      state.written++;
+      if (full && page.next) {
+        state.observationCursor = page.next;
+        return result("Checking more rules from the remaining sources", saved);
+      }
+      delete state.observationCursor;
       const decisions = recent ? await publishRecent(input, state, recent) : 0;
       state.phase = "finish";
-      state.written++;
       return result("Checked the learned rules", saved + decisions);
     }
     case "finish": {
@@ -1796,7 +1956,9 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
       // leave a new mirror's practice unchecked until the next learning window.
       const mirrorReceipt = load<LocalReceipt>(context, "mirrors.done");
       if (mirrorReceipt === undefined) await refreshLearnedPractice({ writer: context.writer, project, until: plan.until,
-        at: new Date(deps.now()).toISOString(), gaps: input.gaps, client: deps.client, tree: deps.tree,
+        at: new Date(deps.now()).toISOString(), gaps: input.gaps, tree: deps.tree, signal: context.signal,
+        client: () => practiceClient(plan.harvest, state.cursor as HarvestCursor | undefined,
+          async () => deps.client ?? deps.openPracticeClient?.(), context.signal),
         onNote: (id, before, after) => rememberNote(context.writer, context.job, id, before, after),
         onPublication: (writer, key, value) => rememberSetting(writer, context.job, key, value),
       });

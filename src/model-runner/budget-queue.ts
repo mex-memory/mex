@@ -4,11 +4,12 @@ import type { SQLInputValue } from "node:sqlite";
 import { openRecord, type RecordWriter, type RecordReader } from "../record/index.js";
 import { ownUsageStatus, decodeUsageWindows, saveUsageWindow, type UsageWindowObservation } from "../record/own-usage.js";
 import { automaticWorkEnabled } from "../controls/index.js";
+import { modelCapPercent } from "../settings/values.js";
 import { ZERO, warnUsageFailure, type Tokens } from "../record/usage.js";
 import { decideAdmission, subtractHeadless, weightedTokens, type BudgetSnapshot, type PlanWindow } from "./budget-policy.js";
 import { knownPrice, modelWeights, OWN_REFERENCE, PRICE_PROFILE, REFERENCE_BATCH_UNITS } from "./budget-prices.js";
 import { ModelRunError } from "./errors.js";
-import { CEILING_WAIT, recordedModelSpend, tokenCount, tokenReservation, type ConsentedModelBatch } from "./consent.js";
+import { CEILING_WAIT, recordedModelSpend, tokenCount, tokenReservation, validTokenCeiling, type ConsentedModelBatch } from "./consent.js";
 
 export type ModelWaitReason = "cap" | "fallback" | "usage-window" | "off" | "queue" | "storage" | "pricing";
 export const USAGE_WINDOW_WAIT = "Waiting: the selected agent's usage window needs to reset";
@@ -65,7 +66,7 @@ export interface ModelBatchRow {
 }
 interface Usage extends Tokens { model: string; estimated: boolean; byModel?: Usage[]; }
 type Source = Pick<RecordReader, "all" | "setting">;
-const PARAMETERS = { referenceBatchUnits: REFERENCE_BATCH_UNITS };
+type ModelBudgetSnapshot = BudgetSnapshot & { capPercent: number; estimated: true; priceProfile: string };
 const MAX_PENDING = 256;
 function read(writer: RecordWriter): Source {
   return { setting: (scope, key) => writer.setting(scope, key), all: <T>(sql: string, ...values: SQLInputValue[]) => writer.db.prepare(sql).all(...values) as T[] };
@@ -91,7 +92,7 @@ function row(writer: RecordWriter, id: number): ModelBatchRow | undefined {
 }
 
 /** No refresh/repair: callers can read budget projections without touching source logs. */
-export function modelBudgetSnapshot(source: Source, now = Date.now()): BudgetSnapshot & { estimated: true; priceProfile: string } {
+export function modelBudgetSnapshot(source: Source, now = Date.now()): ModelBudgetSnapshot {
   const from = since(now, 28), today = day(now), week = since(now, 7);
   const mex = new Map<string, Tokens>();
   for (const item of source.all<Tokens & { day: string; agent: string }>(`SELECT substr(ts,1,10) day,agent,
@@ -112,28 +113,31 @@ export function modelBudgetSnapshot(source: Source, now = Date.now()): BudgetSna
     coalesce(sum(CASE WHEN state='running' THEN reserved_units ELSE 0 END),0) reserved,count(*) attempts
     FROM model_batches WHERE automatic=1 AND admitted_at>=?`, week)[0]!;
   // Future-dated admissions remain charged after a backwards clock adjustment.
-  return { lastSevenUnits, lastFourWeeksUnits, ownUsageReadable, spentUnits: totals.spent, reservedUnits: totals.reserved, admittedAttempts: totals.attempts, estimated: true, priceProfile: PRICE_PROFILE };
+  return { lastSevenUnits, lastFourWeeksUnits, ownUsageReadable, spentUnits: totals.spent, reservedUnits: totals.reserved, admittedAttempts: totals.attempts,
+    capPercent: modelCapPercent(source), estimated: true, priceProfile: PRICE_PROFILE };
 }
 function windows(source: Source, agent: string, now: number): PlanWindow[] {
   return source.all<{ used_percent: number | null; status: PlanWindow["status"]; resets_at: string | null }>(
     "SELECT * FROM usage_windows WHERE agent=? AND observed_at<=?", agent, new Date(now).toISOString())
     .map(item => ({ usedPercent: item.used_percent, status: item.status, resetsAt: item.resets_at }));
 }
-function eligibility(writer: RecordWriter, entry: ModelBatchRow, snapshot: BudgetSnapshot, now: number) {
+function eligibility(writer: RecordWriter, entry: ModelBatchRow, snapshot: ModelBudgetSnapshot, now: number) {
   if (!entry.automatic) return { allowed: true, nextReset: undefined as string | undefined };
   if (!Object.hasOwn(OWN_REFERENCE, entry.agent) || !knownPrice(entry.requested_model)) return { allowed: false, reason: "pricing" as ModelWaitReason };
   if (!automaticWorkEnabled(writer, entry.project_id, now)) return { allowed: false, reason: "off" as ModelWaitReason };
   const measured = JSON.parse(entry.pricing).measuredUsageOnly === true;
   if (measured && !snapshot.ownUsageReadable) return { allowed: false, reason: "cap" as ModelWaitReason, nextReset: undefined };
-  const parameters = measured ? { ...PARAMETERS, floorBatches: 0 } : PARAMETERS;
+  const parameters = { referenceBatchUnits: REFERENCE_BATCH_UNITS, capBasisPoints: snapshot.capPercent * 100, ...(measured ? { floorBatches: 0 } : {}) };
   return decideAdmission(snapshot, entry.reserved_units, parameters, windows(read(writer), entry.agent, now), now);
 }
 
 function consentHold(writer: RecordWriter, entry: ModelBatchRow, now: number): ModelWaitReason | undefined {
   const reservation = tokenReservation(entry.pricing);
-  if (!reservation) return undefined;
+  // Only ordinary foreground commands have no reservation in this lane.
+  if (!reservation) return entry.reserved_units > 0 ? "storage" : undefined;
   if (!entry.job_id || !entry.project_id) return "storage";
   if (!automaticWorkEnabled(writer, entry.project_id, now)) return "off";
+  if (reservation.ceiling === "unlimited") return undefined;
   // Approved calls follow the provider's live response. Cached windows protect automatic work.
   if (recordedModelSpend(writer, entry.job_id) > reservation.ceiling - reservation.tokens) {
     // A sibling's actual usage may free space. Recheck when it settles.
@@ -165,8 +169,8 @@ export function enqueueModelBatch(writer: RecordWriter, request: BatchRequest, n
   const job = request.job ?? context.getStore();
   const projectId = job?.projectId ?? writer.checkout(request.projectPath)?.project_id ?? null;
   if (!/^[A-Za-z0-9_.:-]{1,128}$/.test(request.agent) || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(request.model)) throw new ModelWaitError("pricing");
-  if (request.consented && (request.automatic || !job?.jobId || !job.projectId
-    || !Number.isSafeInteger(request.consented.ceiling) || request.consented.ceiling < 1)) throw new ModelWaitError("storage");
+  if (request.consented !== undefined && (request.automatic || !job?.jobId || !job.projectId
+    || !validTokenCeiling(request.consented?.ceiling))) throw new ModelWaitError("storage");
   const estimate = request.automatic?.estimate ?? request.consented?.estimate;
   if (request.automatic && !projectId && !job) throw new ModelWaitError("off");
   if (estimate) {

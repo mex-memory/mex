@@ -10,6 +10,7 @@ import { carryPracticePublication, type GateContext } from "../knowledge/gate.js
 import { isLearned } from "../knowledge/native-select.js";
 import { publishNotes, snapshotNotes, type NoteSnapshot } from "../knowledge/personal-store.js";
 import type { RecordWriter } from "../record/index.js";
+import { Stopped } from "./forge.js";
 import type { PinnedTree } from "./git.js";
 import { LEARN_KIND } from "./plan.js";
 import { derivePracticeCheck, towncrierDirectory } from "./practice-derive.js";
@@ -91,13 +92,20 @@ function remember(writer: RecordWriter, project: string, until: string): void {
     .run(project, UNTIL_KEY, until);
 }
 
+type PracticeClient = {
+  anonymous: boolean;
+  repo: { host: string; slug: string };
+  graphql: (query: string, variables: Record<string, unknown>) => Promise<unknown>;
+};
+
 /** One sample per learning window. Later steps of the same run reuse the marker. */
 export async function refreshLearnedPractice(input: {
   writer: RecordWriter; project: string; until: string; at: string; gaps: Set<string>;
   tree?: Pick<PinnedTree, "read">;
   onNote?: (id: string, before: string, after: string) => void;
   onPublication?: GateContext["onPublication"];
-  client?: { anonymous: boolean; repo: { host: string; slug: string }; graphql: (query: string, variables: Record<string, unknown>) => Promise<unknown> };
+  client?: PracticeClient | (() => Promise<PracticeClient | undefined>);
+  signal?: AbortSignal;
 }): Promise<void> {
   let before: NoteSnapshot;
   try { before = snapshotNotes(input.writer, input.project); }
@@ -106,12 +114,15 @@ export async function refreshLearnedPractice(input: {
     ? towncrierDirectory(await input.tree?.read("pyproject.toml"))
     : undefined;
   const sampleNeeded = needsSample(before.files, fragmentDirectory) && input.writer.setting(input.project, UNTIL_KEY) !== input.until;
-  const client = input.client;
   let sample: MergedPull[] | undefined;
-  if (sampleNeeded && client && !client.anonymous) {
-    try { sample = await fetchPracticeSample(client.graphql, client.repo, input.until); }
-    catch { sample = undefined; }
+  if (sampleNeeded) {
+    try {
+      const client = typeof input.client === "function" ? await input.client() : input.client;
+      if (client && !client.anonymous) sample = await fetchPracticeSample(client.graphql, client.repo, input.until, input.signal);
+    } catch { sample = undefined; }
   }
+  // Pausing must not consume this window or replace the previous check.
+  if (input.signal?.aborted) throw new Stopped();
   // A failed read is not evidence the team stopped. Record the window and leave stored verdicts.
   if (sampleNeeded && !sample) {
     input.gaps.add(gapLine);

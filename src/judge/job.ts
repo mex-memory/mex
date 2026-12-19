@@ -18,7 +18,7 @@ import { evaluate, recordChecks, recordChecksDetailed } from "./native.js";
 import { emitDiagnostic, parseAnswers, resolveAnswers, type JudgeDiagnostic } from "./replies.js";
 import { pendingJudgeRequest, type JudgeParams } from "./pending.js";
 import { resultKey, readJudgement, judgementInputsHash, type Judgement } from "./result.js";
-import { stageFixes, hasPendingFixes, needsRouting, routeFixes, fixPreviewReady, PREVIEW_WAIT } from "./routing.js";
+import { stageFixes, hasPendingFixes, needsRouting, routeFixes, fixPreviewReady, setupProofHolds, PREVIEW_WAIT } from "./routing.js";
 import { sessionWorkEnabled } from "./session.js";
 import { refreshRuleChanges } from "./rule-change.js";
 import { refreshAdvice, modelAdvice } from "./advice.js";
@@ -30,6 +30,8 @@ export interface JudgeDependencies {
   diagnostic?: (event: JudgeDiagnostic) => void; model: (request: ModelRequest) => Promise<ModelResult>;
 }
 const dependencies: JudgeDependencies = { evaluate, recordChecks, recordChecksDetailed, model: runModel };
+/** Background maintenance runs on its pinned model and effort, never promoted by the user's model setup. */
+export const JUDGE_MODEL_ROLE = "maintenance" as const;
 function known(writer: RecordWriter, projectId: string, candidate: Candidate, checkout: string, at: Position): boolean {
   const previous = readJudgement(writer, projectId, checkout, candidate.item.id);
   if (!previous || previous.entry_hash !== hash(candidate.content) || previous.evaluation_hash !== candidate.evaluationHash
@@ -96,6 +98,8 @@ function proposeRelink(candidate: Candidate) {
     const observed = candidate.checks.find(check => check.index === i && check.status === "pass") as { relink?: Relink } | undefined;
     const relink = observed?.relink;
     if (typeof relink?.file !== "string" || typeof relink?.symbol !== "string" || relink.file === c.target.file) return c;
+    // Moving the evidence cannot repair an explicit reference in the guidance.
+    if (entry.text.includes(c.target.file) || entry.mex.one_line.includes(c.target.file)) return c;
     moves.set(c.target.file, relink);
     renew.push(i);
     return { ...c, target: relink };
@@ -192,7 +196,8 @@ export function judgeCandidates(report: NativeReport, params: JudgeParams, home:
   for (const item of report.items ?? []) {
     if (ids.has(item.id)) duplicates.add(item.id);
     ids.add(item.id);
-    if (item.status !== "active" || item.level === "hint" || item.rule_evidence_pending || (item.verdict === "unknown" && !item.rule_evidence?.length)
+    // Re-reading the original evidence cannot overturn a live conflict.
+    if (item.status !== "active" || item.level === "hint" || item.conflict || item.rule_evidence_pending || (item.verdict === "unknown" && !item.rule_evidence?.length)
       || writer.setting(projectId, `knowledge.retired.${item.id}`) || writer.setting(projectId, learnedRefusalKey(item.id))) continue;
     const found = readCandidate(item, params.checkout, home, projectId);
     if (!found) continue;
@@ -204,6 +209,9 @@ export function judgeCandidates(report: NativeReport, params: JudgeParams, home:
     // Native acceptance already re-proved this exact model confirmation. It
     // needs no second paid check merely because complete checks also passed.
     if (spare && item.label === "checked by model") continue;
+    // An unrelated edit to a manifest or workflow does not reopen a generated
+    // command entry whose live checks still prove all of it.
+    if (spare && setupProofHolds(writer, projectId, params.checkout, found, item, observation)) continue;
     if (spare && !found.entry.mex.checks.some(c => c.role === "complete"
       && !(c.kind === "quote" && isLearnedEntry(found.entry.mex)) && Object.entries(c.files).some(([file, baseline]) => {
       try { const current = readSource(params.checkout, file); return current === null || hash(current) !== baseline; } catch { return false; }
@@ -346,7 +354,7 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       progress?.(`checking ${batch.length} ${batch.length === 1 ? "entry" : "entries"}${batch[0]!.spare ? " with spare allowance" : ""}`);
       let result: ModelResult;
       try {
-        result = await deps.model({ agent: params.agent, role: "cheap", projectRoot: params.checkout, purpose: "judge",
+        result = await deps.model({ agent: params.agent, role: JUDGE_MODEL_ROLE, projectRoot: params.checkout, purpose: "judge", isolatedText: true,
           prompt, automatic: { estimate: { input: Buffer.byteLength(prompt), cache_write: 0, cache_read: 0, output: batch.length * 4096 } } });
       } catch (error) {
         // Keep the checkout position even before the first admitted batch.
@@ -394,7 +402,7 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
           if (batch.some(c => writer.setting(projectId, `knowledge.retired.${c.item.id}`)) || !owned() || !allowed(writer, params, projectId) || !idle(writer, params, immediate) || !await sameChecks()
             || !await unchanged(params.checkout, writer.location.home, projectId, batch, snapshot)
             || batch.some(c => writer.setting(projectId, `knowledge.retired.${c.item.id}`)) || !owned() || !allowed(writer, params, projectId) || !idle(writer, params, immediate)) return undefined;
-          return deps.model({ agent: params.agent, role: "cheap", projectRoot: params.checkout, purpose: "judge.check-repair",
+          return deps.model({ agent: params.agent, role: JUDGE_MODEL_ROLE, projectRoot: params.checkout, purpose: "judge.check-repair", isolatedText: true,
             prompt, automatic: { estimate: { input: Buffer.byteLength(prompt), cache_write: 0, cache_read: 0, output: batch.length * 4096 } } });
         },
       });

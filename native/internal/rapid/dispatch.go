@@ -37,7 +37,9 @@ func Begin(agent, event string, started time.Time, profile adapter.Profile) *Con
 		}
 		return startup.Directory(mex, func() (meters.Location, bool) { return startup.UsageLocation(mex, os.Getenv) })
 	}
-	a.Guard = Arm(Config{Slow: a.Slow, Note: func(d, agent, event, step string) { (<-a.Reporter)(d, agent, event, step) }, Exit: os.Exit, Budget: hookGiveUp(agent, event), SlowMark: SlowHookMarkAfter}, agent, event, started, os.Stdout, profile.EmptyReply(event), resolver, nil)
+	a.Guard = Arm(Config{Slow: a.Slow, Note: func(d, agent, event, step string, activity *Activity) {
+		(<-a.Reporter)(d, agent, event, step, activity)
+	}, Exit: os.Exit, Budget: hookGiveUp(agent, event), SlowMark: SlowHookMarkAfter}, agent, event, started, os.Stdout, profile.EmptyReply(event), resolver, nil)
 	a.Guard.at("read")
 	return a
 }

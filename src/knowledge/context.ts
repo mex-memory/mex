@@ -29,7 +29,7 @@ export function knowledgeProject(options: KnowledgeOptions) {
     if (identity?.kind === "unknown") throw new KnowledgeError("RECORD_UNAVAILABLE", unresolvedSentence(identity, "save that note"));
     const projectId = registered?.project_id ?? identity!.id;
     if (!/^[gf]-[a-f0-9]{24}$/u.test(projectId)) throw new KnowledgeError("UNSAFE_STORE", "Invalid registered project identity.");
-    return { location, projectId, root: registered?.path ?? identity!.rootPath, retired: retiredIds(reader, projectId) };
+    return { location, projectId, root: registered?.path ?? identity!.rootPath, registered: !!registered, retired: retiredIds(reader, projectId) };
   } finally { reader?.close(); }
 }
 export type KnowledgeProject = ReturnType<typeof knowledgeProject>;

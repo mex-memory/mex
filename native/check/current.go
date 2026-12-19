@@ -38,7 +38,7 @@ func CurrentInputsHash(checkout, directory, project string, item *entries.Item) 
 		asOf = ix.AsOf()
 	}
 	base := ev.inputsHash(Loaded{Hash: item.Hash, Entry: &Entry{
-		ID: item.Entry.ID, Kind: item.Entry.Kind, Source: item.Entry.Source, Checks: checks,
+		ID: item.Entry.ID, Kind: item.Entry.Kind, OneLine: item.Entry.OneLine, Source: item.Entry.Source, Checks: checks,
 	}}, asOf)
 	if policySignal(item.Entry.Kind, item.Level, item.Entry.Source.Learned(item.Entry.ID)) {
 		base = withRuleSignal(base, rulechange.Read(directory, project, checkout).For(item.Entry.ID, item.Hash))

@@ -103,11 +103,12 @@ function splittableGateway(body: string | undefined): boolean {
   if (body === undefined) return false;
   let query = "";
   try { query = String((JSON.parse(body) as { query?: unknown }).query ?? ""); } catch { return false; }
-  if (!/\bquery Harvest(?:Changes|Search|People|ThreadPages)\b/u.test(query)) return false;
+  if (!/\bquery Harvest(?:Changes|Search|People|ThreadPages|ConnectionPages|Replies)\b/u.test(query)) return false;
   const pulls = query.match(/pullRequest\(number:/gu)?.length ?? 0;
   const issues = query.match(/\bissue\(number:/gu)?.length ?? 0;
   const searches = query.match(/\bsearch\(type:/gu)?.length ?? 0;
-  return pulls + issues > 1 || searches > 1;
+  const nodes = query.match(/\bnode\(id:/gu)?.length ?? 0;
+  return pulls + issues > 1 || searches > 1 || nodes > 1;
 }
 
 // GitHub's associations can include read-only access. Use them only when the permission check is unavailable.

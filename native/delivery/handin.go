@@ -375,6 +375,7 @@ func handInText(it *entries.Item) string {
 		return ""
 	}
 	var b strings.Builder
+	b.WriteString(e.ReviewQualifier())
 	b.WriteString(claim)
 	if e.Fix != nil {
 		if fix := bumpFix(e.Fix, 600); fix != "" {

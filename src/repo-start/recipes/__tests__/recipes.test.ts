@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkName, ciMatch, firstPurposeLine, linePurpose } from "../ci.js";
 import { conflictingTests, recipeSummary, recordChecks, scanRecipes, type RecipesFile } from "../index.js";
-import { buildOrder, scriptCommand } from "../node.js";
+import { buildOrder, onlyPrints, scriptCommand } from "../node.js";
 import { gradleProjects, makeTargets, toxEnvs } from "../other.js";
 import { parseIni, RepoFiles } from "../source.js";
 
@@ -110,6 +110,11 @@ describe("readers", () => {
     const packages = [{ path: "packages/api", name: "@demo/api", kind: "node" as const }];
     expect(ciMatch("pnpm --filter @demo/api test", packages, "")).toBe("script:packages/api:test");
     expect(ciMatch("npm run build -w packages/api", packages, "")).toBe("script:packages/api:build");
+    expect(ciMatch("pnpm --filter absent run test", packages, "")).toBeUndefined();
+    expect(ciMatch("pnpm -w run test", packages, "packages/api")).toBe("script::test");
+    expect(ciMatch("npm run test -- --filter text", packages, "")).toBe("script::test");
+    expect(ciMatch("yarn workspace absent run test", packages, "")).toBeUndefined();
+    expect(ciMatch("npm run test -w @demo/api -w other", packages, "")).toBeUndefined();
     expect(ciMatch("./gradlew :app:test", packages, "")).toBe("gradle:app:test");
     expect(ciMatch("tox -e lint", packages, "")).toBe("tox:lint");
   });
@@ -179,6 +184,138 @@ describe("edge cases from real repositories", () => {
       "build |  | npm run build | yes | .github/workflows/e2e.yml",
       "test |  | npm run test:e2e | needs services | .github/workflows/e2e.yml",
     ]);
+  });
+});
+
+describe("package scripts that do nothing", () => {
+  const commands = (root: string) => scanRecipes({ root, binary: null }).recipes.map(recipe => recipe.command).sort();
+  const npm = (scripts: Record<string, string>) => commands(repo({ "package.json": json({ name: "app", scripts }) }));
+
+  it.each([
+    "echo 'skip test in the ci'",
+    "echo \"Error: no test specified\" && exit 1",
+    "echo \"$npm_package_name has no tests; nothing to run && done\"",
+    "echo none >&2; exit 0",
+    "true",
+    ": && false",
+  ])("knows %s only prints or exits", body => {
+    expect(onlyPrints(body)).toBe(true);
+  });
+
+  it.each([
+    "vitest run",
+    "echo building && tsc",
+    "echo building; tsc",
+    "echo a\ntsc",
+    "echo a & tsc",
+    "echo export {} > dist/index.js",
+    "echo 1 | node run.js",
+    "echo $(node run.js)",
+    "echo \"`node run.js`\"",
+    "echo 'unclosed",
+    "false || vitest",
+    "! true || vitest",
+    "true && $RUNNER",
+    "if true; then vitest; else echo skip; fi",
+    "if false; then echo a; else vitest; fi",
+    "if node ready.js; then echo a; fi",
+    "if true; then echo a",
+    "for f in a b; do echo $f; done",
+    "CI=1 vitest",
+    "echo-cli run",
+    "[ -e src ] && echo yes",
+    "",
+  ])("treats %j as work, or as something it can't be sure about", body => {
+    expect(onlyPrints(body)).toBe(false);
+  });
+
+  it("recommends none of them, and uses the next script with the same purpose", () => {
+    expect(npm({ test: "echo 'no tests'", lint: "echo \"skip\" && exit 0", build: "echo building && tsc" })).toEqual(["npm run build"]);
+    expect(npm({ typecheck: "echo 'use check-types'", "check-types": "tsc --noEmit" })).toEqual(["npm run check-types"]);
+  });
+
+  it("does not offer a test command that explicitly permits an empty suite as the default check", () => {
+    expect(npm({ test: "vitest run --passWithNoTests" })).toEqual([]);
+    expect(npm({ test: "jest --passWithNoTests=false" })).toEqual(["npm run test"]);
+  });
+
+  it("keeps a script whose pre or post script does the work", () => {
+    expect(npm({ pretest: "vitest run", test: "echo passed" })).toEqual(["npm run test"]);
+    expect(npm({ build: "true", postbuild: "node copy.mjs" })).toEqual(["npm run build"]);
+    expect(npm({ pretest: "echo starting", test: "echo none" })).toEqual([]);
+  });
+
+  const GUARDED = "if [ -e src ]; then npm run unit; else echo 'source not checked out'; fi";
+  const workspace = (files: Record<string, string>, test = GUARDED) => repo({
+    "package.json": json({ name: "root", workspaces: ["packages/*"] }),
+    "packages/a/package.json": json({ name: "a", scripts: { test, unit: "vitest" } }),
+    ...files,
+  });
+  const A = ["npm run test --workspace packages/a"];
+
+  it("drops a script that skips because its package's source isn't checked out, until it is", () => {
+    // A `src` at the root says nothing about the package's own.
+    const root = workspace({ "src/index.ts": "" });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, "packages/a/src"));
+    expect(commands(root)).toEqual(A);
+  });
+
+  it("does not follow a checkout link stored in a file", () => {
+    const root = workspace({ "packages/a/src": "../../.source/a/src" });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, ".source/a/src"), { recursive: true });
+    expect(commands(root)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("never follows a link to optional code", () => {
+    const root = workspace({});
+    symlinkSync("../../.source/a/src", join(root, "packages/a/src"));
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, ".source/a/src"), { recursive: true });
+    expect(commands(root)).toEqual([]);
+  });
+
+  it("keeps a script guarded by a path that comes and goes", () => {
+    for (const path of ["dist", "node_modules", ".env", "src/generated", "../../src", "$DIR"]) {
+      expect(commands(workspace({}, `if [ -e ${path} ]; then vitest; else echo skip; fi`)), path).toEqual(A);
+    }
+  });
+});
+
+describe("mypy's targets", () => {
+  const typecheck = (files: Record<string, string>) => scanRecipes({ root: repo(files), binary: null }).recipes
+    .filter(recipe => recipe.purpose === "typecheck").map(recipe => [recipe.command, `${recipe.origin[0]!.file}#${recipe.origin[0]!.pointer}`]);
+
+  it.each([
+    ["[tool.mypy]\nfiles = [\"src\", \"tests\"]\n", "files"],
+    ["[tool.mypy]\nfiles = \"src, tests\"\n", "files"],
+    ["[tool.mypy]\npackages = [\"demo\"]\n", "packages"],
+    ["[tool.mypy]\nmodules = \"demo.main\"\n", "modules"],
+  ])("leaves them to pyproject.toml: %j", (text, key) => {
+    expect(typecheck({ "pyproject.toml": text })).toEqual([["mypy", `pyproject.toml#/tool/mypy/${key}`]]);
+  });
+
+  it("leaves them to setup.cfg, including a list on its own lines", () => {
+    expect(typecheck({ "setup.cfg": "[mypy]\nfiles =\n    src,\n    tests\n" })).toEqual([["mypy", "setup.cfg#/mypy/files"]]);
+    expect(typecheck({ "setup.cfg": "[mypy]\nstrict = True\n" })).toEqual([["mypy .", "setup.cfg#/mypy"]]);
+  });
+
+  it("names the folder when no targets are declared, since bare mypy would stop with an error", () => {
+    for (const text of ["[tool.mypy]\nstrict = true\n", "[tool.mypy]\nfiles = []\n", "[tool.mypy]\nfiles = \"\"\n", "[tool.mypy]\nexclude = [\"build\"]\n\n[[tool.mypy.overrides]]\nmodule = \"x\"\nfiles = [\"src\"]\n"]) {
+      expect(typecheck({ "pyproject.toml": text }), text).toEqual([["mypy .", "pyproject.toml#/tool/mypy"]]);
+    }
+  });
+
+  it("follows mypy's own config file, which replaces the shared one", () => {
+    const shared = "[tool.mypy]\nfiles = [\"src\"]\n";
+    expect(typecheck({ "pyproject.toml": shared, "mypy.ini": "[mypy]\nstrict = True\n" })).toEqual([["mypy .", "pyproject.toml#/tool/mypy"]]);
+    expect(typecheck({ "pyproject.toml": "[tool.mypy]\nstrict = true\n", ".mypy.ini": "[mypy]\nfiles = lib\n" })).toEqual([["mypy", ".mypy.ini#/mypy/files"]]);
+  });
+
+  it("still prefers a tox environment for type checks", () => {
+    expect(typecheck({ "pyproject.toml": "[tool.mypy]\nfiles = [\"src\"]\n", "tox.ini": "[tox]\nenvlist = typing\n\n[testenv:typing]\ncommands = mypy\n" }))
+      .toEqual([["tox -e typing", "tox.ini#/testenv:typing/commands"]]);
   });
 });
 
@@ -275,15 +412,28 @@ describe.skipIf(!real)("checks recorded through the real evaluator", () => {
     expect(file.checks).toBe("recorded");
     for (const recipe of file.recipes) expect(recipe.entry.mex.checks.length, recipe.command).toBeGreaterThan(0);
     const test = file.recipes.find(recipe => recipe.command === "pnpm --filter @demo/dal run test")!;
-    expect(test.entry.mex.checks.map(check => `${check.kind}:${check.role}`)).toEqual(["key:complete", "command:supporting"]);
-    expect(test.entry.mex.checks[0]).toMatchObject({ saw: { value: "vitest" } });
+    expect(test.entry.mex.checks.map(check => `${check.kind}:${check.role}`)).toEqual(["command:complete", "key:supporting"]);
+    expect(test.entry.mex.checks[0]).toMatchObject({ target: { checkScript: true }, saw: { exists: true, hash: expect.stringMatching(/^sha256:/u) } });
+    expect(test.entry.mex.checks[1]).toMatchObject({ target: { pointer: "/name" }, saw: { value: "@demo/dal" } });
     const tox = file.recipes.find(recipe => recipe.command === "tox -e lint")!;
-    expect(tox.entry.mex.checks[0]).toMatchObject({ kind: "key", saw: { value: "ruff check ." } });
+    expect(tox.entry.mex.checks).toMatchObject([
+      { kind: "command", role: "complete", target: { checkScript: true }, saw: { exists: true, hash: expect.stringMatching(/^sha256:/u) } },
+    ]);
+    expect(JSON.stringify(tox.entry)).not.toContain("ruff check .");
 
     // Remove the script: the same targets can no longer be recorded, so the stored checks no longer hold.
     writeFileSync(join(root, "packages/dal/package.json"), json({ name: "@demo/dal", scripts: { build: "tsc -b" } }));
     writeFileSync(join(root, "tox.ini"), "[tox]\nenvlist = py311\n\n[testenv]\ncommands = pytest\n");
     const again = recordChecks(hook, root, [...test.entry.mex.checks, ...tox.entry.mex.checks].map(check => ({ kind: check.kind as "key", role: check.role, target: check.target as never })));
-    expect(again).toEqual([undefined, undefined, undefined, undefined]);
+    expect(again).toEqual([undefined, expect.objectContaining({ saw: { value: "@demo/dal" } }), undefined]);
+  });
+
+  it("records bare mypy against the setting it needs", () => {
+    const root = repo({ "pyproject.toml": "[tool.mypy]\nfiles = [\"src\"]\n" });
+    const mypy = scanRecipes({ root, binary: hook }).recipes.find(recipe => recipe.command === "mypy")!;
+    expect(mypy.entry.mex.checks).toMatchObject([{ kind: "command", target: { pointer: "/tool/mypy/files" }, saw: { exists: true } }]);
+    writeFileSync(join(root, "pyproject.toml"), "[tool.mypy]\nstrict = true\n");
+    const planned = mypy.entry.mex.checks.map(check => ({ kind: check.kind as "command", role: check.role, target: check.target as never }));
+    expect(recordChecks(hook, root, planned)).toEqual([undefined]);
   });
 });

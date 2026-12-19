@@ -28,7 +28,12 @@ export function normalizeCiLine(line: string): string {
 
 /** The command CI should record when `line` is a full check this repo defines and a package script does not already name it. */
 export function ciCheckCommand(files: RepoFiles, line: string, directory = ""): string | undefined {
-  return classify(files, line, "ci", directory)?.command;
+  return ciCheckHit(files, line, directory)?.command;
+}
+
+/** A directly executed script is evidence alongside the workflow that invokes it. */
+export function ciCheckHit(files: RepoFiles, line: string, directory: string): Hit | undefined {
+  return classify(files, line, "ci", directory);
 }
 
 /** Where a finish-line command is defined, when it is not a package script or Makefile target. */
@@ -97,9 +102,8 @@ function commandHit(budget: Budget, files: RepoFiles, words: string[], mode: Mod
   if (!file) return undefined;
   const rel = joinDir(directory, file);
   if (!budget.exists(rel)) return undefined;
-  if (mode === "finish") return { command: bare.join(" "), file: rel, pointer: "/" };
-  if (UMBRELLA.has(stem(file)) || stem(file) === "test" || stem(file) === "tests" || fileRunsTests(budget, rel, depth, seen)) {
-    return { command: bare.join(" ") };
+  if (mode === "finish" || UMBRELLA.has(stem(file)) || stem(file) === "test" || stem(file) === "tests" || fileRunsTests(budget, rel, depth, seen)) {
+    return { command: bare.join(" "), file: rel, pointer: "/" };
   }
   return undefined;
 }

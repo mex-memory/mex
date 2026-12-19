@@ -16,6 +16,8 @@ export const observationData = z.object({
   tokens_removed: z.number().int().min(0).max(8 << 20),
   tokens_added: z.number().int().min(0).max(8 << 20).default(0),
   hook_ms: z.number().int().min(0).max(60_000),
+  // The dashboard shows this size; the savings maths doesn't use it.
+  original_bytes: z.number().int().min(0).optional(),
 }).strict();
 export type Observation = z.infer<typeof observationData> & { at: number };
 

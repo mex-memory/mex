@@ -142,10 +142,10 @@ func obligationLine(e *entries.Entry, edited, commands []string, by editor) stri
 	}
 	where := ""
 	if e.Source.Ref != "" {
-		where = " in `" + e.Source.Ref + "`"
+		where = " from `" + e.Source.Ref + "`"
 	}
-	return fmt.Sprintf("%s %s. CI runs %s%s for changes there, and %s not run since %s there. Run %s now. (%s)",
-		by.edited("edited"), namedFiles(edited), joinOr(run, "and"), where, pick(len(run), "it has", "they have"), by.lastEdit(), joinOr(run, "and"), e.ID)
+	return fmt.Sprintf("%s %s. %s%s %s not run since %s there. Run %s now. (%s)",
+		by.edited("edited"), namedFiles(edited), pick(len(run), "The local CI check", "The local CI checks"), where, pick(len(run), "has", "have"), by.lastEdit(), joinOr(run, "and"), e.ID)
 }
 
 // ── One command ──

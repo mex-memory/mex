@@ -1,17 +1,20 @@
 #!/usr/bin/env node
 
 import { currentGraphPath } from "../../dist/graph-storage.js";
-import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
+import { execFileSync, spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { measureBuiltAssets } from "./assets.mjs";
 import { measureWorkbenchHeap } from "./browser.mjs";
@@ -23,15 +26,13 @@ import {
   RELEASE_FIXTURE_PROFILES,
   snapshotReleaseReadState,
   sqliteFamilySize,
-  toggleSourceRefreshMarker,
-  toggleWikiRefreshMarker,
 } from "./fixtures.mjs";
 import {
   authenticateHub,
   hubJson,
   measureCommonReads,
   measureIdleProcess,
-  measureMaintenance,
+  RELEASE_COMMON_READ_PATHS,
   startHub,
 } from "./hub.mjs";
 import { candidateRuntimeBudgets, evaluateRuntimeBudgets } from "./runtime-budgets.mjs";
@@ -78,7 +79,7 @@ const report = {
   configuration: {
     fixtureProfiles: RELEASE_FIXTURE_PROFILES,
     processMeasurement: PROCESS_MEASUREMENT,
-    maintenanceObservation: "job-event-stream",
+    maintenanceObservation: "unavailable-in-machine-hub",
     samples: budgets.samples,
     runtimeBudgetsEnforced: enforceRuntime,
     assetBudgetsEnforced: true,
@@ -112,29 +113,33 @@ try {
 
       const coldReadyMs = [];
       for (let sample = 0; sample < budgets.samples.timing; sample += 1) {
-        const sampleRoot = copyReleaseFixture(
-          baseFixture.root,
-          join(workRoot, `${profileName}-cold-${sample}`),
-          { cliPath, environment: benchmarkEnvironment },
-        );
-        activeServer = await startHub({ projectRoot: sampleRoot, cliPath, environment: benchmarkEnvironment });
+        const environment = { ...benchmarkEnvironment, MEX_HOME: join(workRoot, `${profileName}-cold-${sample}`) };
+        const projectRoot = copyReleaseFixture(baseFixture.root, join(workRoot, `${profileName}-cold-${sample}`), { cliPath, environment });
+        activeServer = await startHub({ projectRoot, cliPath, environment });
         coldReadyMs.push(activeServer.readyMs);
         await activeServer.close();
         activeServer = undefined;
       }
 
+      const prepareSample = (name) => {
+        const environment = { ...benchmarkEnvironment, MEX_HOME: join(workRoot, `${name}-home`) };
+        const projectRoot = copyReleaseFixture(baseFixture.root, join(workRoot, name), { cliPath, environment });
+        execFileSync(process.execPath, [cliPath, "index", "status", "--json"], {
+          cwd: projectRoot, env: environment, timeout: 30_000, windowsHide: true,
+        });
+        writeFileSync(join(projectRoot, "AGENTS.md"), "# Testing\n\nKeep benchmark inputs deterministic.\n", { flag: "wx" });
+        execFileSync(process.execPath, [cliPath, "rules", "--json"], {
+          cwd: projectRoot, env: environment, timeout: 30_000, windowsHide: true,
+        });
+        return { projectRoot, environment };
+      };
       const idleRssBytes = [];
       const idleCpuMs = [];
       for (let sample = 0; sample < budgets.samples.idleMemory; sample += 1) {
-        const sampleRoot = copyReleaseFixture(
-          baseFixture.root,
-          join(workRoot, `${profileName}-idle-${sample}`),
-          { cliPath, environment: benchmarkEnvironment },
-        );
-        activeServer = await startHub({ projectRoot: sampleRoot, cliPath, environment: benchmarkEnvironment });
+        const sampleFixture = prepareSample(`${profileName}-idle-${sample}`);
+        activeServer = await startHub({ ...sampleFixture, cliPath });
         const auth = await authenticateHub(activeServer);
-        await hubJson(activeServer, "/api/v1/capabilities", auth);
-        await hubJson(activeServer, "/api/v1/home", auth);
+        await hubJson(activeServer, RELEASE_COMMON_READ_PATHS.projects, auth);
         const idle = await measureIdleProcess(activeServer);
         idleRssBytes.push(idle.rssBytes);
         idleCpuMs.push(idle.cpuMs);
@@ -142,51 +147,23 @@ try {
         activeServer = undefined;
       }
 
-      const workingRoot = copyReleaseFixture(
-        baseFixture.root,
-        join(workRoot, `${profileName}-working`),
-        { cliPath, environment: benchmarkEnvironment },
-      );
-      activeServer = await startHub({ projectRoot: workingRoot, cliPath, environment: benchmarkEnvironment });
+      const { projectRoot, environment: hubEnvironment } = prepareSample(`${profileName}-working`);
+      activeServer = await startHub({ projectRoot, cliPath, environment: hubEnvironment });
       const auth = await authenticateHub(activeServer);
-      const beforeOrdinaryReads = snapshotReleaseReadState(workingRoot, benchmarkEnvironment);
-      const commonReads = await measureCommonReads(
-        activeServer,
-        auth,
-        budgets.samples.timing,
-        {
-          relayDraftId: baseFixture.firstRelayDraftId,
-          relayDraftSummary: baseFixture.relayDraftSummary,
-          relayId: baseFixture.firstRelayId,
-          relaySummary: baseFixture.relaySummary,
-        },
-      );
-      const apiLatency = commonReads.timings;
+      const registered = await hubJson(activeServer, RELEASE_COMMON_READ_PATHS.projects, auth);
+      seedHubReadFixture(join(hubEnvironment.MEX_HOME, ".mex"), registered.projects[0], RELEASE_FIXTURE_PROFILES[profileName].sourceFiles);
+      const beforeOrdinaryReads = snapshotReleaseReadState(projectRoot, hubEnvironment);
+      const { timings: apiLatency, project } = await measureCommonReads(activeServer, auth, budgets.samples.timing);
+      if (project.name !== basename(projectRoot)) throw new Error("The machine Hub returned the wrong release fixture.");
       const browser = await measureWorkbenchHeap({
-        server: activeServer,
-        auth,
-        samples: budgets.samples.idleMemory,
-        knowledgeEntityId: baseFixture.firstWikiEntityId,
-        codeSymbolId: commonReads.codeSymbolId,
-        relayDraftId: baseFixture.firstRelayDraftId,
-        relayDraftSummary: baseFixture.relayDraftSummary,
-        relayId: baseFixture.firstRelayId,
-        relaySummary: baseFixture.relaySummary,
+        server: activeServer, auth, project, samples: budgets.samples.idleMemory,
       });
-      const afterOrdinaryReads = snapshotReleaseReadState(workingRoot, benchmarkEnvironment);
+      const afterOrdinaryReads = snapshotReleaseReadState(projectRoot, hubEnvironment);
       if (JSON.stringify(afterOrdinaryReads) !== JSON.stringify(beforeOrdinaryReads)) {
-        throw new Error(`${profileName} ordinary Hub/Relay reads mutated protected repository state.`);
+        throw new Error(`${profileName} ordinary Hub reads mutated protected repository state.`);
       }
-      const maintenance = await measureMaintenance({
-        server: activeServer,
-        auth,
-        timingSamples: budgets.samples.timing,
-        memorySamples: budgets.samples.idleMemory,
-        beforeGraphRefresh: () => toggleSourceRefreshMarker(workingRoot),
-        beforeWikiRefresh: () => toggleWikiRefreshMarker(workingRoot, baseFixture.mutableWikiPath),
-      });
-      const graphDatabaseBytes = sqliteFamilySize(currentGraphPath(workingRoot, { home: join(benchmarkEnvironment.MEX_HOME, ".mex") }));
-      const wikiDatabaseBytes = sqliteFamilySize(join(workingRoot, ".mex", "wiki.db"));
+      const graphDatabaseBytes = sqliteFamilySize(currentGraphPath(projectRoot, { home: join(hubEnvironment.MEX_HOME, ".mex") }));
+      const wikiDatabaseBytes = sqliteFamilySize(join(projectRoot, ".mex", "wiki.db"));
       await activeServer.close();
       activeServer = undefined;
 
@@ -197,7 +174,6 @@ try {
         idleRssBytes,
         idleCpuMs,
         apiLatency,
-        maintenance,
         browser,
         graphDatabaseBytes,
         wikiDatabaseBytes,
@@ -220,12 +196,55 @@ try {
 process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
 if (!report.budgetEvaluation.passed) process.exitCode = 1;
 
+function seedHubReadFixture(home, { id: projectId, checkouts: [{ path: checkout }] }, count) {
+  const notes = join(home, "projects", projectId, "notes");
+  mkdirSync(notes, { recursive: true });
+  // Review checks that the stored source path is under the canonical note directory.
+  const directory = realpathSync(notes);
+  const kinds = ["rule", "recipe", "decision"];
+  const sha = (text) => createHash("sha256").update(text).digest("hex");
+  const record = new DatabaseSync(join(home, "record.db"));
+  try {
+    record.exec("BEGIN IMMEDIATE");
+    record.prepare("UPDATE projects SET shared=1 WHERE id=?").run(projectId);
+    const setting = record.prepare("INSERT INTO settings VALUES(?,?,?)");
+    const row = record.prepare("INSERT INTO review VALUES(?,?,?,'checks','pending',?)");
+    const now = Date.now();
+    const at = new Date(now).toISOString();
+    record.prepare(`INSERT INTO jobs(id,project_id,kind,state,params,created_at,updated_at,finished_at)
+      VALUES('benchmark-setup-map',?,'graph-build','done',?,?,?,?)`).run(projectId, JSON.stringify({ checkout }), at, at, at);
+    record.prepare("INSERT INTO job_results VALUES('benchmark-setup-map',0,?)").run("Code map built for the fixture");
+    for (let index = 0; index < count; index += 1) {
+      const id = "mx_bench" + String(index).padStart(4, "0");
+      const oneLine = `keep fixture ${index} reproducible`;
+      const text = `${oneLine}. use the same inputs across runs so a change in behavior can be traced to the code.`;
+      const mex = {
+        id, kind: kinds[index % kinds.length], scope: index % 3 === 0 ? ["**"] : [`packages/fixture-${index % 8}/**`],
+        source: { type: "person", ref: "mex note 2026-11-24", quote: text }, evidence: "person",
+        one_line: oneLine, checks: [], status: "active", created: "2026-11-24",
+      };
+      const path = join(directory, id + ".md");
+      const bytes = `---
+${JSON.stringify({ mex })}
+---
+${text}
+`;
+      writeFileSync(path, bytes, { flag: "wx" });
+      const original_hash = "sha256:" + sha(bytes);
+      const reviewAt = now - count + index;
+      const reviewId = "learning.review." + sha(id).slice(0, 24);
+      const key = "learning.offer." + id;
+      row.run(reviewId, projectId, id, new Date(reviewAt).toISOString());
+      setting.run(projectId, key, JSON.stringify({ state: "review", id, checkout, personal_hash: original_hash, review_at: reviewAt }));
+      setting.run(projectId, "review.item." + reviewId, JSON.stringify({
+        version: 1, entry: { mex, text }, eligible: true, source: { producer: "learning", key, checkout, level: "personal", path, original_hash },
+      }));
+    }
+    record.exec("COMMIT");
+  } finally { record.close(); }
+}
+
 function summarizeProfile(input) {
-  const maintenance = Object.fromEntries(Object.entries(input.maintenance).map(([kind, samples]) => [kind, {
-    elapsedMs: summarize(samples.elapsedMs, input.timingSamples),
-    peakRssBytes: summarize(samples.peakRssBytes, input.memorySamples),
-    cpuMs: summarize(samples.cpuMs, input.timingSamples),
-  }]));
   const browserHeap = input.browser === null ? null : {
     routes: Object.fromEntries(Object.entries(input.browser.measurements).map(([route, values]) => [
       route,
@@ -258,7 +277,7 @@ function summarizeProfile(input) {
       name,
       summarize(values, input.timingSamples),
     ])),
-    maintenance,
+    maintenance: null,
     browserHeap,
     database,
   };

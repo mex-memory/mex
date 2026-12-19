@@ -16,6 +16,8 @@ import { snapshotNotes } from "../../knowledge/personal-store.js";
 import type { runModel } from "../../model-runner/index.js";
 import { queueJob } from "../../record/background.js";
 import { openRecord } from "../../record/index.js";
+import { readDeepAnalysis } from "../../hub/machine/deep-analysis.js";
+import { changeHubJob } from "../../hub/machine/jobs.js";
 import { ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { runJobsList } from "../../record/jobs-command.js";
 import { ZERO } from "../../record/usage.js";
@@ -145,8 +147,8 @@ function fixtureClient(current: () => { head: string; pulls: ReturnType<typeof p
   return new ForgeClient(source, "fixture-login", fetch);
 }
 
-it.each([["claude-code", true], ["codex", true], ["codex", false]] as const)(
-  "publishes the first triage rule with %s, matching later support %s", async (agent, related) => {
+it.each([["claude-code", true, false], ["codex", true, false], ["codex", false, false], ["codex", true, true]] as const)(
+  "publishes the first triage rule with %s, matching later support %s, stop early %s", async (agent, related, stopEarly) => {
   const next = related ? repeatGuidance : "Use `queueTransport` only in the worker when the server is offline.";
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), "mex-learn-early-")));
   const home = join(fixture, ".mex"), root = join(fixture, "repo");
@@ -233,6 +235,15 @@ it.each([["claude-code", true], ["codex", true], ["codex", false]] as const)(
     const { job } = queueJob(writer, { kind: LEARN_KIND, projectId: project, params: plan });
     const get = () => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
     const run = () => runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) });
+    const hook = (session: string, event: string, fields: object) => execFileSync(binary, ["codex", event], {
+      cwd: root, encoding: "utf8", timeout: 20_000,
+      input: JSON.stringify({ session_id: session, hook_event_name: event, cwd: root, ...fields }),
+    });
+    const readAdapter = (session: string) => hook(session, "PostToolUse", { tool_name: "exec_command",
+      tool_use_id: session + "-read", tool_input: { command: "cat " + adapter },
+      // The live Codex host can return the file without an exit header.
+      tool_response: (stopEarly ? "" : "Exit code: 0\nOutput:\n") + readFileSync(join(root, adapter), "utf8") });
+    if (stopEarly) expect(hook("before", "SessionStart", { source: "startup" })).not.toContain(policyClaim);
     await run();
     expect(JSON.parse(get().checkpoint!).v2).toMatchObject({ phase: "triage", triaged: 0, harvestDone: false });
     expect(snapshotNotes(writer, project).files.size).toBe(0);
@@ -250,6 +261,19 @@ it.each([["claude-code", true], ["codex", true], ["codex", false]] as const)(
     expect([...firstNotes.keys()]).toEqual([earlyId]);
     expect(parseEntry(raw).mex).toMatchObject({ id: earlyId, one_line: policyClaim, status: "active" });
     const proof = () => learningProof(plan, raw, writer.setting(project, noteKey(earlyId!)));
+    const runView = () => readDeepAnalysis({ home }, project, job.id).run;
+    expect(runView()?.rules).toContainEqual(expect.objectContaining({ entryId: earlyId, status: "trial", text: policyClaim }));
+    if (stopEarly) {
+      expect(readAdapter("before")).toContain(policyClaim);
+      const stopped = changeHubJob({ home }, use => use(writer), process.env, job.id, { action: "stop", expectedState: "queued" });
+      expect(stopped.status).toBe(200);
+      expect(runView()).toMatchObject({ state: "cancelled", rules: [], questions: [] });
+      expect(snapshotNotes(writer, project).files.has(earlyId)).toBe(false);
+      expect(writer.setting(project, learnedTrialKey(earlyId))).toBeUndefined();
+      hook("after", "SessionStart", { source: "startup" });
+      expect(readAdapter("after")).not.toContain(policyClaim);
+      return;
+    }
     const earlyProof = proof();
     expect(earlyProof).toMatchObject({ support: { pulls: [31] },
       sources: [{ link: expect.stringContaining("/pull/31") }] });
@@ -673,7 +697,17 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
         expect(saved.mex.when).toBeUndefined();
         expect(saved.mex.fix).toBeUndefined();
         expect(deny).not.toContain("deny");
+        expect(saved.mex.checks).toContainEqual(expect.objectContaining({
+          kind: "symbol", role: "supporting", target: { file: adapter, symbol: "changedEntry" },
+        }));
         expect(read("prose", adapter)).toContain(proofClaim);
+        // The source and path still exist. A body change must invalidate
+        // the advice even though the pattern writer produced no trigger.
+        writeFileSync(join(checkout, adapter), readFileSync(join(checkout, adapter), "utf8").replace("stable(label)", "fallback(label)"));
+        await index();
+        const result = runCheck({ home, projectPath: checkout }).entries.find(item => item.id === rule.entryId);
+        expect(result?.verdict).toBe("changed");
+        expect(read("changed-prose", adapter)).not.toContain(proofClaim);
       }
       return;
     }
@@ -773,12 +807,19 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
       evidenceClass: "review", model: "none", label: LEARNED_TRIAL_LABEL + "Fixture",
       anchors: { scope: ["**/*.ts"] }, checks: [{ kind: "scope", role: "complete", target: { glob: "**" } }],
     }, {
-      producer: "learn-deeper", key: "old-anchored-trial", kind: "rule", text: "Restrict dispatch receipts to the sparrow queue.",
+      producer: "learn-deeper", key: "old-file-trial", kind: "rule", text: "Keep retry counters private in this adapter.",
       source: { type: "mined", ref: "fixture" }, evidenceClass: "mined", model: "none", label: LEARNED_TRIAL_LABEL + "Fixture",
       anchors: { scope: [adapter] }, checks: [{ kind: "scope", role: "complete", target: { glob: adapter } }],
+    }, {
+      producer: "learn-deeper", key: "old-anchored-trial", kind: "rule", text: "Restrict dispatch receipts to the sparrow queue.",
+      source: { type: "mined", ref: "fixture" }, evidenceClass: "mined", model: "none", label: LEARNED_TRIAL_LABEL + "Fixture",
+      anchors: { scope: [adapter] }, checks: [
+        { kind: "scope", role: "complete", target: { glob: adapter } },
+        { kind: "symbol", role: "supporting", target: { file: adapter, symbol: "changedEntry" } },
+      ],
     }], { home, projectPath: checkout, now: new Date(now - 90 * 86_400_000) });
-    const [old, broad, anchored] = aging;
-    if (old?.status !== "accepted" || broad?.status !== "accepted" || anchored?.status !== "accepted") throw new Error(JSON.stringify(aging));
+    const [old, broad, scoped, anchored] = aging;
+    if (old?.status !== "accepted" || broad?.status !== "accepted" || scoped?.status !== "accepted" || anchored?.status !== "accepted") throw new Error(JSON.stringify(aging));
     const ageReview = (id: string) => writer.db.prepare("SELECT reason, state FROM review WHERE project_id=? AND id GLOB ?").get(project, `learning.upkeep.age.${id}.*`);
     const calls = model.mock.calls.length;
     expect(writer.setting(project, LEARNED_ALWAYS_ON_SETTING)).toBeUndefined();
@@ -803,6 +844,9 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     expect(ageReview(broad.entryId)).toMatchObject(aged);
     expect(parseEntry(notes.get(broad.entryId)!).mex.status).toBe("active");
     expect(writer.setting(project, `knowledge.retired.${broad.entryId}`)).toBeUndefined();
+    // An exact path alone cannot exempt a rule from the age check.
+    expect(ageReview(scoped.entryId)).toMatchObject(aged);
+    expect(parseEntry(notes.get(scoped.entryId)!).mex.status).toBe("active");
     expect(ageReview(anchored.entryId)).toBeUndefined();
     expect(parseEntry(notes.get(anchored.entryId)!).mex.status).toBe("active");
     const laterCalls = model.mock.calls.slice(calls);
@@ -813,6 +857,100 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     rmSync(fixture, { recursive: true, force: true });
   }
 }, 180_000);
+
+// This rule names a file but no code, so only the reviewed lines say which function it depends on.
+const unnamedClaim = "Use the stable adapter in `src/changed.ts` instead of the fallback one.";
+const watchCases: Array<{ name: string; claim: string; other?: "changed" | "personal" | "team"; watched: boolean }> = [
+  { name: "watches the function a review changed when the rule names no code", claim: unnamedClaim, watched: true },
+  { name: "watches it beside a note whose own code has already changed", claim: unnamedClaim, other: "changed", watched: true },
+  { name: "saves a rule that names its function without a watch a personal note contradicts", claim: proofClaim, other: "personal", watched: false },
+  { name: "saves a rule that names no code without a watch a team note contradicts", claim: unnamedClaim, other: "team", watched: false },
+];
+it.each(watchCases)("$name", async ({ claim, other, watched }) => {
+  const { fixture, home, root, commit } = fixtureCheckout();
+  // The evaluator reads the wall clock, so the whole story is recent.
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const file = join(root, adapter);
+  const fixed = reviewed.join("\n").replace("fallback(label)", "stable(label)") + "\n";
+  const local = fixed.replace("stable(label)", "transport(label)");
+  try {
+    writeFileSync(file, reviewed.join("\n") + "\n");
+    const before = commit("Prepare the adapter change", daysAgo(10));
+    writeFileSync(file, fixed);
+    const head = commit("Wire the stable adapter (#31)", daysAgo(8));
+    const merged = pull(31, daysAgo(8), [], { before, after: head }, true);
+    Object.assign(merged.reviewThreads.nodes[0].comments.nodes[0], { body: claim, createdAt: daysAgo(9) });
+    const client = fixtureClient(() => ({ head, pulls: [merged] }));
+    const model = vi.fn<typeof runModel>(async ({ prompt, role }) => {
+      if (prompt.startsWith("Read this repository's recent pull requests")) return reply({ findings: [] });
+      if (role === "cheap") {
+        const items = [...prompt.matchAll(/^\[(i\d+)\] (?:maintainer(?: \(PR author\))?)(?: \([^\n]+\))?: ([^\n]+)/gmu)];
+        return reply({ o: items.filter(([, , quote]) => quote === claim).map(([, item, quote]) => ({
+          i: item, q: quote, n: claim, k: "api-design", s: [adapter], f: "stated", g: true, r: "changed" })) });
+      }
+      if (isNormPrompt(prompt)) return reply({ policies: [], norms: [{ text: claim, kind: "api-design", scope: [adapter],
+        patternable: false, support: promptObservations(prompt).map(item => item.id) }] });
+      expect(isGatePrompt(prompt)).toBe(true);
+      return reply(gateReply(prompt));
+    });
+
+    await runRepoStart({ cwd: root, write: () => {}, caller: "script", install: false, wait: false });
+    const writer = openRecord({ projectPath: root, home });
+    try {
+      const { path: checkout, project_id: project } = writer.checkout(root)!;
+      setCheckoutEnabled(writer, checkout, true);
+      const write = async (code: string) => {
+        writeFileSync(file, code);
+        await buildIndex({ root: checkout, projectId: project, recordDirectory: writer.location.directory, workers: 0 });
+      };
+      if (other) {
+        // Uncommitted work: this note saw a different body from the one the run is pinned to.
+        await write(local);
+        const [saved] = await propose([{
+          producer: "learn-deeper", key: "earlier-watch", kind: "rule", text: "Restrict dispatch receipts to the sparrow queue.",
+          source: { type: "mined", ref: "fixture" }, evidenceClass: "mined", model: "none", label: "Fixture", anchors: { scope: [adapter] },
+          checks: [{ kind: "scope", role: "complete", target: { glob: adapter } },
+            { kind: "symbol", role: "supporting", target: { file: adapter, symbol: "changedEntry" } }],
+        }], { home, projectPath: checkout });
+        if (saved?.status !== "accepted") throw new Error(JSON.stringify(saved));
+        if (other === "team") {
+          const name = saved.entryId + ".md";
+          mkdirSync(join(root, ".mex", "learned"), { recursive: true });
+          renameSync(join(home, "projects", project, "notes", name), join(root, ".mex", "learned", name));
+        }
+      }
+      await write(other === "personal" || other === "team" ? local : fixed);
+
+      const now = Date.now() - 86_400_000;
+      registerJobKind(createLearnKind({ client: async () => client, model, now: () => now }));
+      const window = { since: daysAgo(20), until: new Date(now).toISOString() };
+      const tree = (await PinnedTree.open(checkout, head))!;
+      const harvest = await previewHarvest(await planHarvest({ checkout, head, source, agent: "codex", ...window }, { client, tree }), { client, tree });
+      const plan = Plan.parse({ checkout, head, origin: source, source, agent: "codex", setup: "mixed", visibility: "public", ...window,
+        preferred: [], pulls: [], docs: [], gaps: [], refresh: true, estimate: harvest.estimate, ceiling: harvest.ceiling, harvest });
+      const { job } = queueJob(writer, { kind: LEARN_KIND, projectId: project, params: plan });
+      const get = () => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
+      for (let i = 0; i < 55 && get().state === "queued"; i++) await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) });
+      expect(get().state, String(get().reason)).toMatch(/^done/u);
+
+      const rows = reviewRows(writer, project, job.id);
+      expect(rows).toMatchObject([{ claim, status: "active", proven: false }]);
+      expect(writer.db.prepare("SELECT count(*) n FROM review WHERE project_id=? AND reason='contradiction'").get(project)?.n).toBe(0);
+      const id = rows[0]!.entryId;
+      const { checks } = parseEntry(snapshotNotes(writer, project).files.get(id)!).mex;
+      expect(checks).toContainEqual(expect.objectContaining({ kind: "scope", target: { glob: adapter } }));
+      expect(checks.filter(check => check.kind === "symbol")).toMatchObject(watched
+        ? [{ role: "supporting", target: { file: adapter, symbol: "changedEntry" } }] : []);
+      if (!watched) return;
+
+      const verdict = () => runCheck({ home, projectPath: checkout }).entries.find(item => item.id === id)?.verdict;
+      await write(fixed + "\nexport const unrelated = 1;\n");
+      expect(verdict()).toBe("held");
+      await write(local);
+      expect(verdict()).toBe("changed");
+    } finally { writer.close(); }
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+}, 120_000);
 
 it("proves a reverted change against its re-land as well as its revert", async () => {
   const { fixture, home, root, commit } = fixtureCheckout();

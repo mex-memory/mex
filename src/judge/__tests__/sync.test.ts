@@ -51,10 +51,11 @@ beforeEach(() => {
 });
 afterEach(() => { writer.close(); vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); });
 
-it("runs the capped cheap judge now without a legacy scaffold, and reuses exact cached judgments", async () => {
+it("runs the capped maintenance judge now without a legacy scaffold, and reuses exact cached judgments", async () => {
   pending();
   const first = await sync(); expect(first).toMatchObject({ state: "done", results: 1, tokens_used: 40 });
-  expect(dependencies.model).toHaveBeenCalledWith(expect.objectContaining({ role: "cheap", purpose: "judge", automatic: expect.any(Object) }));
+  expect(dependencies.model).toHaveBeenCalledWith(expect.objectContaining({ role: "maintenance", purpose: "judge", automatic: expect.any(Object) }));
+  expect(dependencies.model).not.toHaveBeenCalledWith(expect.objectContaining({ setup: expect.anything() }));
   await sync(); expect(dependencies.model).toHaveBeenCalledTimes(1);
   expect(existsSync(join(root, ".mex/ROUTER.md"))).toBe(false);
   expect(git("diff", "--cached", "--name-only")).toBe("");
@@ -79,6 +80,7 @@ it("leaves timed-out work durable without bypassing idle after foreground handov
   pending(); registerJobKind(createJudgeKind(dependencies));
   const job = await runJudgeSync({ home, projectPath: root }, { available: () => true, write: vi.fn(), budgetMs: 0 });
   expect(job!.state).toBe("queued"); expect(dependencies.model).not.toHaveBeenCalled();
+  expect(writer.setting("manual-job", job!.id)).toBe("true");
   await runOneBatch(writer, "fixture"); expect(row(job!.id).state).toBe("waiting");
 });
 

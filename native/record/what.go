@@ -602,15 +602,23 @@ func ReadWhat(file, session, project, checkout string) (WhatSummary, error) {
  CASE WHEN e.closed=1 AND d.action IN ('given','replaced') THEN 1 ELSE 0 END`
 	}
 	// Internal markers (the start brief's slot) are bookkeeping, not knowledge given.
-	rows, err := db.QueryContext(ctx, `SELECT `+columns+` FROM deliveries d JOIN epochs e ON e.session_id=d.session_id AND e.agent_id=d.agent_id AND e.epoch=d.epoch WHERE d.session_id=? AND d.project_id=? AND d.checkout=? AND d.moment<>'correction' AND d.entry_id NOT LIKE 'mex:%' ORDER BY d.rowid LIMIT 401`, out.Session, project, checkout)
+	source, ordering := "deliveries", "d.rowid"
+	classification := "d.action IN ('given','replaced'),d.action='withheld'"
+	if version >= 5 {
+		classification = "d.action IN ('given','replaced'),d.action='withheld' AND d.detail=''"
+	}
+	if version >= 20 {
+		source, ordering, classification = "session_delivery_counts", "d.receipt_order", "d.gave,d.held_back"
+	}
+	rows, err := db.QueryContext(ctx, `SELECT `+columns+`,`+classification+` FROM `+source+` d JOIN epochs e ON e.session_id=d.session_id AND e.agent_id=d.agent_id AND e.epoch=d.epoch WHERE d.session_id=? AND d.project_id=? AND d.checkout=? AND d.moment<>'correction' AND d.entry_id NOT LIKE 'mex:%' ORDER BY `+ordering+` LIMIT 401`, out.Session, project, checkout)
 	if err != nil {
 		return out, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var it WhatItem
-		var empty, closed int
-		if err = rows.Scan(&it.ID, &it.Title, &it.Kind, &it.Level, &it.Action, &it.Detail, &it.At, &it.Moment, &it.After, &empty, &closed); err != nil {
+		var empty, closed, gave, withheld int
+		if err = rows.Scan(&it.ID, &it.Title, &it.Kind, &it.Level, &it.Action, &it.Detail, &it.At, &it.Moment, &it.After, &empty, &closed, &gave, &withheld); err != nil {
 			return out, err
 		}
 		if len(out.Items) == 400 {
@@ -624,14 +632,8 @@ func ReadWhat(file, session, project, checkout string) (WhatSummary, error) {
 		out.Items = append(out.Items, it)
 		out.EstimatedFalse += empty
 		out.ClosedDeliveries += closed
-		switch it.Action {
-		case "given", "replaced":
-			out.Gave++
-		case "withheld":
-			if it.Detail == "" {
-				out.Withheld++
-			}
-		}
+		out.Gave += gave
+		out.Withheld += withheld
 	}
 	if err = rows.Err(); err != nil {
 		return out, err

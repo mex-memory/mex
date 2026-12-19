@@ -70,12 +70,13 @@ type StageReport struct {
 
 // StageItem is one entry as the run left it.
 type StageItem struct {
-	ID      string `json:"id"`
-	Level   string `json:"level"`
-	Path    string `json:"path"`
-	Kind    string `json:"kind"`
-	Status  string `json:"status"`
-	Verdict string `json:"verdict"`
+	Conflict string `json:"conflict,omitempty"`
+	ID       string `json:"id"`
+	Level    string `json:"level"`
+	Path     string `json:"path"`
+	Kind     string `json:"kind"`
+	Status   string `json:"status"`
+	Verdict  string `json:"verdict"`
 	// EntryHash binds a consumer to the exact entry this evaluator parsed.
 	EntryHash           string   `json:"entry_hash"`
 	RuleEvidence        []string `json:"rule_evidence,omitempty"`
@@ -115,6 +116,7 @@ func RunStage(opts StageOptions) (StageReport, error) {
 		return report, err
 	}
 	defer ev.Close()
+	ev.setupChecks = make(map[*Entry]setupFinding)
 	closeRecords, urlFailed := ev.useURLRecords(opts.RecordDirectory, opts.ProjectID, opts.Explicit)
 	defer closeRecords()
 	asOf := ""
@@ -122,6 +124,7 @@ func RunStage(opts StageOptions) (StageReport, error) {
 		if ix, err := index.Open(opts.RecordDirectory, opts.ProjectID, opts.Checkout); err == nil {
 			defer ix.Close()
 			ev.UseIndex(ix)
+			ev.layers = &layerStage{deadline: opts.Deadline}
 			asOf = ix.AsOf()
 		}
 		// Calls relations read the code graph when the checkout has one.
@@ -195,6 +198,11 @@ func RunStage(opts StageOptions) (StageReport, error) {
 			continue
 		}
 		inputs := ev.inputsHash(l, asOf)
+		item.Conflict = ev.conflict(l.Entry).reason
+		if _, reason := ev.setupProblem(l.Entry); reason != "" {
+			// A repeat model read cannot make an invalid Setup claim true.
+			item.Conflict = reason
+		}
 		var signal *rulechange.Signal
 		learned := item.Learned
 		if l.Level != Hint {
@@ -296,7 +304,7 @@ type checkoutCrossings struct {
 // rule change. Both the stage and live delivery use the original results
 // here, including the link observations that a file-only recheck lacks.
 func (x *checkoutCrossings) keeps(e *Entry, learned bool, res Result, signal *rulechange.Signal) bool {
-	if x.directory == "" || signal != nil || (res.Verdict != Broken && res.Verdict != Changed) || res.CompleteGone() {
+	if res.Conflict != "" || x.directory == "" || signal != nil || (res.Verdict != Broken && res.Verdict != Changed) || res.CompleteGone() {
 		return false
 	}
 	var files []string
@@ -368,11 +376,11 @@ func settle(res *Result, signal *rulechange.Signal, learned, modelHeld bool) {
 	}
 	readable := true
 	for _, c := range res.Checks {
-		if c.Status == Floor || c.Status == Gone || (learned && c.Kind == "source" && c.Status == Fail && c.Now == nil) {
+		if c.MissingDirectCall || c.Status == Floor || c.Status == Gone || (learned && c.Kind == "source" && c.Status == Fail && c.Now == nil) {
 			readable = false
 		}
 	}
-	if modelHeld && readable && res.Verdict == Changed && !(signal != nil && signal.Pending) {
+	if modelHeld && readable && res.Conflict == "" && res.Verdict == Changed && !(signal != nil && signal.Pending) {
 		res.Verdict = Held
 		res.Label = "checked by model"
 	}
@@ -446,6 +454,9 @@ func ReadTouchesEntries(opts StageOptions) bool {
 		if l.Err != nil {
 			continue
 		}
+		if policyTouched(l.Entry, wanted) {
+			return true
+		}
 		if rel, err := filepath.Rel(opts.Checkout, l.Path); err == nil && wanted[filepath.ToSlash(rel)] {
 			return true
 		}
@@ -454,6 +465,9 @@ func ReadTouchesEntries(opts StageOptions) bool {
 				if wanted[f] {
 					return true
 				}
+			}
+			if c.Kind == "scope" && wanted[str(c.Target, "glob")] {
+				return true
 			}
 			if c.Kind == "pattern" {
 				for p := range wanted {
@@ -469,10 +483,20 @@ func ReadTouchesEntries(opts StageOptions) bool {
 
 // touches says whether an entry reads one of the changed paths, or is one.
 func touches(l Loaded, checkout string, changed map[string]bool) bool {
+	if policyTouched(l.Entry, changed) {
+		return true
+	}
 	if rel, err := filepath.Rel(checkout, l.Path); err == nil && changed[filepath.ToSlash(rel)] {
 		return true
 	}
 	for _, c := range l.Entry.Checks {
+		if c.Kind == "relation" && c.Target["query"] == "imports" {
+			for p := range changed {
+				if matchScope(str(c.Target, "from"), p) {
+					return true
+				}
+			}
+		}
 		if c.Kind == "pattern" || c.Kind == "symbol" || c.Kind == "scope" {
 			// A pattern's scope or a moved symbol can involve any file.
 			scope := str(c.Target, "scope")
@@ -499,21 +523,135 @@ func matchScope(scope, path string) bool {
 	return strings.HasPrefix(path, pathscope.Prefix(scope))
 }
 
+// A supporting symbol resolved in its original file depends on the current
+// bytes and the local parser result. A timestamp would revoke a judgement
+// even on an identical rebuild. Keep the snapshot dependency when resolution
+// could depend on other files (including a rename or a relink).
+func (ev *Evaluator) symbolInput(c Check, asOf string) string {
+	fallback := "index " + asOf
+	if ev.index == nil || c.Role != Supporting {
+		return fallback
+	}
+	file, symbol := str(c.Target, "file"), str(c.Target, "symbol")
+	if matches, _ := ev.indexAgreement(file); !matches || ev.files.read(file).err != nil {
+		return fallback
+	}
+	o, miss := ev.index.Outline(file)
+	if miss != nil || o.Dropped != 0 {
+		return fallback
+	}
+	path := strings.Split(symbol, ".")
+	at := findSymbol(o.Symbols, path, true)
+	if at < 0 || at != findSymbol(o.Symbols, path, false) {
+		return fallback
+	}
+	// Include all names, kinds, parent links and spans (including overloads)
+	// and bind the result to its file even in entries with multiple checks.
+	raw, err := json.Marshal(o.Symbols)
+	if err != nil {
+		return fallback
+	}
+	return "symbol outline v1 " + file + " " + hashBytes(raw)
+}
+
+// Exact scope checks beside a file-backed check (common in Deep entries)
+// observe one indexed path. Its bytes are already inputs. Do not tie that
+// observation to a global build timestamp. For a learned symbol with
+// companion files, check whether we can bind the complete scope instead.
+func (ev *Evaluator) scopeInput(e *Entry, glob, asOf string) string {
+	fallback := "index " + asOf
+	if ev.literalScopeState(glob) != Pass || ev.indexBehindHead() {
+		return ev.symbolScopeInput(e, glob, fallback)
+	}
+	ix, ok := ev.index.(interface {
+		PathsMatching(string, int) ([]string, bool, error)
+	})
+	if !ok {
+		return fallback
+	}
+	for _, other := range e.Checks {
+		if other.Kind == "scope" {
+			continue
+		}
+		for _, file := range targetFiles(other) {
+			if file != glob || ev.files.read(file).err != nil {
+				continue
+			}
+			paths, more, err := ix.PathsMatching(glob, 1)
+			if err == nil && !more && len(paths) == 1 && paths[0] == glob {
+				return "indexed file v1 " + glob
+			}
+			return fallback
+		}
+	}
+	return ev.symbolScopeInput(e, glob, fallback)
+}
+
 // inputsHash fingerprints everything an entry's verdict depends on: its own
 // file, the current state of every file its checks read, and the file
 // index's snapshot when a check reads the index.
 func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 	lines := []string{"entry " + l.Hash}
+	// Only the conflict changes the key. Unrelated prose edits cannot
+	// invalidate every learned verdict or trigger a new paid confirmation.
+	if conflict := ev.conflict(l.Entry); conflict.reason != "" {
+		lines = append(lines, "counterevidence v1 "+conflict.file+" "+conflict.hash)
+	}
+	if l.Entry.directCall() != "" {
+		// Do not reuse a confirmation made before direct calls were checked.
+		lines = append(lines, "direct call evidence v1")
+	}
+	if l.Entry.headerCheck() {
+		lines = append(lines, "generated header v1")
+	}
+	for _, c := range l.Entry.Checks {
+		if ev.unindexedLayer(l.Entry, c) {
+			lines = append(lines, "unverified import scope "+l.Entry.Source.Ref)
+			break
+		}
+		if legacyScript(l.Entry, c) {
+			lines = append(lines, "legacy manifest v1")
+			break
+		}
+	}
 	// Previous builds rejected a notice on any final-newline change.
 	// Re-evaluate those entries on upgrade without flushing other verdicts.
 	if l.Entry.Kind == "rule" && l.Entry.Source.PackageNotice(l.Entry.ID) {
 		lines = append(lines, "package notice proof v2")
 	}
+	if workflowClaims(l.Entry) != nil {
+		lines = append(lines, "workflow invocation context v2")
+	}
+	// The outcome is the input: it also covers a folder, a mypy.ini or an
+	// index path that no check names. Holds and model confirmations from
+	// before the guard stop matching; entries without a problem keep theirs.
+	if _, reason := ev.setupProblem(l.Entry); reason != "" {
+		lines = append(lines, "setup guard v1 "+reason)
+	}
+	// Invalidate pre-upgrade holds even when the changed selector, workflow
+	// or moved declaration was already present during the last evaluation.
+	for _, c := range l.Entry.Checks {
+		if c.Kind == "command" || c.Kind == "symbol" && l.Entry.pinsSymbols() || c.Kind == "key" && workflowWithoutSteps(l.Entry) {
+			lines = append(lines, "command and learned symbol proof v2")
+			break
+		}
+	}
 	for _, c := range l.Entry.Checks {
 		for _, f := range targetFiles(c) {
 			lines = append(lines, "file "+f+" "+inputState(ev.files.read(f)))
 		}
-		if c.Kind == "symbol" || c.Kind == "pattern" || c.Kind == "relation" || c.Kind == "scope" {
+		switch c.Kind {
+		case "symbol":
+			lines = append(lines, ev.symbolInput(c, asOf))
+		case "scope":
+			lines = append(lines, ev.scopeInput(l.Entry, str(c.Target, "glob"), asOf))
+		case "pattern":
+			if c.Role == Supporting && c.Target["expect"] == "exact" && c.Target["match"] == "literal" && exactPatternFile(c.Target) != "" && str(c.Target, "pattern") != "" {
+				lines = append(lines, "live supporting literal v2")
+			} else {
+				lines = append(lines, "index "+asOf)
+			}
+		case "relation":
 			lines = append(lines, "index "+asOf)
 		}
 		if c.Kind == "relation" && str(c.Target, "query") == "calls" && ev.graph != nil {
@@ -523,8 +661,14 @@ func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 		if c.Kind == "pattern" && exactPatternFile(c.Target) == "" && ev.indexBehindHead() {
 			lines = append(lines, "index behind HEAD")
 		}
-		if c.Kind == "scope" && ev.indexBehindHead() {
-			lines = append(lines, "index behind HEAD")
+		if c.Kind == "scope" {
+			glob := str(c.Target, "glob")
+			if status := ev.literalScopeState(glob); status != "" {
+				lines = append(lines, "scope "+glob+" "+string(status))
+			}
+			if ev.indexBehindHead() {
+				lines = append(lines, "index behind HEAD")
+			}
 		}
 		if url := str(c.Target, "url"); c.Kind == "source" && url != "" && ev.urlSource != nil {
 			captured := str(c.Saw, "hash")

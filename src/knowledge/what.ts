@@ -1,4 +1,5 @@
-import { spawnSync } from "node:child_process";
+import { basename, dirname } from "node:path";
+import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { recordLocation } from "../record/index.js";
 import { KnowledgeError } from "./contract.js";
@@ -69,14 +70,14 @@ function checkSession(session: string): void {
 }
 
 /** Asks the hook binary, the only writer of session records, so the wording is the one hooks use. */
-export function askHook(mode: "--what" | "--session-pause" | "--judge-preview", request: Record<string, unknown>): unknown {
-  const binary = rankBinary();
+export function askHook(mode: "--what" | "--session-pause" | "--judge-preview", request: Record<string, unknown>, env = process.env, home?: string): unknown {
+  const binary = rankBinary(home, env);
   if (!binary) return undefined;
   const result = spawnSync(binary, [mode], {
     input: JSON.stringify(request), encoding: "utf8", windowsHide: true,
     // Leaves room for a first start on Windows, which scans a new executable.
     timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
-    env: { ...process.env, MEX_BACKGROUND: "1" },
+    env: { ...env, MEX_BACKGROUND: "1" },
   });
   if (result.error || (result.status !== 0 && result.status !== 1)) throw new KnowledgeError("RECORD_UNAVAILABLE", "MEX couldn't read its session record. Try again.");
   try { return JSON.parse(result.stdout); }
@@ -118,9 +119,41 @@ export function what(options: KnowledgeOptions, session = ""): WhatReport {
 }
 
 /** Pauses or resumes MEX for one agent session, as typing `mex pause` or `mex resume` in it does. */
-export function setSessionPause(paused: boolean, options: KnowledgeOptions, session = ""): PauseResult {
+interface ExactPause {
+  home: string;
+  project: string;
+  agent: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function setSessionPause(paused: boolean, options: KnowledgeOptions, session?: string): PauseResult;
+export function setSessionPause(paused: boolean, options: KnowledgeOptions, session: string, target: ExactPause): Promise<PauseResult>;
+export function setSessionPause(paused: boolean, options: KnowledgeOptions, session = "", target?: ExactPause): PauseResult | Promise<PauseResult> {
   checkSession(session);
-  const response = askHook("--session-pause", { cwd: options.projectPath ?? process.cwd(), session, paused }) as PauseResult | undefined;
+  const request = { cwd: options.projectPath ?? process.cwd(), session, paused };
+  if (target) {
+    const { home, project, agent, env } = target;
+    if (!session) throw new KnowledgeError("INVALID_SESSION", "Choose a session first.");
+    const binary = rankBinary(home, env);
+    if (!binary) throw new KnowledgeError("HOOK_MISSING", "MEX’s hook program is missing. Run mex doctor.");
+    return new Promise((resolve, reject) => {
+      const unavailable = () => reject(new KnowledgeError("RECORD_UNAVAILABLE", "MEX couldn’t save the session change. Try again."));
+      const child = execFile(binary, ["--session-pause-exact"], {
+        encoding: "utf8", windowsHide: true, timeout: 10_000, maxBuffer: 16_384,
+        env: { ...env ?? process.env, MEX_BACKGROUND: "1" },
+      }, (error, stdout) => {
+        if (error && error.code !== 1) return unavailable();
+        try {
+          const result = JSON.parse(stdout) as PauseResult;
+          if (typeof result.ok !== "boolean" || (result.ok && (result.session !== session || result.agent !== agent))) return unavailable();
+          resolve(result);
+        } catch { unavailable(); }
+      });
+      child.stdin?.on("error", unavailable);
+      child.stdin?.end(JSON.stringify({ ...request, exact: { home, project, agent } }));
+    });
+  }
+  const response = askHook("--session-pause", request) as PauseResult | undefined;
   if (response === undefined) throw new KnowledgeError("HOOK_MISSING", MISSING_HOOK.replace("its session record can't be read", "no session can be " + (paused ? "paused" : "resumed")));
   return response;
 }
@@ -129,12 +162,11 @@ export function setSessionPause(paused: boolean, options: KnowledgeOptions, sess
 export function noteProbe(id: string, kind: "opened" | "wrong", options: KnowledgeOptions,
   detail?: { invocation: string }): boolean {
   try {
-    const binary = rankBinary();
-    if (!binary) {
-      return false;
-    }
     const p = knowledgeProject(options);
     const env = options.env ?? process.env;
+    if (basename(p.location.home) !== ".mex") return false;
+    const binary = rankBinary(p.location.home, options.env);
+    if (!binary) return false;
     const result = spawnSync(binary, ["--probe"], {
       input: JSON.stringify({
         entry: id,
@@ -152,6 +184,7 @@ export function noteProbe(id: string, kind: "opened" | "wrong", options: Knowled
       maxBuffer: 16384,
       env: {
         ...env,
+        MEX_HOME: dirname(p.location.home),
         MEX_BACKGROUND: "1"
       }
     });

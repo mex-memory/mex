@@ -64,7 +64,8 @@ async function mine(f: Fixture) {
 const FAKE_HASH = `sha256:${"1".repeat(64)}`;
 /** The evaluator's stand-in: echoes stated observations and makes up the rest. */
 const observeChecks: ObserveChecks = checks => checks.map(check => {
-  const saw = check.saw ?? ({ key: { value: "observed" }, command: { exists: true }, source: { hash: FAKE_HASH }, pattern: { count: 0 } } as Record<string, unknown>)[check.kind];
+  const command = check.kind === "command" && check.target.checkScript ? { exists: true, hash: FAKE_HASH } : { exists: true };
+  const saw = check.saw ?? ({ key: { value: "observed" }, command, quote: { hash: FAKE_HASH }, source: { hash: FAKE_HASH }, pattern: { count: 0 } } as Record<string, unknown>)[check.kind];
   return { check: { ...check, saw, files: {} } as EntryCheck };
 });
 
@@ -150,7 +151,7 @@ describe("generated files and headers", () => {
       expect(entry.mex).toMatchObject({ kind: "pitfall", evidence: "mined", source: { producer: "code-facts" } });
       expect(entry.mex.source.label).toMatch(/^mined from code, \d+ of \d+ /u);
       expect(`${entry.mex.one_line} ${entry.text}`).toMatch(/generated/u);
-      expect(entry.mex.checks.map(check => check.role)).toEqual(["complete"]);
+      expect(entry.mex.checks.map(check => check.role)).toEqual(entry.mex.scope[0] === "out/api.ts" ? ["complete", "supporting"] : ["complete"]);
     }
     expect(byScope(entries, "gen/**")).toMatchObject({
       text: "Files under `gen/` are generated (each carries a \"DO NOT EDIT\" header, written by `protoc-gen-ts`). Don't edit them by hand; change what generates them and regenerate.",
@@ -165,7 +166,10 @@ describe("generated files and headers", () => {
     });
     expect(byScope(entries, "out/api.ts")).toMatchObject({
       text: expect.stringContaining("`out/api.ts` is generated from `proto/api.proto`"),
-      mex: { source: { label: "mined from code, 3 of 3 changes came with api.proto" }, checks: [{ kind: "source", target: { file: "out/api.ts" } }] },
+      mex: { source: { label: "mined from code, 3 of 3 changes came with api.proto" }, checks: [
+        { kind: "source", target: { file: "out/api.ts" } },
+        { kind: "source", role: "supporting", target: { file: "proto/api.proto" } },
+      ] },
     });
     // The literals are counted by the file index the evaluator reads.
     expect(readPatterns(indexDirectory(f.location.directory, f.projectId)).map(item => item.pattern)).toEqual(
@@ -304,10 +308,10 @@ describe("CI path obligations", () => {
     expect(result.summary).toContain("small repo: 1 commit, 1 source file; mined facts skipped");
     const procedure = active(f).find(entry => entry.mex.source.ref === ".github/workflows/ci.yml");
     const ignored = active(f).find(entry => entry.mex.source.ref === ".github/workflows/ignore.yml");
-    expect(ignored?.text).toBe("CI runs `npm run test` on push (`.github/workflows/ignore.yml`).");
+    expect(ignored?.text).toBe("CI runs `npm test` on matching push events (`.github/workflows/ignore.yml`). Locally, run `npm run test`.");
     expect(ignored?.text).not.toContain("docs");
     expect(ignored?.mex.scope).toEqual(["**"]);
-    const text = "After changes in `src/**` and `package.json`, run `npm run test`, `npm run lint` and `npm run generate` (CI runs them in `.github/workflows/ci.yml`).";
+    const text = "After changes in `src/**` and `package.json`, run `npm run test`, `npm run lint` and `npm run generate` locally. CI runs `npm test`, `npm run lint` and `npm run generate` in `.github/workflows/ci.yml`.";
     expect(procedure).toMatchObject({ text, mex: {
       scope: ["src/**", "package.json"], one_line: text, evidence: "mined",
       source: { type: "ci", ref: ".github/workflows/ci.yml", label: "mined from code, 3 of 3 CI steps in ci.yml run locally" },
@@ -315,7 +319,10 @@ describe("CI path obligations", () => {
         { kind: "key", role: "complete", target: { file: ".github/workflows/ci.yml", pointer: "/on/pull_request/paths" } },
         { kind: "command", role: "supporting", target: { run: "npm run test", file: "package.json", pointer: "/scripts/test" } },
         { kind: "command", role: "supporting", target: { run: "npm run lint", file: "package.json", pointer: "/scripts/lint" } },
-        { kind: "command", role: "supporting", target: { run: "npm run generate", file: "package.json", pointer: "/scripts/generate" } },
+        { kind: "command", role: "supporting", target: { run: "npm run generate", file: "package.json", pointer: "/scripts/generate", checkScript: true } },
+        ...[2, 3, 4].map(index => ({ kind: "command", role: "complete", target: {
+          file: ".github/workflows/ci.yml", pointer: `/jobs/check/steps/${index}/run`, checkScript: true,
+        } })),
       ],
     } });
   });
@@ -334,10 +341,12 @@ describe("CI path obligations", () => {
     expect(result.summary).toContain("CI 1 saved, 0 to Review, 0 dropped (1 skipped: CI step in a folder that is not a package)");
     const [procedure] = active(f).filter(entry => entry.mex.kind === "procedure");
     expect(procedure).toMatchObject({
-      text: "After changes in `packages/api/**`, run `npm run -w packages/api generate` (CI runs it in `.github/workflows/api.yml`).",
+      text: "After changes in `packages/api/**`, run `npm run -w packages/api generate` locally. CI runs `cd packages/api && npm run generate` in `.github/workflows/api.yml`.",
       mex: { checks: [
         { kind: "key", target: { file: ".github/workflows/api.yml", pointer: "/on/pull_request/paths" } },
         { kind: "command", role: "supporting", target: { run: "npm run -w packages/api generate", file: "packages/api/package.json", pointer: "/scripts/generate" } },
+        { kind: "key", role: "complete", target: { file: ".github/workflows/api.yml", pointer: "/jobs/gen/defaults/run/working-directory" }, saw: { value: "packages/api" } },
+        { kind: "command", role: "complete", target: { file: ".github/workflows/api.yml", pointer: "/jobs/gen/steps/0/run", checkScript: true } },
       ] },
     });
   });
@@ -361,7 +370,10 @@ describe("CI path obligations", () => {
     expect(ci.text).toContain("`cd native/engine && cargo test --locked`");
     expect(ci.mex.checks).toContainEqual(expect.objectContaining({ kind: "command", target: expect.objectContaining({ run: "cd native/engine && cargo test --locked" }) }));
     const gen = procedures.find(entry => entry.mex.source.ref === ".github/workflows/gen.yml")!;
-    expect(gen.mex.checks.slice(1)).toMatchObject([{ kind: "command", target: { run: "cd tools/gen && cargo test", file: ".github/workflows/gen.yml" } }]);
+    expect(gen.mex.checks.slice(1)).toMatchObject([
+      { kind: "key", target: { pointer: "/jobs/gen/steps/0/working-directory" }, saw: { value: "./tools/gen/" } },
+      { kind: "command", target: { run: "cd tools/gen && cargo test", file: ".github/workflows/gen.yml" } },
+    ]);
     expect(procedures.some(entry => entry.mex.source.ref === ".github/workflows/odd.yml")).toBe(false);
   });
 
@@ -381,13 +393,16 @@ describe("CI path obligations", () => {
     expect(result.summary).toContain("CI 2 saved, 0 to Review, 0 dropped (1 skipped: CI step needs secrets or services; 1 skipped: CI step in a folder that is not a package)");
     const texts = active(f).filter(entry => entry.mex.kind === "procedure").map(entry => entry.text).sort();
     expect(texts).toEqual([
-      "After changes in `packages/api/**`, run `npm run -w packages/api build:types` (CI runs it in `.github/workflows/types.yml`).",
+      "After changes in `packages/api/**`, run `npm run -w packages/api build:types` locally. CI runs `cd packages/api && npm run build:types` in `.github/workflows/types.yml`.",
       "After changes in `packages/api/**`, run `npm run test:api` and `npm run lint:api` (CI runs them in `.github/workflows/api.yml`).",
     ]);
     const api = active(f).find(entry => entry.mex.source.ref === ".github/workflows/api.yml")!;
     expect(api.mex.checks.slice(1)).toMatchObject([
       { kind: "command", role: "supporting", target: { run: "npm run test:api", file: "package.json", pointer: "/scripts/test:api" } },
       { kind: "command", role: "supporting", target: { run: "npm run lint:api", file: "package.json", pointer: "/scripts/lint:api" } },
+      ...[1, 2].map(index => ({ kind: "command", role: "complete", target: {
+        file: ".github/workflows/api.yml", pointer: `/jobs/check/steps/${index}/run`, checkScript: true,
+      } })),
     ]);
   });
 
@@ -424,6 +439,82 @@ describe("CI path obligations", () => {
     expect(procedures.some(entry => entry.text.includes("AGENTS.md"))).toBe(false);
   });
 
+  it("pins public CI filters together under the check limit and leaves private expressions out", { timeout: 60_000 }, async () => {
+    const file = ".github/workflows/build.yml";
+    const ids = [1, 2, 3, 4, 5, 6];
+    const jobs = ids.map(id => `  gate${id}:
+    outputs:
+      enabled: \${{ steps.check.outputs.enabled }}
+    steps:
+      - id: check
+        run: echo enabled=true
+  build${id}:
+    needs: [gate${id}]
+    if: needs.gate${id}.outputs.enabled == 'true'
+    steps:
+      - if: github.event_name == 'pull_request'
+        run: npm run lint:${id}
+`).join("");
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: Object.fromEntries(ids.map(id => [`lint:${id}`, "eslint ."])) }),
+      [file]: `on:\n  pull_request:\n    paths: ["src/**"]\njobs:\n${jobs}`,
+      ".github/workflows/private.yml": `on:\n  pull_request:\n    paths: ["src/**"]\njobs:
+  probe:
+    if: env.VALUE == 'private-marker'
+    steps:
+      - run: npm run lint:1
+`,
+    });
+    await prepare(f);
+    await run(f);
+    const entries = active(f);
+    const privateNote = entries.find(entry => entry.mex.source.ref === ".github/workflows/private.yml")!;
+    expect(privateNote.text).toContain("CI can run");
+    expect(JSON.stringify(privateNote)).not.toContain("private-marker");
+    const note = entries.find(entry => entry.mex.source.ref === file)!;
+    expect(note.mex.checks.length).toBeLessThanOrEqual(32);
+    expect(note.text).not.toContain("lint:6");
+    for (const id of ids.slice(0, 5)) {
+      expect(note.text).toContain(`lint:${id}`);
+      for (const at of [`gate${id}/outputs/enabled`, `build${id}/if`, `build${id}/needs`, `build${id}/steps/0/if`, `build${id}/steps/0/run`]) {
+        expect(note.mex.checks).toContainEqual(expect.objectContaining({
+          role: "complete", target: expect.objectContaining({ file, pointer: `/jobs/${at}` }),
+        }));
+      }
+    }
+  });
+
+  it("uses the manager the workflow names while assigning only the local check", { timeout: 60_000 }, async () => {
+    const file = ".github/workflows/check.yml";
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { check: "node --test", lint: "eslint ." } }),
+      [file]: `on:
+  push:
+    branches: [main, release]
+    paths-ignore: ['docs/**']
+jobs:
+  first:
+    steps:
+      - run: pnpm run check
+  second:
+    steps:
+      - run: yarn run check
+`,
+      "AGENTS.md": "Run `pnpm run lint` before you finish.\n",
+    });
+    await prepare(f);
+    await run(f);
+    const records = active(f);
+    const ci = records.find(entry => entry.mex.source.ref === file)!;
+    expect(ci.text).toBe("CI runs `pnpm run check` and `yarn run check` on matching push events (`.github/workflows/check.yml`). Locally, run `npm run check`.");
+    const checks = ci.mex.checks.filter(check => check.kind === "command");
+    expect(checks.map(check => check.target.pointer)).toEqual(["/scripts/check", "/jobs/first/steps/0/run", "/jobs/second/steps/0/run"]);
+    expect(new Set(checks.map(check => check.target.run))).toEqual(new Set(["npm run check"]));
+    const finish = records.find(entry => entry.mex.source.ref === "AGENTS.md")!;
+    expect(finish.text).toBe("Before you finish, run `pnpm run lint` (`AGENTS.md`).");
+    expect(finish.mex.checks[0]).toMatchObject({ kind: "command", target: { run: "pnpm run lint" } });
+  });
+
   it("records a finish line when CI does not already name that command", { timeout: 60_000 }, async () => {
     const f = fixture({
       "package.json": JSON.stringify({ name: "app", scripts: { check: "node scripts/check.mjs", lint: "eslint ." } }),
@@ -438,8 +529,8 @@ describe("CI path obligations", () => {
     expect(procedure).toMatchObject({ text, mex: {
       scope: ["**"], one_line: text, source: { type: "rule-file", ref: "AGENTS.md" },
       checks: [
-        { kind: "key", role: "complete", target: { file: "package.json", pointer: "/scripts/check" } },
-        { kind: "command", role: "supporting", target: { run: "npm run check", file: "package.json", pointer: "/scripts/check" } },
+        { kind: "command", role: "complete", target: { run: "npm run check", file: "package.json", pointer: "/scripts/check", checkScript: true } },
+        { kind: "quote", role: "complete", target: { file: "AGENTS.md", exact: "Run `npm run check` before you finish.", prefix: "", suffix: "" } },
       ],
     } });
     expect(procedure!.text).not.toContain("lint");
@@ -509,7 +600,7 @@ jobs:
     await prepare(f);
     const result = await run(f);
     expect(result.summary).toContain("CI 1 saved");
-    const text = "CI runs `npm run check` and `npm run test` on push and pull request, except changes under `adapters/**` (`.github/workflows/ci.yml`).";
+    const text = "CI runs `npm run check` and `npm run test` on matching push and pull request events, with exclusions including `adapters/**` (`.github/workflows/ci.yml`).";
     const procedure = active(f).find(entry => entry.mex.kind === "procedure");
     expect(procedure?.text).toBe(text);
     expect(procedure?.mex.scope).toEqual(["**"]);
@@ -645,7 +736,7 @@ jobs:
 
   it("resolves a CI variable from the job env or one matrix value, and drops one it cannot", { timeout: 60_000 }, async () => {
     const f = fixture({
-      "scripts/ci.ts": "console.log('box')\n",
+      "scripts/ci.ts": "import { spawnSync } from 'node:child_process';\nspawnSync('npx', ['vitest', 'run', process.argv[2]!]);\n",
       "scripts/check.ts": "console.log('box')\n",
       ".github/workflows/box.yml": `on: push
 jobs:
@@ -688,6 +779,49 @@ jobs:
     expect(text).not.toContain("[unverified command removed]");
   });
 
+  it("never recommends a runner script that needs the CI event, OIDC or a cloud box", { timeout: 60_000 }, async () => {
+    const job = (name: string, run: string) => `  ${name}:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`;
+    const f = fixture({
+      // Launches tests too, so only what it reads tells it apart from a local check.
+      "infra/event/ci.ts": "import { readFileSync } from 'node:fs';\nimport { execSync } from 'node:child_process';\nJSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH!, 'utf8'));\nexecSync('npm test');\n",
+      // The entry looks harmless; the file it imports provisions the box.
+      "infra/box/check.ts": "import { provision } from './provision.js';\nawait provision(process.argv[2]);\n",
+      "infra/box/provision.ts": "import { EC2Client } from '@aws-sdk/client-ec2';\nexport const provision = async (task: string) => new EC2Client({});\n",
+      "infra/remote/verify.sh": "#!/bin/sh\nssh box 'npm test'\n",
+      // Nothing shows that this one checks anything: existing is not enough.
+      "infra/plain/ci.ts": "console.log(process.argv[2]);\n",
+      ".github/workflows/box.yml": `on: push\njobs:\n${job("event", "node infra/event/ci.ts refresh")}${job("box", "node infra/box/check.ts refresh")}`
+        + `${job("remote", "bash infra/remote/verify.sh")}${job("plain", "node infra/plain/ci.ts refresh")}`,
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 0 saved, 0 to Review, 0 dropped (4 skipped: CI script is not a local check)");
+    expect(active(f).filter(entry => entry.mex.kind === "procedure")).toEqual([]);
+  });
+
+  it("keeps known runners in a privileged job and leaves its script files out", { timeout: 60_000 }, async () => {
+    const script = "import { execFileSync } from 'node:child_process';\nexecFileSync(process.execPath, ['--test']);\n";
+    const workflow = (top: string, body: string) => `on: [push, pull_request]\n${top}jobs:\n  job:\n    runs-on: ubuntu-latest\n${body}`;
+    const f = fixture({
+      "scripts/check.mjs": script, "scripts/verify.mjs": script, "scripts/validate.mjs": script,
+      "tests/runtests.py": "from django.test.runner import get_runner\n",
+      // The rejected script does not hide the real test later in the same step.
+      ".github/workflows/oidc.yml": workflow("permissions:\n  id-token: write\n", "    steps:\n      - run: |\n          node scripts/check.mjs\n          pytest -q\n      - run: python tests/runtests.py\n"),
+      ".github/workflows/event.yml": workflow("", "    env:\n      PR: ${{ github.event.pull_request.number }}\n    steps:\n      - run: node scripts/verify.mjs\n"),
+      ".github/workflows/cloud.yml": workflow("", "    steps:\n      - uses: aws-actions/configure-aws-credentials@v4\n      - run: node scripts/validate.mjs\n"),
+      // A job's own permissions replace the workflow's, and reading is not a privilege.
+      ".github/workflows/plain.yml": workflow("permissions: write-all\n", "    permissions:\n      contents: read\n    steps:\n      - run: node scripts/check.mjs\n"),
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("2 skipped: CI script is not a local check");
+    const texts = active(f).filter(entry => entry.mex.kind === "procedure").map(entry => entry.text).sort();
+    expect(texts).toEqual([
+      "CI runs `node scripts/check.mjs` on push and pull request (`.github/workflows/plain.yml`).",
+      "CI runs `pytest -q` and `python tests/runtests.py` on push and pull request (`.github/workflows/oidc.yml`).",
+    ]);
+  });
+
   it("reads Azure Pipelines, GitLab CI, and CircleCI script steps the same way", { timeout: 60_000 }, async () => {
     const f = fixture({
       "app.csproj": "<Project></Project>\n",
@@ -726,6 +860,11 @@ jobs:
     ]);
     expect(texts.join("\n")).not.toContain("pull request");
     expect(texts.join("\n")).not.toContain("$UNRESOLVED");
+    for (const entry of active(f).filter(entry => entry.mex.source.type === "ci")) {
+      expect(entry.mex.checks).toMatchObject([{ kind: "command", role: "complete", target: {
+        file: entry.mex.source.ref, checkScript: true,
+      }, saw: { hash: expect.stringMatching(/^sha256:/u) } }]);
+    }
     expect(texts.join("\n")).not.toContain("`go test");
     expect(texts.join("\n")).not.toContain("[unverified command removed]");
   });
@@ -748,8 +887,9 @@ describe("environment, Docker, dev container and owners", () => {
     const entries = active(f);
     expect(entries.every(entry => entry.mex.evidence === "mined" && /^mined from code, /u.test(entry.mex.source.label!))).toBe(true);
     expect(byScope(entries, ".env.example")).toMatchObject({
-      text: "Local runs read these variables: PORT, DATABASE_URL, API_TOKEN. Copy `.env.example` to `.env` and fill in the values.",
-      mex: { kind: "recipe", scope: [".env.example", ".env"], checks: [{ kind: "source", role: "complete", target: { file: ".env.example" } }] },
+      text: "`.env.example` is a template for environment variables PORT, DATABASE_URL, API_TOKEN. Its location does not show which env file is loaded: check the code or config that loads it before filling in values.",
+      mex: { kind: "fact", scope: [".env.example", ".env"], one_line: "`.env.example` is a template for environment variables PORT, DATABASE_URL, API_TOKEN; check which env file is loaded before filling in values.",
+        checks: [{ kind: "source", role: "complete", target: { file: ".env.example" } }] },
     });
     expect(byScope(entries, "Dockerfile")).toMatchObject({
       text: "`Dockerfile` builds on Node.js 20 (image `node:20-alpine`). Use the same version locally.",
@@ -767,7 +907,7 @@ describe("environment, Docker, dev container and owners", () => {
       text: "On a fresh checkout, run `npm run build`: the dev container runs it after it is created (`.devcontainer/devcontainer.json`).",
       mex: { kind: "recipe", scope: ["**"], checks: [
         { kind: "key", role: "complete", target: { file: ".devcontainer/devcontainer.json", pointer: "/postCreateCommand" } },
-        { kind: "command", role: "supporting", target: { run: "npm run build", file: "package.json", pointer: "/scripts/build" } },
+        { kind: "command", role: "supporting", target: { run: "npm run build", file: "package.json", pointer: "/scripts/build", checkScript: true } },
       ] },
     });
     const owners = entries.filter(entry => entry.mex.source.ref === ".github/CODEOWNERS").sort((a, b) => a.mex.scope[0]!.localeCompare(b.mex.scope[0]!));
@@ -786,7 +926,27 @@ describe("environment, Docker, dev container and owners", () => {
     for (const raw of readNotes(f.location.home, f.projectId).files.values()) expect(raw).not.toMatch(/alice|bob|changeme|localhost/u);
   });
 
-  it("follows CODEOWNERS last-match-wins: a later line, with owners or none, takes the files over", { timeout: 60_000 }, async () => {
+  it("describes a nested env template without guessing which env file is loaded", { timeout: 60_000 }, async () => {
+    const names = Array.from({ length: 32 }, (_, i) => `SETTING_${i + 1}`);
+    const f = fixture({
+      "docker/.env.example": `${names.map(name => `${name}=private-value-marker`).join("\n")}\n`,
+      "docker/compose.yaml": "services:\n  web:\n    build: .\n    env_file: local/.env\n",
+    });
+    await prepare(f);
+    await run(f);
+    const entry = active(f).find(entry => entry.mex.source.ref === "docker/.env.example")!;
+    expect(entry.mex).toMatchObject({
+      kind: "fact", scope: ["docker/**"], checks: [{ kind: "source", role: "complete", target: { file: "docker/.env.example" } }],
+      one_line: "`docker/.env.example` is a template for environment variables including SETTING_1, SETTING_2, SETTING_3, SETTING_4, SETTING_5; check which env file is loaded before filling in values.",
+    });
+    expect(entry.text).toContain(`variables including ${names.slice(0, 30).join(", ")}. `);
+    const raw = JSON.stringify(entry);
+    expect(raw).not.toContain("SETTING_31");
+    expect(raw).not.toContain("private-value-marker");
+    expect(raw).not.toMatch(/docker\/\.env`|local runs|\bcopy\b/iu);
+  });
+
+  it("follows CODEOWNERS last-match-wins: a later line, with owners or none, takes the files over",{ timeout: 60_000 }, async () => {
     const f = fixture({
       ".github/CODEOWNERS": "/apps/api/ @acme/api\n/apps/ @acme/apps\n/libs/core/ @acme/core\n/libs/core/\n/tools/ @acme/tools\n/x/tools/ @acme/x\n",
       "apps/api/a.ts": "export const a = 1;\n", "apps/web/w.ts": "export const w = 1;\n", "libs/core/c.ts": "export const c = 1;\n",
@@ -800,6 +960,37 @@ describe("environment, Docker, dev container and owners", () => {
       "Changes under `tools/**` are reviewed by @acme/tools in `.github/CODEOWNERS`.",
       "Changes under `x/tools/**` are reviewed by @acme/x in `.github/CODEOWNERS`.",
     ]);
+  });
+
+  it("scopes a CODEOWNERS path by what is tracked: a file, a folder, or neither when it is both", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      ".github/CODEOWNERS": "**/Dockerfile @acme/infra\n/Makefile @acme/build\n/docs @acme/docs\n**/logs @acme/logs\n**/config @acme/config\n/Guides/ @acme/guides\n",
+      "Dockerfile": "FROM scratch\n", "services/api/Dockerfile": "FROM scratch\n", "Makefile": "all:\n",
+      "docs/a.txt": "a\n", "app/logs/b.txt": "b\n",
+      // One `config` is a file and the other a folder.
+      "one/config": "x\n", "two/config/c.txt": "c\n",
+      // CODEOWNERS compares case, also on Windows.
+      "guides/d.txt": "d\n",
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("1 skipped: CODEOWNERS pattern without an exact scope");
+    expect(result.summary).toContain("1 skipped: CODEOWNERS pattern matches no tracked file");
+    const owners = active(f).filter(entry => entry.mex.source.ref === ".github/CODEOWNERS");
+    expect(owners.map(entry => entry.mex.scope).sort()).toEqual([["**/Dockerfile"], ["**/logs/**"], ["Makefile"], ["docs/**"]]);
+    expect(byScope(owners, "**/Dockerfile")!.text).toBe("Changes to `**/Dockerfile` are reviewed by @acme/infra in `.github/CODEOWNERS`.");
+    expect(byScope(owners, "docs/**")!.text).toBe("Changes under `docs/**` are reviewed by @acme/docs in `.github/CODEOWNERS`.");
+  });
+
+  it("lets a later line that is both a file and a folder still take files over", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      ".github/CODEOWNERS": "/one/ @acme/one\n/two/ @acme/two\n/three/ @acme/three\n**/config @acme/config\n",
+      "one/config": "x\n", "two/config/c.txt": "c\n", "three/t.txt": "t\n",
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("2 skipped: CODEOWNERS rule overridden by a later line");
+    expect(active(f).map(entry => entry.mex.scope)).toEqual([["three/**"]]);
   });
 });
 
@@ -841,6 +1032,163 @@ describe.skipIf(!real)("the code-facts job with the real file index and native e
     binary = await behaviorHookBinary(base);
   }, 300_000);
 
+  it("holds finish instructions across nearby edits and invalidates removed instructions and changed scripts", { timeout: 120_000 }, async () => {
+    const instruction = "Before you finish, run:\n- `node scripts/check.mjs`";
+    const file = "scripts/check.mjs", doc = "CLAUDE.md";
+    const f = fixture({
+      [file]: "console.log('test')\n",
+      [doc]: `${instruction}\nPrivate surrounding text.\n`,
+    });
+    await prepare(f, binary);
+    const { facts } = await mine(f);
+    const result = await proposeCodeFacts({ checkout: f.root, projectId: f.projectId, location: f.location, facts },
+      { env: { ...process.env, MEX_HOOK_BINARY: binary } });
+    expect(result.summary).toContain("CI 1 saved");
+    const entry = active(f).find(entry => entry.mex.source.ref === doc)!;
+    expect(JSON.stringify(entry)).not.toContain("Private surrounding text");
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "command", target: { file } },
+      { kind: "source", role: "supporting", target: { file } },
+      { kind: "quote", target: { file: doc, exact: instruction } },
+    ]);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: f.projectId, mex_home: f.location.home,
+      record_directory: f.location.directory, store: false }).items?.find(item => item.id === entry.mex.id)?.verdict;
+    write(f.root, { [doc]: `# New heading\r\n${instruction}\nSome different text.\n` });
+    expect(verdict()).toBe("held");
+    write(f.root, { [doc]: "No checks are required.\n" });
+    expect(verdict()).toBe("broken");
+    write(f.root, { [doc]: instruction, [file]: "console.log('skipped')\n" });
+    expect(verdict()).toBe("changed");
+  });
+
+  it("binds a repository script and its CI working directory independently of the run line", { timeout: 120_000 }, async () => {
+    const file = ".github/workflows/ci.yml", script = "tools/scripts/check.mjs";
+    const workflow = (dir: string) => `on: push
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: ${dir}
+    steps:
+      - run: node scripts/check.mjs
+`;
+    const f = fixture({ [file]: workflow("tools"), [script]: "console.log('checks')\n" });
+    await prepare(f, binary);
+    const { facts } = await mine(f);
+    const result = await proposeCodeFacts({ checkout: f.root, projectId: f.projectId, location: f.location, facts },
+      { env: { ...process.env, MEX_HOOK_BINARY: binary } });
+    expect(result.summary).toContain("CI 1 saved");
+    const entry = active(f).find(entry => entry.mex.source.ref === file)!;
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "key", target: { pointer: "/on" } },
+      { kind: "source", role: "supporting", target: { file: script } },
+      { kind: "key", target: { pointer: "/jobs/tests/defaults/run/working-directory" }, saw: { value: "tools" } },
+      { kind: "command", target: { run: "cd tools && node scripts/check.mjs", checkScript: true } },
+    ]);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: f.projectId, mex_home: f.location.home,
+      record_directory: f.location.directory, store: false }).items?.find(item => item.id === entry.mex.id)?.verdict;
+    expect(verdict()).toBe("held");
+    write(f.root, { [file]: workflow("other") });
+    expect(verdict()).toBe("broken");
+    write(f.root, { [file]: workflow("tools"), [script]: "console.log('replacement')\n" });
+    expect(verdict()).toBe("changed");
+  });
+
+  it("keeps each CI manager distinct, pins both steps, and refreshes the same local check", { timeout: 120_000 }, async () => {
+    const file = ".github/workflows/package-manager-ci.yml";
+    const workflow = (first = "pnpm", second = "yarn", branch = "main") => `on:
+  push:
+    branches: [${branch}]
+jobs:
+  first:
+    steps:
+      - run: |
+          ${first} run test:ci
+  second:
+    steps:
+      - run: |
+          ${second} run test:ci
+`;
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { "test:ci": "node --test" } }),
+      [file]: workflow(),
+    });
+    const refresh = async () => {
+      await prepare(f, binary);
+      const { facts } = await mine(f);
+      await proposeCodeFacts({ checkout: f.root, projectId: f.projectId, location: f.location, facts },
+        { env: { ...process.env, MEX_HOOK_BINARY: binary } });
+      const entries = active(f).filter(entry => entry.mex.source.ref === file);
+      expect(entries).toHaveLength(1);
+      return entries[0]!;
+    };
+    const entry = await refresh();
+    expect(entry.text).toContain("CI runs `pnpm run test:ci` and `yarn run test:ci` on pushes to `main`");
+    expect(entry.text).toContain("Locally, run `npm run test:ci`.");
+    expect(entry.mex.one_line).toBe(entry.text);
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "key", target: { file, pointer: "/on/push" } },
+      { kind: "command", target: { file: "package.json", pointer: "/scripts/test:ci", run: "npm run test:ci" } },
+      ...["first", "second"].map(job => ({ kind: "command", role: "complete", target: {
+        file, pointer: `/jobs/${job}/steps/0/run`, run: "npm run test:ci", checkScript: true,
+      } })),
+    ]);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: f.projectId, mex_home: f.location.home,
+      record_directory: f.location.directory, store: false }).items?.find(item => item.id === entry.mex.id)?.verdict;
+    expect(verdict()).toBe("held");
+    for (const change of [workflow("npm"), workflow("pnpm", "npm"), workflow("pnpm", "yarn", "release")]) {
+      write(f.root, { [file]: change });
+      expect(verdict()).toBe("broken");
+    }
+    commit(f.root, { [file]: workflow("pnpm", "npm", "release") }, "Change one package manager and the trigger");
+    const updated = await refresh();
+    expect(updated.mex.id).toBe(entry.mex.id);
+    expect(updated.text).toContain("CI runs `pnpm run test:ci` and `npm run test:ci` on pushes to `release`");
+    expect(updated.text).not.toContain("yarn");
+    expect(verdict()).toBe("held");
+  });
+
+  it("tracks the exact CI invocation even when the trigger and package script survive", { timeout: 120_000 }, async () => {
+    const file = ".github/workflows/ci.yml";
+    const workflow = (step: string) => `on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          ${step}
+          echo private-body-marker
+`;
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "root", scripts: { test: "node --test", build: "tsc" } }),
+      [file]: workflow("npm test"),
+    });
+    await prepare(f, binary);
+    const { facts } = await mine(f);
+    const result = await proposeCodeFacts({ checkout: f.root, projectId: f.projectId, location: f.location, facts },
+      { env: { ...process.env, MEX_HOOK_BINARY: binary } });
+    expect(result.summary).toContain("CI 1 saved");
+    const entry = active(f).find(entry => entry.mex.source.ref === file)!;
+    expect(JSON.stringify(entry)).not.toContain("private-body-marker");
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "key", target: { pointer: "/on" } },
+      { kind: "command", target: { file: "package.json", pointer: "/scripts/test", checkScript: true } },
+      { kind: "command", target: { file, pointer: "/jobs/test/steps/0/run", checkScript: true } },
+    ]);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: f.projectId, mex_home: f.location.home,
+      record_directory: f.location.directory, store: false }).items?.find(item => item.id === entry.mex.id)?.verdict;
+    expect(verdict()).toBe("held");
+    write(f.root, { [file]: workflow("npm test") + "# unrelated comment\n" });
+    expect(verdict()).toBe("held");
+    write(f.root, { [file]: workflow("npm run build") });
+    expect(verdict()).toBe("broken");
+    write(f.root, { [file]: workflow("npm test") });
+    expect(verdict()).toBe("held");
+    write(f.root, { "package.json": JSON.stringify({ name: "root", scripts: { test: "echo skipped", build: "tsc" } }) });
+    expect(verdict()).toBe("changed");
+  });
+
   it("saves held entries of every type in one run of a fresh setup, and does nothing on the next", { timeout: 240_000 }, async () => {
     const importDb = (name: string) => `import { db } from "@acme/db";\nexport const ${name} = db;\n`;
     const f = fixture({
@@ -866,7 +1214,7 @@ describe.skipIf(!real)("the code-facts job with the real file index and native e
       const summary = (writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC").get(queued.id) as { summary: string }).summary;
       expect(summary).toContain("entries: generated 1 saved, 0 to Review, 0 dropped; layer 1 saved, 0 to Review, 0 dropped; CI 1 saved, 0 to Review, 0 dropped; env/owners 3 saved");
       const entries = active(f);
-      expect(entries.map(entry => entry.mex.kind).sort()).toEqual(["fact", "fact", "pitfall", "procedure", "recipe", "rule"]);
+      expect(entries.map(entry => entry.mex.kind).sort()).toEqual(["fact", "fact", "fact", "pitfall", "procedure", "rule"]);
       expect(entries.find(entry => entry.mex.kind === "pitfall")!.mex.checks[0]).toMatchObject({ target: { scope: "gen/**", pattern: "@generated" }, saw: { count: 2 } });
       expect(entries.find(entry => entry.mex.kind === "procedure")!.mex.checks[0]).toMatchObject({ kind: "key", saw: { value: ["packages/**"] } });
       // The native evaluator holds every one of them against today's code.

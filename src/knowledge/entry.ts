@@ -60,6 +60,19 @@ export const sourceQuoteWordCount = (s: string): number => s.trim().split(/\s+/u
 export const isLearnedEntry = ({ id, source }: { id: string; source: { producer?: string; type: string } }): boolean =>
   source.producer === "learn-deeper" || (source.type !== "person" &&
     (source.producer === "judge" || source.producer === undefined) && /^mx_deep[a-f0-9]{32}$/u.test(id));
+
+export function supportingLiteral(check: EntryCheck | Pick<Extract<EntryCheck, { kind: "pattern" }>, "kind" | "role" | "target">): boolean {
+  return check.kind === "pattern" && check.role === "supporting" && check.target.match === "literal" && check.target.expect === "exact";
+}
+
+/** Review links can establish provenance without verifying current behavior. */
+export function reviewGuidanceOnly(entry: KnowledgeEntry): boolean {
+  const { mex } = entry;
+  return isLearnedEntry(mex) && mex.source.type === "review" && !isRecentDecision(entry)
+    && mex.checks.some(check => check.kind === "scope")
+    && mex.checks.every(check => check.kind === "scope" || supportingLiteral(check) || (check.kind === "source" && "url" in check.target));
+}
+
 const fixtureSize = (pairs: Array<{ before: { text: string }; after: { text: string } }>) =>
   pairs.reduce((n, pair) => n + Buffer.byteLength(pair.before.text) + Buffer.byteLength(pair.after.text), 0);
 /** The commit a decision cites. Patch id, subject and files let a squash or rebase copy match it. */
@@ -76,7 +89,8 @@ const match = z.enum(["literal", "structural"]);
 export const CheckSchema = z.discriminatedUnion("kind", [
   z.object({ ...checkBase, kind: z.literal("key"), target: z.object({ file, pointer,
     member: z.string().min(1).max(512).regex(/^\P{Cc}+$/u).refine(s => s === s.trim() && !s.includes("\uFEFF"), "Expected a member name without surrounding whitespace or hidden marks").optional() }).strict(), saw: z.object({ value }).strict() }).strict(),
-  z.object({ ...checkBase, kind: z.literal("command"), target: z.object({ run: line, file, pointer }).strict(), saw: z.object({ exists: z.boolean() }).strict() }).strict(),
+  z.object({ ...checkBase, kind: z.literal("command"), target: z.object({ run: line, file, pointer, checkScript: z.literal(true).optional() }).strict(),
+    saw: z.object({ exists: z.boolean(), hash: hash.optional() }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("section"), target: z.object({ file, heading: line }).strict(), saw: z.object({ hash }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("source"), target: z.union([
     z.object({ file }).strict(), z.object({ url: z.string().url().max(2048).refine(s => /^https?:\/\//u.test(s), "Expected HTTP or HTTPS") }).strict(),
@@ -103,7 +117,10 @@ export const CheckSchema = z.discriminatedUnion("kind", [
   }).strict(), saw: z.object({ hash }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("until"), target: z.object({ file, pointer, version }).strict(),
     saw: z.object({ value: version }).strict() }).strict(),
-]).refine(check => check.kind !== "key" || check.target.member === undefined || check.saw.value === true, "Membership checks must record declared presence as true");
+]).refine(check => check.kind !== "key" || check.target.member === undefined || check.saw.value === true, "Membership checks must record declared presence as true")
+  .refine(check => check.kind !== "command" || (check.target.checkScript
+    ? check.saw.exists && check.saw.hash !== undefined && !!check.target.pointer
+    : check.saw.hash === undefined), "Script checks require an existing script and its SHA-256 digest");
 const metadata = z.object({
   id: EntryIdSchema, kind: z.enum(ENTRY_KINDS), scope: z.array(scope).min(1).max(32),
   source: z.object({

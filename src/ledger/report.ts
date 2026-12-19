@@ -144,8 +144,7 @@ export function formatLedgerReport(report: ReturnType<typeof ledgerReport>): str
   else if (!report.sessions.length) lines.push("No complete MEX-on sessions measured in this checkout yet.");
   for (const session of report.sessions) {
     lines.push("", `${session.agent} / ${session.model} · median-usage session among ${session.sessions}`,
-      `  Observed usage ${amount(session.observedInputEquivalent)} across ${session.requests} requests`,
-      `  MEX hook context estimate ${amount(session.mexContextTokens)} of ${amount(session.finalInputTokens)} final input tokens`);
+      `  Observed usage ${amount(session.observedInputEquivalent)} across ${session.requests} requests`);
   }
   if (report.holdoutEnabled && !report.holdouts.some(group => group.current)) {
     lines.push("", "Waiting for completed sessions in the current holdout study.");

@@ -178,7 +178,7 @@ export function parseDefaultsReport(value: string | undefined): DefaultsReport |
   } catch { return undefined; }
 }
 
-/** One line for the setup screen and `mex status`: what was added, where, and what was left out. */
+/** One line for the setup screen and `mex doctor`: what was added, where, and what was left out. */
 export function defaultsSummary(report: DefaultsReport, agentInstructions = true): string {
   if (!report.enabled) return "Defaults: off";
   const count = report.available === 1 ? "1 rule" : `${report.available} rules`;

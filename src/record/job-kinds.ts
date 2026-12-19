@@ -13,6 +13,7 @@ import "../learn-deeper/job.js";
 import "../learn-deeper/network.js";
 import "../knowledge/fail-pass-job.js";
 import "../repo-start/refresh.js";
+import "../repo-start/setup-job.js";
 import { SESSION_LEARN_KIND } from "../knowledge/session-learning.js";
 
 /**

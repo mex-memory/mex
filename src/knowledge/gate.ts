@@ -173,7 +173,8 @@ function preflight(p: Proposal, tree: string, date: string, source: () => Return
     const storedChecks = checks.map(check => {
       const { saw, ...request } = check;
       if (!Object.hasOwn(defaults, check.kind)) invalid("Unsupported proposed check.");
-      return { ...request, saw: saw === undefined ? defaults[check.kind] : saw, files: {} };
+      const placeholder = check.kind === "command" && check.target.checkScript ? { exists: true, hash: FINGERPRINT } : defaults[check.kind];
+      return { ...request, saw: saw === undefined ? placeholder : saw, files: {} };
     });
     const { type, ref, quote } = p.source;
     if (p.source.text !== undefined && (typeof p.source.text !== "string" || Buffer.byteLength(p.source.text) > 1024 * 1024)) invalid("Source text exceeds its verification limit.");
@@ -607,7 +608,7 @@ function activeClaims(project: KnowledgeProject, notes: Map<string, KnowledgeEnt
 }
 
 function saveBatch(proposals: Proposal[], context: GateContext, special?: { entry: KnowledgeEntry; mode: "note" | "review" },
-  approval?: { id: string; item: StoredConflict }): GateResult[] {
+  approval?: { id: string; item: StoredConflict; onAccepted?: (writer: RecordWriter) => void }): GateResult[] {
   if (proposals.length > KNOWLEDGE_LIMITS.entries) return proposals.map(() => drop("invalid", "Too many proposals."));
   const now = context.now ?? new Date(), date = now.toISOString().slice(0, 10);
   let project = knowledgeProject(context);
@@ -815,6 +816,7 @@ function saveBatch(proposals: Proposal[], context: GateContext, special?: { entr
     });
     if (approval && accepted.length) {
       writer.db.prepare("UPDATE review SET state='accepted' WHERE id=? AND project_id=?").run(approval.id, projectId);
+      approval.onAccepted?.(writer);
     }
 
     const sweep = context.sweep;
@@ -944,12 +946,12 @@ export function proposalFromEntry(entry: KnowledgeEntry, producer: Proposal["pro
 }
 
 /** Revalidate an exact, pending personal Review proposal. Only Review authorizes this path. */
-export function useConflict(id: string, item: StoredConflict, context: GateContext): GateResult {
+export function useConflict(id: string, item: StoredConflict, context: GateContext, onAccepted?: (writer: RecordWriter) => void): GateResult {
   const owner = item.entry.mex.source.producer!;
   const proposal = proposalFromEntry(item.entry, owner, {
     evidence: item.evidence, sourceText: item.entry.mex.source.quote, replaces: item.replaces, includeEvidenceClass: producer(owner).variesEvidence,
   });
-  return saveBatch([proposal], context, { entry: item.entry, mode: "review" }, { id, item })[0]!;
+  return saveBatch([proposal], context, { entry: item.entry, mode: "review" }, { id, item, onAccepted })[0]!;
 }
 
 /** Vet an in-place judge rewrite without writing it or changing its stable id. */

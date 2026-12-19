@@ -76,6 +76,21 @@ export function toxEnvs(envlist: string): string[] {
   return [...new Set(out)];
 }
 
+/**
+ * The setting that names mypy's targets, if its config has one. A path on the
+ * command line replaces that setting, so `mypy .` would check files the project
+ * leaves out. mypy reads one config file: its own wins over the shared `section`.
+ */
+function mypyTargets(files: RepoFiles, shared: { file: string; path: string[]; section: unknown }): { file: string; path: string[] } | undefined {
+  const own = ["mypy.ini", ".mypy.ini"].find(name => files.isFile(name));
+  const { file, path, section } = own ? { file: own, path: ["mypy"], section: files.ini(own)?.mypy } : shared;
+  const key = ["files", "packages", "modules"].find(name => {
+    const value = record(section)?.[name];
+    return (typeof value === "string" ? [value] : strings(value)).some(item => item.trim() !== "");
+  });
+  return key ? { file, path: [...path, key] } : undefined;
+}
+
 export function readPython(files: RepoFiles): { packages: Package[]; found: Found[] } {
   const found: Found[] = [];
   const tox = files.isFile("tox.ini") ? files.ini("tox.ini") : undefined;
@@ -94,8 +109,7 @@ export function readPython(files: RepoFiles): { packages: Package[]; found: Foun
       found.push({
         purpose, package: "", command, source: "config", local: "yes", origin: { file: "tox.ini", pointer: at }, match: `tox:${env}`,
         checks: [
-          { kind: "key", role: "complete", target: { file: "tox.ini", pointer: at } },
-          { kind: "command", role: "supporting", target: { run: command, file: "tox.ini", pointer: at } },
+          { kind: "command", role: "complete", target: { run: command, file: "tox.ini", pointer: at, checkScript: true } },
         ],
       });
     }
@@ -116,15 +130,18 @@ export function readPython(files: RepoFiles): { packages: Package[]; found: Foun
   const have = new Set(found.map(item => item.purpose));
   for (const { file, doc, sections } of tools) {
     if (!doc) continue;
-    for (const [purpose, path, command] of sections) {
+    for (const [purpose, path, fallback] of sections) {
       let value: unknown = doc;
       for (const part of path) value = record(value)?.[part];
       if (value === undefined || have.has(purpose)) continue;
       have.add(purpose);
-      const at = pointer(...path);
+      // Bare `mypy` needs the setting that names its targets, so the check points there.
+      const targets = purpose === "typecheck" ? mypyTargets(files, { file, path, section: value }) : undefined;
+      const command = targets ? "mypy" : fallback;
+      const origin = { file: targets?.file ?? file, pointer: pointer(...(targets?.path ?? path)) };
       found.push({
-        purpose, package: "", command, source: "config", local: "yes", origin: { file, pointer: at }, match: `python:${command}`,
-        checks: [{ kind: "command", role: "complete", target: { run: command, file, pointer: at } }],
+        purpose, package: "", command, source: "config", local: "yes", origin, match: `python:${command}`,
+        checks: [{ kind: "command", role: "complete", target: { run: command, ...origin } }],
       });
     }
   }

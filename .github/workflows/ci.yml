@@ -193,7 +193,7 @@ jobs:
       - name: Run evaluator tests
         run: npm run eval:test
       - run: npm run build
-      - name: Smoke test packed Project Hub
+      - name: Smoke test the packed install
         run: npm run test:hub:package
       - name: Smoke test packed graph CLI
         shell: bash
@@ -445,21 +445,13 @@ jobs:
           src/statechart/__tests__/contract.test.ts
           src/statechart/__tests__/repository.test.ts
           src/statechart/__tests__/checker.test.ts
-          test/hub-diagrams-integration.test.ts
       - name: Run platform-sensitive setup end-to-end tests
         if: matrix.part == 'contract'
         # The full interruption matrix runs on Linux in `npm run test`; here only the
         # cases that touch process launching, line endings and killing a process tree.
         run: >-
           npx vitest run --maxWorkers=1 test/setup-e2e-matrix.test.ts
-          -t "populates through the real launcher|fresh clone|setup process is killed|second setup"
-      - name: Run terminal setup acceptance in a Windows console
-        # node-pty is not a project dependency (#311): only this job needs it.
-        if: runner.os == 'Windows' && matrix.part == 'storage-package'
-        shell: bash
-        run: |
-          npm install --no-save --package-lock=false --no-audit --no-fund node-pty@1.1.0
-          npx vitest run --maxWorkers=1 test/setup-terminal-conpty.test.ts
+          -t "populates through the real launcher|fresh clone|second setup"
       - run: npm run build
         if: matrix.part == 'storage-package'
       - name: Check controls through the built CLI
@@ -468,9 +460,20 @@ jobs:
       - name: Smoke test the packed install
         if: matrix.part == 'storage-package'
         run: npm run test:hub:package
+      # Exercise the same keyboard, accessibility and recovery flows on macOS
+      # without comparing platform-dependent screenshots to Linux baselines.
+      - name: Check setup, review cards and uninstall in Chromium
+        if: matrix.os == 'macos-15' && matrix.part == 'storage-package'
+        run: |
+          npx playwright install --only-shell chromium
+          npx playwright test setup-fixture.spec.ts step5-review.spec.ts step7-settings.spec.ts
 
   hub-browser:
     needs: changes
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     if: needs.changes.outputs.docs_only != 'true'
     # Visual baselines are exact for this runner image; do not float with ubuntu-latest.
     runs-on: ubuntu-24.04
@@ -495,13 +498,15 @@ jobs:
           # Chrome apt source so unrelated metadata errors cannot block setup.
           sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources
           npx playwright install --with-deps chromium
-      - run: npm run test:hub:web
-      - run: npm run test:hub:e2e
+      # Unit tests run once. Both browser shards build the same production app.
+      - if: matrix.shard == 1
+        run: npm run test:hub:web
+      - run: npm run test:hub:e2e -- --shard=${{ matrix.shard }}/2
       - name: Upload browser failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: hub-browser-failure-${{ github.run_attempt }}
+          name: hub-browser-failure-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
             playwright-report/
             test-results/

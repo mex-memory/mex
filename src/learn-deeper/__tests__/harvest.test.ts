@@ -305,9 +305,13 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     if (query.includes("HarvestThreadPages(")) {
       const rest = data.merged.reviewThreads.nodes.slice(4);
       if (deep) {
-        // Page after page: the last thread is on the third, and the pages never end.
+        // The only extra human thread is on the final page, past the old five-page limit.
         const at = Number(/^page-(\d+)$/u.exec(variables.a0 ?? "")?.[1] ?? 1);
-        return Response.json({ data: { repository: { p0: { reviewThreads: { nodes: at === 3 ? [{ ...data.merged.reviewThreads.nodes[0], id: "PRRT_fixture9" }] : [], totalCount: 99, pageInfo: { hasNextPage: true, endCursor: `page-${at + 1}` } } } } } });
+        const nodes = Array.from({ length: at === 8 ? 3 : 12 }, (_, index) => at === 8 && index === 2
+          ? { ...data.merged.reviewThreads.nodes[0], id: "PRRT_fixture9" }
+          : { id: `empty_${at}_${index}`, comments: { nodes: [] } });
+        return Response.json({ data: { repository: { p0: { reviewThreads: { nodes, totalCount: 99,
+          pageInfo: { hasNextPage: at < 8, endCursor: `page-${at + 1}` } } } } } });
       }
       expect(variables.a0).toBe("fixture-page");
       return Response.json({ data: { repository: { p0: { reviewThreads: { nodes: rest,
@@ -324,7 +328,7 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
         ] } }]));
       return Response.json({ data: { repository } });
     }
-    if (query.includes("reviewThreads") && query.includes("mergeCommit{oid}")) {
+    if (query.includes("reviewThreads") && query.includes("mergeCommit{oid parents(")) {
       expect(query).toContain("pullRequestReview{authorCanPushToRepository author{login}}");
       expect(query).toContain("id path isOutdated line originalLine startLine originalStartLine diffSide");
     }
@@ -333,7 +337,7 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
       expect(query).toContain("id path isOutdated isResolved");
     }
     // A merged change asks for its merge and head commits; a closed one only for its state.
-    if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid\} headRefOid|closedAt state/u);
+    if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid parents\(first:1\)\{nodes\{oid\}\}\} headRefOid|closedAt state/u);
     const repository = Object.fromEntries([...query.matchAll(/p(\d+):(?:pullRequest|issue)\(number:(\d+)\)/gu)].map(([, index, value]) => {
       const row = [...merged, ...data.closed, ...issues].find(row => row.number === Number(value));
       if (paging && row?.number === 31) {
@@ -559,6 +563,97 @@ describe("harvest", () => {
     expect(paths).not.toContain("docs/adr/001-transport.md");
   }, GIT_FIXTURE_TIMEOUT);
 
+  function savedReviews(count: number) {
+    // One human review per pull request, newest first, without external calls.
+    const pulls = Array.from({ length: count }, (_, i) => ({
+      source: "merged" as const, point: { id: String(20_000 + count - i), at: new Date(Date.parse(reviewWindow.until) - i * 60_000).toISOString() },
+    }));
+    const body = Array.from({ length: 28 }, (_, i) =>
+      `Adapter ${i} must preserve the original request identifier when retrying a failed connection.`).join(" ");
+    const deps = {
+      tree: pinned, client: forge().client, reviewItems: pulls,
+      savedChange: (key: string) => {
+        const number = Number(key.split(":")[1]);
+        const at = pulls[20_000 + count - number]!.point.at;
+        return {
+          id: "PR_" + number, number, state: "MERGED", mergedAt: at, title: "Handle transport retries " + number,
+          author: { __typename: "User", login: "iris-dev" },
+          reviews: { nodes: [{ id: "PRR_" + number, submittedAt: at, body,
+            author: { __typename: "User", login: "fern-owner" }, authorCanPushToRepository: true }] },
+        };
+      },
+    };
+    return { deps, pulls };
+  }
+
+  it("carries unfinished PRs across a rolling window without replaying accepted reviews", async () => {
+    const { deps, pulls } = savedReviews(6);
+    const plan = await planHarvest(options(reviewWindow), deps);
+    const point = (index: number) => pulls[index]!.point;
+    const source = "merged";
+    // A batch accepted part of PR 2 and all of 4 before getting to PRs 1 and 3.
+    const first = await harvestBatch(plan, undefined, deps);
+    const accepted = first.candidates.find(item => item.pull === Number(point(2).id) && item.kind === "review-summary")!;
+    const cursor: HarvestCursor = {
+      sources: { merged: { newest: point(0), oldest: point(4) } },
+      backfill: {
+        window: { since: "2026-11-11T00:00:00.000Z", until: point(0).at }, head, next: 0,
+        boundary: {}, totals: { merged: 6 }, completed: { merged: 2 },
+        lanes: [{ source, ready: [point(1), point(5)], remaining: [] }],
+        partial: [{ source, point: point(2), emitted: [accepted.id] }, { source, point: point(3), emitted: [] }],
+      },
+    };
+    const batch = await harvestBatch(plan, cursor, deps);
+    expect(batch.cursor.backfill?.totals.merged).toBe(4);
+    const rest = await harvestBatch(plan, batch.cursor, deps);
+    const reviews = [...batch.candidates, ...rest.candidates].filter(item => item.kind === "review-summary");
+    expect(reviews.map(item => item.pull).sort()).toEqual([1, 3, 5].map(i => Number(point(i).id)).sort());
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("reads all 2,089 eligible pull requests on a new backfill, keeping the weekly allowance", async () => {
+    const count = 2_089;
+    const { deps, pulls } = savedReviews(count);
+    const opts = options({ ...reviewWindow, agent: "codex" });
+    const plan = await planHarvest(opts, deps);
+    expect(plan.budget).toBe("unlimited");
+    expect(plan.requestBudget).toBe("unlimited");
+    expect(Number.isSafeInteger(plan.estimate)).toBe(true);
+    expect(Number.isSafeInteger(plan.ceiling)).toBe(true);
+    const capture: harvestIndex.HarvestCapture = {
+      at: "", done: false, candidates: [], cursor: { sources: {} }, gaps: [], descriptions: { decisions: 0, plain: 0 },
+    };
+    const full = await previewHarvest(JSON.parse(JSON.stringify(plan)), deps, undefined, capture);
+    const kept = capture.candidates.filter(candidate => candidate.kind === "review-summary").map(candidate => candidate.pull);
+    expect(kept).toHaveLength(count);
+    expect(kept.sort()).toEqual(pulls.map(pull => Number(pull.point.id)).sort());
+    expect(capture.cursor.sources.merged?.oldest).toEqual(pulls.at(-1)!.point);
+    expect(full.estimate).toBeGreaterThan(DEFAULT_HARVEST_BUDGET);
+    expect(projectHarvestSpend(capture.cursor.run!.evidence, plan.agent)).toBeGreaterThan(DEFAULT_HARVEST_BUDGET * 3);
+    expect(full.gaps.join("\n")).not.toMatch(/would pass the run's limit|to stay within its limit/u);
+
+    const weekly = await planHarvest({ ...opts, mode: "weekly" }, deps);
+    expect(weekly.budget).toBe(DEFAULT_HARVEST_BUDGET);
+    expect(weekly.estimate).toBeLessThanOrEqual(DEFAULT_HARVEST_BUDGET);
+    const limited = await previewHarvest(weekly, deps);
+    expect(limited.census!.prUnits).toBeLessThan(count);
+    expect(limited.gaps.join("\n")).toContain("would pass the run's limit");
+  }, 120_000);
+
+  it("rejects invalid allowances and unlimited weekly plans before reading or resuming", async () => {
+    const plan = await planHarvest(options({ budget: 0 }), { tree: pinned });
+    expect(plan.budget).toBe(0);
+    for (const budget of [-1, 1.5, null, NaN, Infinity, "none", "960000"]) {
+      const invalid = { ...plan, budget } as HarvestPlan;
+      await expect(planHarvest(invalid)).rejects.toThrow("Invalid learning token budget");
+      await expect(harvestBatch(invalid, undefined)).rejects.toThrow("Invalid learning token budget");
+    }
+    const weekly = { ...plan, mode: "weekly", budget: "unlimited" } as const;
+    await expect(planHarvest(weekly)).rejects.toThrow("Invalid learning token budget");
+    await expect(harvestBatch(weekly, undefined)).rejects.toThrow("Invalid learning token budget");
+    await expect(harvestBatch({ ...plan, budget: undefined } as unknown as HarvestPlan, undefined))
+      .rejects.toThrow("Invalid learning token budget");
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("stops at the run allowance, resumes without duplicate IDs, and reads weekly points strictly newer", async () => {
     const deps = forge({ textOnly: true });
     // The quote of the first evidence is about 56k and the whole fixture about 74k.
@@ -571,7 +666,9 @@ describe("harvest", () => {
     expect(projectHarvestSpend(first.cursor.run!.evidence, "claude")).toBeLessThanOrEqual(budget * 3);
     expect(first.gaps.some(gap => /to stay within its limit|would pass the run's limit/u.test(gap))).toBe(true);
     expect(first.gaps.join("\n")).not.toContain("reached its limit");
+    expect(first.plan.budget).toBe(budget);
     const second = await drain(options(bounds), deps, first.cursor);
+    expect(second.plan.budget).toBe("unlimited");
     expect([...first.batches, ...second.batches].reduce((sum, batch) => sum + batch.descriptions.plain, 0)).toBe(2);
     const joined = [...first.candidates, ...second.candidates].map(candidate => candidate.id);
     expect(new Set(joined).size).toBe(joined.length);
@@ -594,12 +691,12 @@ describe("harvest", () => {
     expect(both.gaps.some(gap => gap.includes("share of the estimated token budget"))).toBe(false);
   }, GIT_FIXTURE_TIMEOUT);
 
-  it("reads a long change's threads page by page, and stops at the fifth", async () => {
+  it("reads all of a long change's thread pages, including a final decision beyond the fifth", async () => {
     const deps = forge({ paging: true, deep: true });
     const { candidates, gaps } = await drain(options(reviewWindow), deps);
     expect(candidates.some(candidate => candidate.id === "gh:thread:PRRT_fixture9")).toBe(true);
-    expect(deps.captures.filter(query => query === "query HarvestThreadPages")).toHaveLength(4);
-    expect(gaps.some(gap => /^The thread page limit left \d+ review threads unread\.$/u.test(gap))).toBe(true);
+    expect(deps.captures.filter(query => query === "query HarvestThreadPages")).toHaveLength(8);
+    expect(gaps.some(gap => gap.includes("review threads unread") || gap.includes("incomplete list"))).toBe(false);
     // Nothing is asked for once the request budget is spent.
     const short = forge({ paging: true, deep: true });
     await drain(options({ ...reviewWindow, requestBudget: 4 }), short);
@@ -684,7 +781,7 @@ it("counts presentation characters and charges review pairs and document input t
   expect(projectHarvestSpend(longer, "claude")).toBeGreaterThan(projectHarvestSpend(bare, "claude"));
 });
 
-it("caps reviewed-file requests per batch and caches missing files", async () => {
+it("reads every distinct reviewed file in a batch and caches missing files", async () => {
   const gaps = new Gaps();
   const get = vi.fn(async (_path: string) => undefined);
   const read = reviewedFiles({ repo: source, get }, () => true, gaps);
@@ -692,9 +789,9 @@ it("caps reviewed-file requests per batch and caches missing files", async () =>
   await read(commit, "src/first.ts");
   await read(commit, "src/first.ts");
   for (let i = 0; i < 8; i++) await read(commit, `src/example-${i}.ts`);
-  expect(get).toHaveBeenCalledTimes(8);
+  expect(get).toHaveBeenCalledTimes(9);
   expect(get.mock.calls.filter(([path]) => path.includes("first.ts"))).toHaveLength(1);
-  expect(gaps.list()).toContain("Some reviewed files exceeded the forge request budget.");
+  expect(gaps.list()).toEqual(["Some reviewed files could not be read from GitHub."]);
 });
 
 it("estimates each v2.2 stage and has no baseline spend for an empty run", () => {

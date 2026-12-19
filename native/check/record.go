@@ -3,6 +3,7 @@ package check
 import (
 	"errors"
 	"fmt"
+	"strings"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 )
@@ -51,6 +52,19 @@ func (ev *Evaluator) Record(kind, role string, target map[string]any, when ...en
 	case "command":
 		file = str(target, "file")
 		c.Saw["exists"] = true
+		if _, pinned := target["checkScript"]; pinned {
+			data, _, ok := ev.readTarget(file)
+			if !ok || target["checkScript"] != true {
+				return Check{}, fmt.Errorf("%w: invalid script target", ErrNotRecordable)
+			}
+			doc, err := parseConfig(file, data)
+			value, found := resolvePointer(doc, str(target, "pointer"))
+			body, text := value.(string)
+			if err != nil || !found || !text || strings.TrimSpace(body) == "" {
+				return Check{}, fmt.Errorf("%w: %s has no script text at this pointer", ErrNotRecordable, file)
+			}
+			c.Saw["hash"] = hashBytes([]byte(body))
+		}
 	case "section":
 		file = str(target, "file")
 		data, _, ok := ev.readTarget(file)
@@ -92,7 +106,7 @@ func (ev *Evaluator) Record(kind, role string, target map[string]any, when ...en
 		if ev.index == nil {
 			return Check{}, fmt.Errorf("%w: symbol checks need the file index", ErrNotRecordable)
 		}
-		fp, res, ok := ev.fingerprint(file, str(target, "symbol"), "")
+		fp, res, ok := ev.fingerprint(file, str(target, "symbol"), "", false)
 		if !ok {
 			return Check{}, fmt.Errorf("%w: %s", ErrNotRecordable, res.Reason)
 		}
@@ -116,7 +130,7 @@ func (ev *Evaluator) Record(kind, role string, target map[string]any, when ...en
 		}
 		file = str(target, "file")
 	case "pattern":
-		count, res, ok := ev.patternCount(target)
+		count, res, ok := ev.patternCount(c)
 		if !ok {
 			return Check{}, fmt.Errorf("%w: %s", ErrNotRecordable, res.Reason)
 		}

@@ -1,6 +1,9 @@
 package check
 
 import (
+	"strings"
+	"time"
+
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/graph"
 	"github.com/mex-memory/mex/native/index"
@@ -159,7 +162,7 @@ func (p *LearnedProof) Verdict(item *entries.Item, rel string) LearnedVerdict {
 }
 
 func (p *LearnedProof) decide(item *entries.Item, rel string) LearnedVerdict {
-	e := &Entry{ID: item.Entry.ID, Kind: item.Entry.Kind, Status: item.Entry.Status, When: item.Entry.When, Source: item.Entry.Source}
+	e := &Entry{OneLine: item.Entry.OneLine, ID: item.Entry.ID, Kind: item.Entry.Kind, Status: item.Entry.Status, When: item.Entry.When, Source: item.Entry.Source}
 	for _, c := range item.Entry.Checks {
 		c := Check(c)
 		switch c.Kind {
@@ -217,6 +220,48 @@ func (p *LearnedProof) decide(item *entries.Item, rel string) LearnedVerdict {
 	// This includes an old crossing whose exception no longer applies.
 	p.NeedsStage = true
 	return LearnedVerdict{Verdict: res.Verdict, Model: res.Label != "", Result: &res}
+}
+
+// NoteSymbols shares the lazy index with the brief, without changing the
+// ordinary evaluator's limits, learned verdicts, or evaluation budget.
+func (p *LearnedProof) NoteSymbols(ev *Evaluator, note *entries.Entry, res Result, deadline time.Time) bool {
+	if p == nil || ev == nil || note.Learned() || note.Kind != "fact" || !time.Now().Before(deadline) {
+		return false
+	}
+	p.ensureIndex()
+	if p.index == nil {
+		return false
+	}
+	bounded := *ev
+	bounded.deliveryScopes = map[string]bool{}
+	bounded.deadline = deadline
+	return bounded.DeliverySymbolsHold(note, res, p.index)
+}
+
+// NoteScopes reuses the checkout's lazy index for a person's path-only note.
+// An indexed path must still be a file on disk. Isolate this evidence from
+// learned delivery, its cached results and its per-call evaluation limit.
+func (p *LearnedProof) NoteScopes(note *entries.Entry) Result {
+	unknown := Result{EntryID: note.ID, Verdict: Unknown}
+	if p == nil || note.Learned() || note.Source.Type != "person" || len(note.Checks) == 0 {
+		return unknown
+	}
+	p.ensureIndex()
+	if p.index == nil || p.ev.indexBehindHead() {
+		return unknown
+	}
+	ev := *p.ev
+	ev.deliveryScopes = make(map[string]bool)
+	for _, c := range note.Checks {
+		glob := str(c.Target, "glob")
+		path := strings.TrimSuffix(glob, "/**")
+		if c.Kind != "scope" || c.Role != Supporting || !pathscope.Literal(path) || !safeRelative(path) ||
+			strings.HasPrefix(path, ".") || strings.Contains(path, "/.") || !ev.liveIndexedPath(glob) {
+			return unknown
+		}
+		ev.deliveryScopes[glob] = true
+	}
+	return ev.EvaluateItem(note)
 }
 
 // proveScopes finds one live file for each scope check, the cheapest proof a

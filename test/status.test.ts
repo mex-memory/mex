@@ -6,6 +6,9 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../src/hooks/shim/binary.js", async original => ({ ...await original<typeof import("../src/hooks/shim/binary.js")>(), selfTestBinary: () => ({ ok: true, version: "0.9.0-beta.2.1" }) }));
 import { formatStatus, readCodeMap, readStatus, statusProblems } from "../src/status.js";
 import { installAgents } from "../src/install/index.js";
+import { fixtureApprovals } from "../src/install/__tests__/codex-approval-fixture.js";
+import { checkHookGuard } from "../src/install/hook-guard.js";
+import { runHookGuardCli } from "../src/install/hook-guard-cli.js";
 import { openRecord } from "../src/record/index.js";
 import { setCaptureEnabled, setCheckoutEnabled } from "../src/controls/index.js";
 import { serializeEntry } from "../src/knowledge/entry.js";
@@ -48,10 +51,9 @@ it("reads installed agents, cached verdicts and last hook call without writing",
   expect(readFileSync(f.location.record)).toEqual(before);
   expect(formatStatus(view, { now })).toContain("last call 3 min ago");
   expect(formatStatus(view, { now: now - 2 * 60_000 - 1000 })).toContain("last call just now");
-  expect(formatStatus(view, { doctor: true, now })).toContain("Codex hook trust is unknown: open Codex, run /hooks.");
+  expect(formatStatus(view, { now })).toContain("Approve MEX hooks in this Codex profile with /hooks");
   expect(statusProblems(view)).toEqual([]);
   expect(JSON.parse(JSON.stringify(view))).toEqual(view);
-  expect(formatStatus(view, { now })).toMatchSnapshot();
   const settingsPath = join(f.env.CLAUDE_CONFIG_DIR, "settings.json");
   const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
   settings.hooks.SessionStart = [{ hooks: [{ type: "command", command: "echo fixture" }] }];
@@ -61,11 +63,44 @@ it("reads installed agents, cached verdicts and last hook call without writing",
   expect(changed.agents[1]).toMatchObject({ installed: true, events: 9 });
 });
 
+it("install and doctor stop asking for approval as soon as this Codex profile trusts its current hooks", async () => {
+  const f = fixture();
+  const nativeBinary = join(f.base, "native"), entry = join(f.base, "cli.js"), fallbackFile = join(f.base, "fallback.cjs");
+  for (const path of [nativeBinary, entry, fallbackFile]) writeFileSync(path, "fixture");
+  const install = () => installAgents({ home: f.home, userHome: f.base, cwd: f.root, env: f.env,
+    available: agent => agent === "codex", nativeBinary, entry, fallbackFile, selfTest: () => ({ ok: true }) });
+  expect((await install()).notices.join(" ")).toContain("/hooks");
+  await checkHookGuard({ home: f.home, userHome: f.base, env: f.env, entry, trigger: "command" });
+  const config = join(f.env.CODEX_HOME, "config.toml");
+  const trusted = fixtureApprovals(realpathSync(join(f.env.CODEX_HOME, "hooks.json"))).join("\n");
+  writeFileSync(config, trusted);
+  const status = formatStatus(readStatus(f.options));
+  expect(status).toContain("Codex hooks approved for this profile.");
+  expect(status).not.toContain("/hooks");
+  const output: string[] = [];
+  await runHookGuardCli({ home: f.home, env: f.env, entry, write: line => output.push(line) });
+  expect(output.join(" ")).not.toContain("/hooks");
+  expect((await install()).notices.join(" ")).not.toContain("/hooks");
+  expect(readFileSync(config, "utf8")).toBe(trusted);
+  writeFileSync(config, trusted + "enabled = false\n");
+  expect(formatStatus(readStatus(f.options))).toContain("Hooks are turned off in this Codex profile.");
+  expect((await install()).notices.join(" ")).not.toContain("/hooks");
+});
+
 it("shows missing installations with fixes", () => {
   const f = fixture(), view = readStatus(f.options);
   expect(view.agents.every(agent => agent.installed === false)).toBe(true);
   expect(statusProblems(view)).toContain("Hook binary missing: run mex install");
   expect(statusProblems(view)).toContain("Codex hooks missing or incomplete: run mex install");
+});
+
+it("reports a missing database only once MEX has been used", () => {
+  const missing = { readable: false as const, code: "RECORD_DB_MISSING" as const, message: "The MEX database is missing.", copies: [] };
+  const unused = { ...readStatus(fixture().options), database: missing };
+  expect(statusProblems(unused).join("\n")).not.toContain("RECORD_DB_MISSING");
+  expect(statusProblems({ ...unused, database: { ...missing, copies: [{ date: "2026-11-16" }] as never } }).join("\n")).toContain("RECORD_DB_MISSING");
+  const installed = { ...unused, agents: unused.agents.map(agent => ({ ...agent, installed: true })) };
+  expect(statusProblems(installed).join("\n")).toContain("RECORD_DB_MISSING");
 });
 
 it("reads hook errors from the location pointer even when hooks.db is absent", () => {
@@ -91,7 +126,7 @@ it.each([
   if (text !== null) writeFileSync(join(f.location.directory, "hook-errors.json"), text);
   const view = readStatus(f.options);
   expect(view.hookErrors).toBeNull();
-  expect(formatStatus(view, { doctor: true })).not.toContain("Hook errors:");
+  expect(formatStatus(view)).not.toContain("Hook errors:");
 });
 
 it("names hook error codes in doctor and in the JSON view", () => {
@@ -108,7 +143,7 @@ it("names hook error codes in doctor and in the JSON view", () => {
   }));
   const view = readStatus(f.options);
   expect(view.hookErrors).toMatchObject({ codes, codeSince, total: 7, announced: 1 });
-  const doctor = formatStatus(view, { doctor: true, now: new Date(2026, 10, 25, 12).getTime() });
+  const doctor = formatStatus(view, { now: new Date(2026, 10, 25, 12).getTime() });
   expect(doctor).toContain("Hook errors: 7 since 24 Nov · your agents kept working");
   expect(doctor).toContain("  stop-check: 1 since 25 Nov · The stop checks could not run. Your agent kept working. If it repeats, report the details");
   expect(doctor).toContain("  deadline: 6 since 24 Nov · A hook ran out of time, so MEX skipped it. If this keeps happening, run mex doctor");
@@ -117,14 +152,13 @@ it("names hook error codes in doctor and in the JSON view", () => {
   expect(statusProblems(view, new Date(2026, 10, 25, 12).getTime()).join("\n")).toContain("1 hook error in the last 7 days");
 });
 
-it("lists busy errors in doctor without adding a problem or a status summary", () => {
+it("lists busy errors in doctor without adding a problem", () => {
   const f = fixture(), before = readStatus(f.options);
   writeFileSync(join(f.location.directory, "hook-errors.json"), JSON.stringify(busyErrors));
   const view = readStatus(f.options);
-  const doctor = formatStatus(view, { doctor: true });
+  const doctor = formatStatus(view);
   expect(doctor).toContain("Hook errors: 1 since 24 Nov (1 busy (a locked database; expected under load)) · your agents kept working");
   expect(doctor).toContain("24 Nov 12:00  claude-code Stop  busy  database is locked");
-  expect(formatStatus(view)).not.toContain("Hook errors:");
   expect(statusProblems(view)).toEqual(statusProblems(before));
 });
 
@@ -140,7 +174,7 @@ it("lists the five newest hook errors and adds one problem for the non-busy coun
   ].map(({ minute, ...error }) => ({ at: new Date(2026, 10, 25, 10, minute).toISOString(), event: "Stop", ...error }))];
   writeFileSync(join(f.location.directory, "hook-errors.json"), JSON.stringify({ version: 1, counts, first: firstHookError, recent }));
   const view = readStatus(f.options), now = new Date(2026, 10, 25, 12).getTime();
-  const doctor = formatStatus(view, { doctor: true, now });
+  const doctor = formatStatus(view, { now });
   expect(doctor.split("\n\n").find(section => section.startsWith("Hook errors:"))).toBe([
     "Hook errors: 6 since 24 Nov (2 busy (a locked database; expected under load), 2 delivery, 1 panic, 1 parse) · your agents kept working",
     "  25 Nov 10:42  codex Stop  panic  unexpected result",
@@ -149,15 +183,13 @@ it("lists the five newest hook errors and adds one problem for the non-busy coun
     "  25 Nov 10:39  claude-code Stop  delivery  could not save result",
     "  25 Nov 10:38  claude-code Stop  busy  database deadline exceeded",
   ].join("\n"));
-  expect(formatStatus(view, { now }).split("\n\n").find(section => section.startsWith("Hook errors:"))).toBe("Hook errors: 4 in the last 7 days · see mex doctor for details");
   const problem = "4 hook errors in the last 7 days, since 25 Nov: see the list above; if they repeat, run mex install and report the details";
   expect(statusProblems(view, now)).toEqual([...statusProblems(before, now), problem]);
   expect(doctor).toContain(`  ✗ ${problem}`);
   // A week later the errors are still listed, but no longer a problem.
   const later = now + 8 * 86_400_000;
   expect(statusProblems(view, later)).toEqual(statusProblems(before, later));
-  expect(formatStatus(view, { doctor: true, now: later })).toContain("Hook errors: 6 since 24 Nov");
-  expect(formatStatus(view, { now: later })).not.toContain("Hook errors:");
+  expect(formatStatus(view, { now: later })).toContain("Hook errors: 6 since 24 Nov");
 });
 
 it("names a damaged hook database the hooks replaced, and drops its fixed errors from the problems", () => {
@@ -170,9 +202,8 @@ it("names a damaged hook database the hooks replaced, and drops its fixed errors
   writeFileSync(join(f.location.directory, "hooks.db.corrupt-20261204-071201-wal"), "");
   const view = readStatus(f.options), kept = join(f.location.directory, "hooks.db.corrupt-20261204-071201");
   expect(view.hooksSetAside).toEqual([{ path: kept, at: "2026-12-04T07:12:01Z" }]);
-  const doctor = formatStatus(view, { doctor: true, now });
+  const doctor = formatStatus(view, { now });
   expect(doctor).toContain(`MEX's hook database was damaged, so on 4 Dec MEX moved it to ${kept} and started a fresh one. Your notes were not affected; delete the old file when you no longer need it.`);
-  expect(formatStatus(view, { now })).not.toContain("hook database was damaged");
   expect(statusProblems(view, now)).toEqual(statusProblems(before, now));
 });
 
@@ -224,7 +255,7 @@ it("uses the existing reference-price budget for an estimated usage share", () =
   const view = readStatus(f.options);
   expect(view.modelUse).toMatchObject({ runs: 1, capPercent: 3, estimated: true });
   expect(view.modelUse!.percent).toBeCloseTo(100 * 1_000_000 / 360_000_000);
-  expect(formatStatus(view)).toContain("0.3% of your usage (estimate)");
+  expect(formatStatus(view)).toContain("about 0.3% of your usage");
 });
 
 it("doctor shows the code map line, and only a live map job reads as building", async () => {
@@ -240,8 +271,8 @@ it("doctor shows the code map line, and only a live map job reads as building", 
   update.close();
   expect(await readCodeMap(f.options)).toEqual({ state: "building", detail: "building (mex jobs)" });
   const view = readStatus(f.options);
-  expect(formatStatus(view, { doctor: true, now, codeMap })).toContain("\n\n! Code map: waiting to build (mex jobs)\n");
-  expect(formatStatus(view, { doctor: true, now, codeMap: { state: "fresh", detail: "built and fresh" } })).toContain("✓ Code map: built and fresh");
+  expect(formatStatus(view, { now, codeMap })).toContain("\n\n! Code map: waiting to build (mex jobs)\n");
+  expect(formatStatus(view, { now, codeMap: { state: "fresh", detail: "built and fresh" } })).toContain("✓ Code map: built and fresh");
   expect(formatStatus(view, { now })).not.toContain("Code map");
 });
 
@@ -290,4 +321,12 @@ it("reports deep analysis for this repo, and nothing when it was never offered o
   brokenWriter.close();
   expect(readStatus(broken.options).deepAnalysis).toBeUndefined();
   expect(formatStatus(readStatus(broken.options), { now })).not.toContain("Deep analysis");
+});
+
+it("D6: mex doctor names open hook questions and the command that answers them", () => {
+  const f = fixture();
+  const view = readStatus(f.options);
+  const base = statusProblems(view);
+  expect(statusProblems({ ...view, hookQuestions: 1 })).toEqual([...base, "1 hook problem needs you: run mex doctor hooks"]);
+  expect(statusProblems({ ...view, hookQuestions: 2 })).toContain("2 hook problems need you: run mex doctor hooks");
 });

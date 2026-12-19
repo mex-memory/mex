@@ -52,23 +52,29 @@ describe("rule files from the command line", { timeout: 120_000 }, () => {
   });
 });
 
-describe("mex share from the command line", { timeout: 180_000 }, () => {
-  it("previews, then shares exactly what was approved, leaving your branch alone", () => {
+describe("retired sharing commands", { timeout: 120_000 }, () => {
+  it("preserves existing files, branches and personal notes even with beta write flags", () => {
     const { root, env } = repo();
-    git(root, "add", "."); git(root, "commit", "-qm", "base"); git(root, "branch", "-M", "main");
-    git(root, "checkout", "-qb", "feature");
-    let run = mex(root, env, "note", "Prefer small commits, because they review faster.");
-    expect(run.status, run.stderr).toBe(0);
-    run = mex(root, env, "share");
-    expect(run.status, run.stderr).toBe(0);
-    expect(run.stdout).toContain("Prefer small commits");
-    const revision = /--expect (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z~[0-9a-f]{16})/u.exec(run.stdout)![1];
-    expect(mex(root, env, "share", "--apply", "--expect", "0000000000000000").stdout + mex(root, env, "share", "--apply", "--expect", "0000000000000000").stderr).toContain("changed");
-    run = mex(root, env, "share", "--apply", "--expect", revision);
-    expect(run.status, run.stderr).toBe(0);
-    expect(run.stdout).toContain("Your branch wasn't touched.");
-    expect(run.stdout).toContain("git push -u origin mex/share-");
-    expect(git(root, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("feature");
-    expect(git(root, "branch", "--list", "mex/share-*").trim()).toMatch(/mex\/share-\d{4}-\d{2}-\d{2}/u);
+    git(root, "add", "."); git(root, "commit", "-qm", "base");
+    git(root, "branch", "mex/share-2026-11-21");
+    const note = "Prefer small commits, because they review faster.";
+    const saved = mex(root, env, "note", note);
+    expect(saved.status, saved.stderr).toBe(0);
+    const refs = git(root, "show-ref", "--heads");
+    const status = git(root, "status", "--porcelain");
+    for (const args of [
+      ["share"], ["share", "--apply", "--expect", "0000000000000000", "--pr"],
+      ["share", "--finish"], ["share", "--discard"],
+      ["review", "share", "1", "--apply", "--expect", "0000000000000000"],
+    ]) {
+      const run = mex(root, env, ...args);
+      expect(run.status, run.stderr).toBe(1);
+      expect(run.stderr).toContain("Existing files");
+      expect(run.stdout).toBe("");
+    }
+    expect(git(root, "show-ref", "--heads")).toBe(refs);
+    expect(git(root, "status", "--porcelain")).toBe(status);
+    expect(mex(root, env, "recall", "small commits").stdout).toContain("Prefer small commits");
+    expect(mex(root, env, "expand", "mx_team01").stdout).toContain("Releases go through the release workflow");
   });
 });

@@ -9,10 +9,8 @@ import { SourceError } from "./forge.js";
 import type { MergedPull } from "./practice.js";
 
 const SAMPLE = 100;
-const MAX_PAGES = 4;
 const PAGE_SIZE = 100;
 const DETAIL_BATCH = 8;
-const MAX_CALLS = 48;
 const MAX_SPAN_DAYS = 4000;
 const DAY = 86_400_000;
 const slugPattern = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/u;
@@ -34,8 +32,8 @@ function detailQuery(numbers: readonly number[]): string {
   const fields = numbers.map(number => `n${number}: pullRequest(number: ${number}) {
     number title body mergedAt baseRefName headRefName
     author { __typename }
-    files(first: ${PRACTICE_FILE_CAP}) { totalCount pageInfo { hasNextPage } nodes { path changeType } }
-    commits(first: ${PRACTICE_COMMIT_CAP}) { totalCount pageInfo { hasNextPage } nodes { commit { messageHeadline } } }
+    files(first: ${PRACTICE_FILE_CAP}) { totalCount pageInfo { hasNextPage endCursor } nodes { path changeType } }
+    commits(first: ${PRACTICE_COMMIT_CAP}) { totalCount pageInfo { hasNextPage endCursor } nodes { commit { messageHeadline } } }
   }`).join("\n");
   return `query PracticeDetail($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`;
 }
@@ -57,10 +55,8 @@ export async function fetchPracticeSample(graphql: Graphql, repo: { host: string
   const end = Date.parse(until);
   if (repo.host !== "github.com" || !slugPattern.test(repo.slug) || !Number.isFinite(end)) return undefined;
   const [owner, name] = repo.slug.split("/") as [string, string];
-  let calls = 0;
   const ask = async (query: string, variables: Record<string, unknown>): Promise<unknown> => {
-    if (signal?.aborted || calls >= MAX_CALLS) throw new Error("practice sample stopped");
-    calls += 1;
+    if (signal?.aborted) throw new Error("practice sample stopped");
     return graphql(query, variables);
   };
   const countOf = async (q: string): Promise<number | undefined> => {
@@ -91,14 +87,12 @@ export async function fetchPracticeSample(graphql: Graphql, repo: { host: string
         else low = mid;
       }
     }
-    if (count > PAGE_SIZE * MAX_PAGES) return undefined;
     let rows = await lightRows(ask, search(repo.slug, start, endDay));
     // The date search includes the end day, so a merge after `until` can fill the count.
-    for (let widen = 0; rows && rows.filter(row => Date.parse(row.mergedAt) < end).length < Math.min(SAMPLE, count) && span < MAX_SPAN_DAYS && widen < 4; widen++) {
+    while (rows && rows.filter(row => Date.parse(row.mergedAt) < end).length < Math.min(SAMPLE, count) && span < MAX_SPAN_DAYS) {
       span = Math.min(span * 2, MAX_SPAN_DAYS);
       start = endDay - span * DAY;
       count = await countOf(search(repo.slug, start, endDay)) ?? count;
-      if (count > PAGE_SIZE * MAX_PAGES) return undefined;
       rows = await lightRows(ask, search(repo.slug, start, endDay));
     }
     if (!rows) return undefined;
@@ -114,7 +108,8 @@ export async function fetchPracticeSample(graphql: Graphql, repo: { host: string
 async function lightRows(ask: (query: string, variables: Record<string, unknown>) => Promise<unknown>, q: string): Promise<Array<{ number: number; mergedAt: string }> | undefined> {
   const rows: Array<{ number: number; mergedAt: string }> = [];
   let cursor: string | null = null;
-  for (let page = 0; page < MAX_PAGES; page++) {
+  const visited = new Set<string>();
+  for (;;) {
     const search = asRecord(asRecord(await ask(pageQuery, { q, cursor }))?.search);
     const info = asRecord(search?.pageInfo);
     const nodes = Array.isArray(search?.nodes) ? search.nodes : undefined;
@@ -127,10 +122,40 @@ async function lightRows(ask: (query: string, variables: Record<string, unknown>
       }
     }
     if (info.hasNextPage !== true) return rows;
-    if (typeof info.endCursor !== "string" || page === MAX_PAGES - 1) return undefined;
+    if (!nodes.length || typeof info.endCursor !== "string" || !info.endCursor || visited.has(info.endCursor)) return undefined;
+    visited.add(info.endCursor);
     cursor = info.endCursor;
   }
-  return undefined;
+}
+
+/** A large merge may need several reads. Missing or cyclic pages remain
+ * explicitly incomplete so a negative match cannot be treated as evidence. */
+async function mergePages(ask: Graphql, owner: string, name: string, number: number,
+  field: "files" | "commits", first: unknown): Promise<unknown> {
+  const initial = asRecord(first);
+  let info = asRecord(initial?.pageInfo);
+  if (!Array.isArray(initial?.nodes) || info?.hasNextPage !== true) return first;
+  const nodes = [...initial.nodes];
+  const seen = new Set<string>();
+  const fields = field === "files" ? "path changeType" : "commit { messageHeadline }";
+  const query = `query PracticeConnection($owner: String!, $name: String!, $number: Int!, $after: String!) {
+    repository(owner: $owner, name: $name) { pullRequest(number: $number) {
+      ${field}(first: ${PAGE_SIZE}, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { ${fields} } }
+    } }
+  }`;
+  while (info?.hasNextPage === true) {
+    const after = info.endCursor;
+    if (typeof after !== "string" || !after || seen.has(after)) return first;
+    seen.add(after);
+    const data = asRecord(await ask(query, { owner, name, number, after }));
+    const pull = asRecord(asRecord(data?.repository)?.pullRequest);
+    const page = asRecord(pull?.[field]);
+    if (!Array.isArray(page?.nodes) || !page.nodes.length || page.totalCount !== initial.totalCount) return first;
+    for (const node of page.nodes) nodes.push(node);
+    if (typeof initial.totalCount === "number" && nodes.length > initial.totalCount) return first;
+    info = asRecord(page.pageInfo);
+  }
+  return info?.hasNextPage === false ? { ...initial, nodes, pageInfo: info } : first;
 }
 
 function texts(value: unknown, read: (node: Record<string, unknown>) => string | undefined): { values: string[]; truncated: boolean } | undefined {
@@ -169,18 +194,21 @@ async function details(ask: (query: string, variables: Record<string, unknown>) 
       const data = asRecord(await ask(detailQuery(slice), { owner, name }));
       const repository = asRecord(data?.repository);
       if (!repository) return undefined;
+      const completed: MergedPull[] = [];
       for (const number of slice) {
         const row = asRecord(repository[`n${number}`]);
         if (!row) return undefined;
-        const files = texts(row.files, node => typeof node.path === "string" ? node.path : undefined);
-        const addedFiles = addedPaths(row.files);
-        const commits = texts(row.commits, node => {
+        const fileRows = await mergePages(ask, owner, name, number, "files", row.files);
+        const commitRows = await mergePages(ask, owner, name, number, "commits", row.commits);
+        const files = texts(fileRows, node => typeof node.path === "string" ? node.path : undefined);
+        const addedFiles = addedPaths(fileRows);
+        const commits = texts(commitRows, node => {
           const subject = asRecord(node.commit)?.messageHeadline;
           return typeof subject === "string" ? subject : undefined;
         });
         if (!files || !commits || typeof row.mergedAt !== "string" || typeof row.number !== "number") return undefined;
         const body = typeof row.body === "string" ? row.body : "";
-        pulls.push({
+        completed.push({
           number: row.number,
           mergedAt: row.mergedAt,
           title: typeof row.title === "string" ? row.title : "",
@@ -194,6 +222,7 @@ async function details(ask: (query: string, variables: Record<string, unknown>) 
           ...(body.length > 100_000 ? { bodyTruncated: true } : {}),
         });
       }
+      pulls.push(...completed);
       index += slice.length;
     } catch (error) {
       if (error instanceof SourceError && error.problem === "limit" && slice.length > 1) {

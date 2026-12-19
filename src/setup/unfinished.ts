@@ -27,16 +27,16 @@ import { SETUP_PLAN_STATE_FILE, parsePlanState, type SetupPlanState } from "./su
 
 export { MEX_SETUP_NOTICE_END, MEX_SETUP_NOTICE_START };
 
-/** The command an agent runs to continue a setup that `mex setup next` drives. */
+/** The command an agent ran to continue a 0.8 one-paste setup; the command was removed, so lines now say `mex`. */
 export const SETUP_NEXT_COMMAND = "mex setup next";
 
 /**
  * The one prompt a user pastes into an agent that MEX cannot launch itself.
- * Each `mex setup next` call prints pending tasks and the next command.
+ * Plain `mex` sets it up and opens the page for the person.
  */
 export const SETUP_HANDOFF_PROMPT = [
-  "Set up MEX for this project. In the project folder, run `mex setup next --start` first, then do exactly what it prints.",
-  "Repeat until it prints that setup is complete. Run each command on its own.",
+  "Set up MEX for this project. In the project folder, run `mex`.",
+  "It opens the setup page for the person. Tell them the page is open.",
 ].join("\n");
 
 export interface UnfinishedSetup {
@@ -60,8 +60,8 @@ export function countSetupUnits(state: SetupPlanState): { done: number; total: n
 
 export function unfinishedSetupLine(done: number, total: number, driver: "queue" | "background"): string {
   return driver === "queue"
-    ? `MEX setup ${done}/${total}, not finished. To continue, run \`${SETUP_NEXT_COMMAND} --start\` in your agent's chat and do what it prints.`
-    : `MEX setup ${done}/${total}, not finished. To continue, run \`mex setup\` (or \`${SETUP_NEXT_COMMAND} --start\` in your agent's chat).`;
+    ? `MEX setup ${done}/${total}, not finished. To continue, run \`mex\`.`
+    : `MEX setup ${done}/${total}, not finished. To continue, run \`mex\`.`;
 }
 
 /**
@@ -93,7 +93,7 @@ const MAX_NOTICE_PREVIEW_BYTES = 4 * 1024;
 export function renderSetupNotice(done: number, total: number, eol: "\n" | "\r\n" = "\n"): string {
   return [
     MEX_SETUP_NOTICE_START,
-    `MEX setup is not finished (${done}/${total}). Run \`${SETUP_NEXT_COMMAND} --start\` first and do what it prints; repeat until it says setup is complete.`,
+    `MEX setup is not finished (${done}/${total}). Run \`mex\` to finish it.`,
     MEX_SETUP_NOTICE_END,
   ].join(eol);
 }

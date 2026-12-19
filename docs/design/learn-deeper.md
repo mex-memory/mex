@@ -23,15 +23,14 @@ repeats the mistake, with the team's fix, and is withheld when the code no longe
 | Closed issues with a maintainer's explanation (off by default, `learning.deep.issues`) | the forge | ruled-out requests |
 
 Agent rule files (`AGENTS.md`, `CLAUDE.md` and the other formats MEX imports) are never read as docs: setup's
-first step already imports them. Docs are at most a quarter of a run's rules unless the repository has no review
-history. Bot comments, minimised comments, authors without write access and anything that looks like a secret are
+first step already imports them. Bot comments, minimised comments, authors without write access and anything that looks like a secret are
 dropped. Reviewers are counted by a hashed key, never by name. A change's own author is not one of its reviewers: their
 replies are context, and a note on their own lines counts only when it says what was chosen.
 
 Of a description only what its author wrote is read: not hidden comments, ticked boxes, the repository's own template
 or a block a program put there. A checklist's link to CONTRIBUTING is nobody's argument, and a template repeated in a
 hundred descriptions is one statement. Nobody reviewed a description, so on its own it is strong only under a Decisions
-heading, and descriptions take at most a quarter of the token budget. A closed change counts only with a reason in the
+heading. A closed change counts only with a reason in the
 maintainer's own words ("superseded by" is a status), next to the first 512 bytes of what was proposed.
 
 Each source is weighted, in code: whether the commented lines changed before merge (acted on), whether the
@@ -42,7 +41,7 @@ wording ("always", "we don't", "instead use"), and a small pull request.
 
 | Stage | Model | What happens |
 | --- | --- | --- |
-| Harvest | none | Newest first, spread across the review window, until the run's token budget is reached. A change the search shows nobody discussed is not fetched. A cursor is saved, so weekly learning reads only what is newer |
+| Harvest | none | Read eligible sources across the approved review window in batches. Save progress so interrupted work can continue and weekly learning can start from the last read |
 | Triage | cheap | Read related comments together and record attributed observations with their exact words. Distinguish a standing rule for a particular API or circumstance from a one-off request. Track whether the author changed the code or disputed the request |
 | First rules | best | Write the first batch as soon as it is available. The full window can add support or find repeated decisions later |
 | Write | best | Group observations by topic and ask for repeated policies and specific actions in the same request. Check cited observation IDs, distinct pull requests, speaker, wording and scope. Handle contributor documents separately |
@@ -367,18 +366,25 @@ Without a terminal (an agent, a script, CI) nothing is asked; the next `mex` in 
 
 ## Cost, consent and privacy
 
-- `mex learn --dry-run` shows the estimate, ceiling, source counts and gaps. It reads review history and git, spends no
-  tokens, and saves and queues nothing.
-- Enter starts it and `s` skips it. A skip is saved for that repo, so a later `mex` does not offer again; `mex learn` does.
-  The offer does not show a token estimate, the ceiling, or a share of recent use. The estimate and ceiling stay in the
-  plan: learning pauses before a call that would pass the ceiling, and `mex learn --dry-run` shows them.
-  It runs through the person's own Claude Code or Codex with no tools, in an empty private folder, and never from
-  an agent, a script or CI. The Codex estimate is calibrated on measured runs. The ceiling keeps the original call
-  allowances.
-- Weekly learning runs within the automatic 3% allowance, only when no agent session is active.
-- Everything the run reads (comments, code regions, pull request text) is deleted when the run ends, however it
-  ends; the rules, their proofs and the kept quote remain. Learned rules stay personal ("learned, not shared")
-  until `mex share`, which needs two pull requests' evidence for a review rule.
+- `mex learn --dry-run` reports source counts and gaps without calling a model or queuing analysis.
+- A person approves Deep analysis in setup or with `mex learn`. Approval covers the selected agent, repository
+  and review window. The estimate is for accounting. A new full run continues across model batches without a
+  MEX token ceiling. Each call still respects the model's context and the provider's limits. Older approvals
+  with a numeric ceiling keep that ceiling on resume. Raising it requires fresh approval.
+- The writer processes up to 10,000 checked observations per page. It saves a continuation point and separate
+  replies and publication records for each page. The observation age setting and forgotten rules still apply.
+  Temporary overflow stays local to the open run. On completion, failure or cancellation the project cache
+  returns to at most 10,000 observations once no other full run needs it.
+- A restarted worker can continue a full run from its last saved batch. It reuses a saved reply only for the
+  matching prompt. If a call was charged and its reply was lost, MEX records a gap and continues with the
+  remaining work. A provider usage limit pauses the run. A cancelled run stays cancelled.
+- Weekly learning waits for agents to be idle and uses the workspace's rolling seven-day automatic allowance.
+  The default is 3% of the higher of agent use in the last seven days and the weekly average over the last
+  four weeks. The percentage is configurable. Optional procedure checks also use this allowance. The work
+  explicitly approved for Deep analysis is recorded separately from automatic work.
+- The run uses the person's Claude Code or Codex with tools disabled in an empty private folder. Temporary
+  batch inputs and replies are cleared when the job ends. Learned rules and their proofs remain personal until
+  `mex share`, which needs evidence from two pull requests for a review rule.
 - Past-session learning is not part of learn deeper.
 
 ## Trials
@@ -406,7 +412,7 @@ scopes. A proven edit pattern can still fire at a matching edit. A hand-in marke
 | Rejected alternatives | Included in learn deeper | Part of the writer call | The learning receipt counts alternatives present in the saved text. Speed bump receipts distinguish edits that heed the bump from explicit overrides by entry ID |
 | PR Decisions section | `learning.prDecisions`, off | No extra model call. The instruction adds one line to local generated rule files | Among PR descriptions read, count those with and without a nonempty Decisions section. The count describes adoption in that sample |
 | Linter suggestions | Included in learn deeper | Part of the writer call | The receipt counts saved suggestions to enable a linter rule. A settled delivery of that entry counts as followed or ignored. A name in a comment is not treated as enabled |
-| Closed issues | `learning.deep.issues`, off | Qualifying issues count toward the harvest budget | The receipt counts issue sources kept after sorting. A settled delivery of a saved entry with issue evidence counts as followed or ignored |
+| Closed issues | `learning.deep.issues`, off | Qualifying issues join the approved source window | The receipt counts issue sources kept after sorting. A settled delivery of a saved entry with issue evidence counts as followed or ignored |
 
 Stop records paths and rule IDs and returns before the background job runs. The job checks the diff in an empty
 private directory and keeps diff text in memory for the call. Each pointer stores the rule ID, location and line

@@ -1,0 +1,40 @@
+.runCard, .ruleList { background: var(--card); border: 1px solid var(--border); border-radius: 10px; }
+.ruleList { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.ruleList li + li { border-top: 1px solid var(--border); }
+.reading svg, .ruleState svg { width: 18px; height: 18px; flex: none; }
+.runTop, .reading { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+.livePage { display: grid; gap: 20px; max-width: 950px; min-width: 0; overflow-wrap: anywhere; }
+.livePage h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+.livePage a:not([class]) { color: var(--link); }
+.livePage > p a svg { display: inline; width: 16px; vertical-align: middle; }
+.runCard { padding: 19px 21px; display: grid; gap: 12px; min-width: 0; }
+.runCard p { margin: 0; }
+.runTop { justify-content: space-between; }
+.phaseHeading { display: block; }
+.count progress { display: block; width: 100%; height: 9px; accent-color: var(--brand); margin: 3px 0 8px; }
+.count p, .recovered { color: var(--muted-foreground); font-size: 13px; }
+.reading { font-family: var(--font-mono); background: var(--surface-subtle); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+.reading span { min-width: 0; }
+.reading svg { color: var(--link); }
+.ruleList li { display: flex; justify-content: space-between; align-items: flex-start; gap: 7px 18px; flex-wrap: wrap; padding: 12px 16px; }
+.ruleText { flex: 1 1 280px; min-width: 0; line-height: 1.5; }
+.ruleText code { font-family: var(--font-mono); font-size: .88em; }
+.ruleLink { color: var(--foreground); text-decoration: none; }
+.ruleLink svg { display: inline; vertical-align: -.12em; width: .94em; height: .94em; color: var(--link); }
+.ruleLink:hover, .ruleLink:focus-visible { color: var(--link); text-decoration: underline; text-underline-offset: .16em; }
+.ruleText p { font-size: 13px; color: var(--muted-foreground); margin: 3px 0 0; }
+.ruleText strong { font-weight: 500; }
+.ruleState { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted-foreground); }
+.ruleState[data-state="trial"] svg { color: var(--success); }
+.ruleList .suggestion { padding: 0; }
+.reviewLink { display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; width: 100%; padding: 12px 16px; color: var(--foreground); text-decoration: none; }
+.reviewLink .ruleState { color: var(--link); font-weight: 500; }
+.reviewLink:hover, .reviewLink:focus-visible { background: var(--surface-subtle); }
+.reviewLink:focus-visible { outline: 2px solid var(--ring); outline-offset: -3px; border-radius: 8px; }
+.reviewLink:hover .ruleState, .reviewLink:focus-visible .ruleState { text-decoration: underline; text-underline-offset: 3px; }
+
+.explainer { color: var(--muted-foreground); margin: -4px 0 12px; font-size: 14px; }
+.stopAction { color: var(--foreground); background: var(--danger-soft); border-color: var(--destructive); }
+.stopAction:hover { color: var(--foreground); background: var(--muted); }
+
+.visuallyHidden:not(:focus) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

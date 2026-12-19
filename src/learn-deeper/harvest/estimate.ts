@@ -7,8 +7,8 @@ import { maintainerLine, packMore, packUnits, prUnits, renderUnits, unitKey, typ
 import { triageParts } from "../triage.js";
 import type { Candidate, CandidateCounts, HarvestEvidenceSize, HarvestOptions } from "./types.js";
 
-// The request budget bounds forge work independently. This is a total projected
-// token bound, with no share reserved for or charged against a source kind.
+// Weekly walks and older plans still use the projected token allowance.
+// Forge requests have their own budget, including on unlimited backfills.
 export const DEFAULT_HARVEST_BUDGET = 960_000;
 export const BYTES_PER_TOKEN = 3.6;
 export const WRITER_CHAR_LIMIT = 90_000;
@@ -103,7 +103,7 @@ export function censusFor(candidates: readonly Candidate[], tree: Pick<PinnedTre
     docBatches: packDocumentSources(docs).length };
 }
 
-/** The deferred offer replaces this quote with the fixed budget, so the tree is not scanned. */
+/** Deferred offers use a placeholder census until the job reads the review inventory. */
 export function emptyCensus(): Census {
   return { candidates: {}, documentBytes: 0, ruleWords: 0, ruleWordsPerKiB: 0, decisions: 0, agentFiles: 0,
     prUnits: 0, units: 0, triageBatches: 0, triageCharacters: 0, triagePromptBytesSaved: 0, triageFileBytesSaved: 0, docBatches: 0 };

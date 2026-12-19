@@ -67,6 +67,11 @@ type DeliveryRequest struct {
 	Session      Session
 	AgentID      string
 	Branch, Head string
+	// Profile is populated only for a real session start.
+	Profile *SessionProfile
+	// MeasureActivity returns the elapsed hook duration for the first
+	// delivery transaction in a file open or edit, or zero otherwise.
+	MeasureActivity func() time.Duration
 	// Empty reason keeps the current epoch. Resume likewise never advances it.
 	Reason string
 	// CompactSignal is 1 for SessionStart and 2 for PostCompact. Different
@@ -801,6 +806,9 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	committed := false
 	defer func() { cleanupHint(committed) }()
 	next("record-commit")
+	if req.Profile != nil || req.MeasureActivity != nil {
+		recordActivity(ctx, conn, req, stamp)
+	}
 	observation, err := commitDelivery(ctx, conn, observing)
 	if err != nil {
 		// Never retry an ambiguous write. Trace only the outcome, without
