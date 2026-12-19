@@ -37,6 +37,34 @@ func unsupportedReview(line, quote string) counterEvidence {
 	return counterEvidence{"review", "heading", "the review heading does not identify the subject of this guidance and there is no independent check"}
 }
 
+// During a major prerelease, "next major" could mean the line under
+// development or its successor. An earlier review without an implementation
+// or policy check cannot establish the current destination for a change.
+var nextMajor = lazy("(?i)\\bnext major(?: (?:version|release))?\\b")
+var targetBranch = lazy("(?i)\\b(?:target|base|merge|against|into) (?:the )?(?:branch )?`[a-z0-9_./-]+`")
+var majorPreview = lazy(`^[1-9][0-9]*\.0\.0-[0-9A-Za-z]`)
+
+func relativeTarget(line string) bool {
+	return nextMajor().MatchString(line) && targetBranch().MatchString(line)
+}
+
+func (ev *Evaluator) previewTarget() counterEvidence {
+	const file = "package.json"
+	r := ev.boundedEvidence(file)
+	if r.err != nil {
+		return counterEvidence{}
+	}
+	doc, err := parseConfig(file, r.data)
+	if err == nil {
+		value, _ := resolvePointer(doc, "/version")
+		v, _ := value.(string)
+		if versionSyntax().MatchString(v) && majorPreview().MatchString(v) {
+			return counterEvidence{file, r.hash, "the checkout is already on a major prerelease and the review does not confirm the branch for the next major"}
+		}
+	}
+	return counterEvidence{}
+}
+
 func (ev *Evaluator) reviewAssumptions(e *Entry) counterEvidence {
 	if pendingChange().MatchString(e.OneLine) {
 		// A local feature flag remaining off says nothing about issue state.
@@ -58,6 +86,11 @@ func (ev *Evaluator) reviewAssumptions(e *Entry) counterEvidence {
 		}
 	}
 	if weak {
+		if relativeTarget(e.OneLine) && repositoryWideScope(e) {
+			if preview := ev.previewTarget(); preview.reason != "" {
+				return preview
+			}
+		}
 		if missing := unsupportedReview(e.OneLine, e.Source.Quote); missing.reason != "" {
 			return missing
 		}

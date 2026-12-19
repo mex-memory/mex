@@ -396,3 +396,29 @@ func TestSupportingLiteralCountsLiveBeforeAnIndexRefresh(t *testing.T) {
 		t.Fatalf("missing target passed: %+v", got)
 	}
 }
+
+func TestMissingScopeAcrossBatches(t *testing.T) {
+	root := t.TempDir()
+	var scopes []string
+	for _, name := range strings.Split("abcdefghijklmnopqrst", "") {
+		write(t, root, name+"/source.ts", "export {}")
+		scopes = append(scopes, name+"/**")
+	}
+	for _, pos := range []int{0, 2, 7, 8, 15, 19} {
+		ev := evaluator(t, root)
+		withMissing := append([]string(nil), scopes...)
+		withMissing[pos] = "absent/*.ts"
+		if !ev.MissingScope(withMissing) || !ev.MissingScope(withMissing) {
+			t.Fatalf("missed absent folder at %d", pos)
+		}
+		if ev.MissingScope(scopes) || ev.MissingScope(append(scopes, "a/source.ts", "*.ts", "**/*", "a/source.ts")) {
+			t.Fatal("a previous miss hid a complete scope")
+		}
+		if !ev.MissingScope([]string{"a/source.ts", "a/source.ts/**"}) || ev.MissingScope([]string{"a/source.ts"}) {
+			t.Fatal("a file is not a directory")
+		}
+		if !ev.MissingScope([]string{"a/**", "a/**", "b/missing.ts"}) || ev.MissingScope(nil) {
+			t.Fatal("duplicate or empty scopes changed the result")
+		}
+	}
+}

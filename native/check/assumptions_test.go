@@ -52,6 +52,38 @@ func TestReviewAssumptionScope(t *testing.T) {
 	}
 }
 
+func TestRelativeTargetDuringMajorPreview(t *testing.T) {
+	const advice = "For the next major release, target `development`."
+	for _, tc := range []struct {
+		version, line string
+		hold          bool
+	}{
+		{"5.3.1", advice, false},
+		{"6.0.0", advice, false},
+		{"6.0.0-alpha.2", advice, true},
+		{"12.0.0-rc.1+build", advice, true},
+		{"6.1.0-alpha.2", advice, false},
+		{"6.0.0-alpha.2", "For the next minor, target `development`.", false},
+		{"6.0.0-alpha.2", "Document breaking changes in the next major.", false},
+	} {
+		root := t.TempDir()
+		write(t, root, "package.json", `{"version":"`+tc.version+`"}`)
+		ev := evaluator(t, root)
+		e := Entry{OneLine: tc.line, Source: entries.Source{Type: "review", Producer: "learn-deeper"}, Checks: []Check{{Kind: "scope", Target: map[string]any{"glob": "**"}}, {Kind: "source"}}}
+		got := ev.reviewAssumptions(&e)
+		if (got.reason != "") != tc.hold {
+			t.Errorf("%q on %s: %+v", tc.line, tc.version, got)
+		}
+		if tc.hold && (!policyTouched(&e, map[string]bool{"package.json": true}) || got.file != "package.json" || got.hash == "") {
+			t.Fatal("missing manifest dependency")
+		}
+		e.Checks = append(e.Checks, Check{Kind: "quote"})
+		if ev.reviewAssumptions(&e).reason != "" {
+			t.Fatal("an independent check must decide")
+		}
+	}
+}
+
 func TestReviewNeedsSupportForTheClaim(t *testing.T) {
 	for _, tc := range []struct {
 		line, quote string

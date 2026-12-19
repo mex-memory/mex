@@ -18,7 +18,7 @@ var policyFiles = []string{
 
 func policyTouched(e *Entry, changed map[string]bool) bool {
 	if e.Source.Learned(e.ID) {
-		if changed["package.json"] && optionalInstaller().MatchString(e.OneLine) {
+		if changed["package.json"] && (optionalInstaller().MatchString(e.OneLine) || e.Source.Type == "review" && relativeTarget(e.OneLine)) {
 			return true
 		}
 		for _, file := range policyFiles {

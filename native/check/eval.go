@@ -6,6 +6,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
@@ -131,32 +132,68 @@ func (ev *Evaluator) overdue() bool {
 	return !ev.deadline.IsZero() && !time.Now().Before(ev.deadline)
 }
 
-// MissingScope checks the concrete path named by a scope without walking the
-// checkout. A glob with no fixed prefix has no path to disprove this way.
+// MissingScope checks concrete paths without walking the checkout. Globs
+// without a fixed prefix have no path to disprove this way. A workflow can
+// depend on many different packages, so overlap a bounded batch of cold
+// metadata reads. The caller alone reads and writes the per-evaluator cache.
 func (ev *Evaluator) MissingScope(scopes []string) bool {
-	for _, scope := range scopes {
-		prefix := scope
-		if i := strings.IndexAny(prefix, "*?[]{}"); i >= 0 {
-			slash := strings.LastIndex(prefix[:i], "/")
-			if slash < 0 {
+	type lookup struct {
+		scope, prefix string
+		missing       bool
+	}
+	const batchSize = 8
+	for len(scopes) > 0 {
+		var batch [batchSize]lookup
+		n := 0
+		for len(scopes) > 0 && n < batchSize {
+			scope := scopes[0]
+			scopes = scopes[1:]
+			if missing, seen := ev.scopeMissing[scope]; seen {
+				if missing {
+					return true
+				}
 				continue
 			}
-			prefix = prefix[:slash]
+			prefix := scope
+			if i := strings.IndexAny(prefix, "*?[]{}"); i >= 0 {
+				slash := strings.LastIndex(prefix[:i], "/")
+				if slash < 0 {
+					continue
+				}
+				prefix = prefix[:slash]
+			}
+			if safeRelative(prefix) {
+				batch[n] = lookup{scope: scope, prefix: prefix}
+				n++
+			}
 		}
-		if !safeRelative(prefix) {
-			continue
+		if n == 0 {
+			break
 		}
 		if ev.scopeMissing == nil {
 			ev.scopeMissing = map[string]bool{}
 		}
-		missing, seen := ev.scopeMissing[scope]
-		if !seen {
-			info, err := ev.files.root.Stat(prefix)
-			missing = err != nil || (prefix != scope && !info.IsDir())
-			ev.scopeMissing[scope] = missing
+		read := func(p *lookup) {
+			info, err := ev.files.root.Stat(p.prefix)
+			p.missing = err != nil || p.prefix != p.scope && !info.IsDir()
 		}
-		if missing {
-			return true
+		if n < 3 {
+			for i := range n {
+				read(&batch[i])
+			}
+		} else {
+			var wg sync.WaitGroup
+			for i := 1; i < n; i++ {
+				wg.Go(func() { read(&batch[i]) })
+			}
+			read(&batch[0])
+			wg.Wait()
+		}
+		for _, p := range batch[:n] {
+			ev.scopeMissing[p.scope] = p.missing
+			if p.missing {
+				return true
+			}
 		}
 	}
 	return false
