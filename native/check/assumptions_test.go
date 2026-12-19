@@ -126,22 +126,27 @@ func TestOptionalInstallerRequiresRootEnforcement(t *testing.T) {
 }
 
 func TestCurrentDeprecationBlocksRemovalEvenAfterConfirmation(t *testing.T) {
- const was="`Client.fetch` is removed. Use the request helper for all new queries."
- for _,tt:=range []struct{doc string;block bool}{
-  {was,false},
-  {"{meth}`Client.fetch` is deprecated and will be removed in the next release. Use the request helper for all new queries.",true},
-  {"`Client.fetch` will be removed in version two.",true},
-  {"`Client.fetch` is still available.",true},
-  {"`Other.fetch` is deprecated.",false},
-  {"`Client.fetch` was deprecated and is now removed.",false},
-  {"`Client.fetch` is removed.\n## Old releases\n`Client.fetch` is deprecated.",false},
- }{
-  root:=t.TempDir()
-  write(t,root,"guide.md","## Requests\n"+tt.doc)
-  ev:=evaluator(t,root)
-  e:=Entry{Kind:"rule",Source:entries.Source{Type:"docs",Producer:"learn-deeper"},OneLine:"Use a request helper instead of the removed `Client.fetch`.",Checks:[]Check{{Kind:"quote",Role:Complete,Target:map[string]any{"file":"guide.md","heading":"Requests","exact":was}}}}
-  res:=ev.Evaluate(&e)
-  settle(&res,nil,true,true)
-  if (res.Conflict!="")!=tt.block || (tt.block && res.Verdict==Held){t.Fatalf("%s: %+v",tt.doc,res)}
- }
+	const was = "`Client.fetch` is removed. Use the request helper for all new queries."
+	for _, tt := range []struct {
+		doc   string
+		block bool
+	}{
+		{was, false},
+		{"{meth}`Client.fetch` is deprecated and will be removed in the next release. Use the request helper for all new queries.", true},
+		{"`Client.fetch` will be removed in version two.", true},
+		{"`Client.fetch` is still available.", true},
+		{"`Other.fetch` is deprecated.", false},
+		{"`Client.fetch` was deprecated and is now removed.", false},
+		{"`Client.fetch` is removed.\n## Old releases\n`Client.fetch` is deprecated.", false},
+	} {
+		root := t.TempDir()
+		write(t, root, "guide.md", "## Requests\n"+tt.doc)
+		ev := evaluator(t, root)
+		e := Entry{Kind: "rule", Source: entries.Source{Type: "docs", Producer: "learn-deeper"}, OneLine: "Use a request helper instead of the removed `Client.fetch`.", Checks: []Check{{Kind: "quote", Role: Complete, Target: map[string]any{"file": "guide.md", "heading": "Requests", "exact": was}}}}
+		res := ev.Evaluate(&e)
+		settle(&res, nil, true, true)
+		if (res.Conflict != "") != tt.block || (tt.block && res.Verdict == Held) {
+			t.Fatalf("%s: %+v", tt.doc, res)
+		}
+	}
 }
