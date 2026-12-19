@@ -64,7 +64,7 @@ func typedNote(ev contract.Event, h home) (contract.Reply, bool) {
 	res := runNote(h, ev.Checkout, text)
 	line := strings.TrimSpace(res.Message)
 	if res.OK {
-		line = "Saved personal note " + res.ID + ". It stays on this machine; `mex share` offers it to the team."
+		line = "Saved personal note " + res.ID + " on this machine"
 	} else if line == "" {
 		line = "MEX couldn't save the note."
 	}

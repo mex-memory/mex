@@ -66,7 +66,9 @@ func prepareStart(ev contract.Event, env Environment) brief.Result {
 		finish()
 	}
 	finish := phase(env.Trace, "start-hint-gate")
-	hints := hintGate(env.RecordDirectory, ev.ProjectID, ev.Agent, env.Now)
+	hintExpiry := hintPolicy{directory: env.RecordDirectory}
+	defer hintExpiry.close()
+	hints := hintGate(&hintExpiry, ev.ProjectID, ev.Agent, env.Now)
 	finish()
 	finish = phase(env.Trace, "start-brief")
 	result, _ := brief.Build(brief.Options{Checkout: ev.Checkout, MexHome: env.Home, ProjectID: ev.ProjectID, Agent: ev.Agent, Path: area, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Deadline: time.Now().Add(env.startBudget()),

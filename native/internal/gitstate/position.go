@@ -41,18 +41,16 @@ func readRegular(name string, max int64) ([]byte, error) {
 
 var oid = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`) })
 
-// Read Git metadata, never execute a repository command on a hook. Unusual or
-// unavailable metadata means no ownership proof, not an assumed branch.
-func Read(checkout string) (Position, bool) {
-	dir := filepath.Join(checkout, ".git")
+func headRef(checkout string) (dir, ref string, ok bool) {
+	dir = filepath.Join(checkout, ".git")
 	info, err := os.Lstat(dir)
 	if err != nil || info.Mode()&os.ModeSymlink != 0 {
-		return Position{}, false
+		return "", "", false
 	}
 	if !info.IsDir() {
 		data, err := readRegular(dir, 4096)
 		if err != nil || !strings.HasPrefix(string(data), "gitdir: ") {
-			return Position{}, false
+			return "", "", false
 		}
 		dir = strings.TrimSpace(strings.TrimPrefix(string(data), "gitdir: "))
 		if !filepath.IsAbs(dir) {
@@ -61,11 +59,28 @@ func Read(checkout string) (Position, bool) {
 	}
 	data, err := readRegular(filepath.Join(dir, "HEAD"), 4096)
 	if err != nil {
-		return Position{}, false
+		return "", "", false
 	}
-	ref := strings.TrimSpace(strings.TrimPrefix(string(data), "ref: "))
+	ref = strings.TrimSpace(strings.TrimPrefix(string(data), "ref: "))
 	if !strings.HasPrefix(string(data), "ref: ") || !strings.HasPrefix(ref, "refs/heads/") || strings.Contains(ref, "..") || strings.ContainsAny(ref, "\\\x00\r\n\t ") {
-		return Position{}, false
+		return "", "", false
+	}
+	return dir, ref, true
+}
+
+// Read Git metadata, never execute a repository command on a hook. Unusual or
+// unavailable metadata means no ownership proof, not an assumed branch.
+func Read(checkout string) (Position, bool) {
+	at, _, proven := ReadWithRef(checkout)
+	return at, proven
+}
+
+// ReadWithRef also returns the branch named by HEAD when it has no commit yet.
+// Callers that need ownership proof must still check proven.
+func ReadWithRef(checkout string) (at Position, ref string, proven bool) {
+	dir, ref, ok := headRef(checkout)
+	if !ok {
+		return Position{}, "", false
 	}
 	common := dir
 	if data, err := readRegular(filepath.Join(dir, "commondir"), 4096); err == nil {
@@ -76,17 +91,17 @@ func Read(checkout string) (Position, bool) {
 	}
 	head, err := readRegular(filepath.Join(common, filepath.FromSlash(ref)), 128)
 	if err == nil && oid().MatchString(strings.TrimSpace(string(head))) {
-		return Position{ref, strings.TrimSpace(string(head))}, true
+		return Position{ref, strings.TrimSpace(string(head))}, ref, true
 	}
 	packed, err := readRegular(filepath.Join(common, "packed-refs"), 256<<10)
 	if err != nil {
-		return Position{}, false
+		return Position{}, ref, false
 	}
 	for _, line := range strings.Split(string(packed), "\n") {
 		words := strings.Split(line, " ")
 		if len(words) == 2 && words[1] == ref && oid().MatchString(words[0]) {
-			return Position{ref, words[0]}, true
+			return Position{ref, words[0]}, ref, true
 		}
 	}
-	return Position{}, false
+	return Position{}, ref, false
 }

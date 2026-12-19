@@ -83,7 +83,7 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
       console.log(`MEX setup · ${basename(projectRoot)} · ${mode}`);
       const unfinished = describeUnfinishedSetup(projectRoot);
       if (unfinished) console.log(hasTerminal ? unfinished.line
-        : `MEX setup ${unfinished.done}/${unfinished.total}, not finished. To continue, run \`mex setup next --start\` in this session and do what it prints.`);
+        : `MEX setup ${unfinished.done}/${unfinished.total}, not finished. To continue, run \`mex\`.`);
       let lastGraphPhase = "";
       let lastGraphLogAt = 0;
       const result = await runHeadlessSetup({
@@ -105,8 +105,8 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
         const handoff = result.prompt === SETUP_HANDOFF_PROMPT;
         console.log("\nSetup paused: scaffold population is still required.");
         if (hasTerminal) console.log(handoff ? result.message : CONTINUE);
-        else if (handoff) console.log("You are the population agent. Run `mex setup next --start` in this session and do exactly what it prints.\n"
-          + "Repeat until it prints that setup is complete. Existing authored files are preserved.\n"
+        else if (handoff) console.log("You are the population agent. Run `mex` in this session; it opens the setup page for the person.\n"
+          + "Existing authored files are preserved.\n"
           + "Do not commit until setup reports complete.");
         else {
           console.log(result.message);
@@ -233,7 +233,7 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
                 let first = true;
                 let detail = tool
                   ? `Opening ${AI_TOOLS[tool].name} with your setup instructions. Exit the agent session to return to MEX.`
-                  : "No agent CLI MEX can launch is available. Choose the prompt and paste it into your agent: it runs `mex setup next --start` first, then follows the printed commands.";
+                  : "No agent CLI MEX can launch is available. Choose the prompt and paste it into your agent: it runs `mex`, which opens the setup page for the person.";
                 while (!abort.signal.aborted) {
                   tool = selectSetupAgent(input.selectedTools);
                   update({ screen: "population", detail, populationAgent: tool ? AI_TOOLS[tool].name : null });
@@ -267,7 +267,7 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
                   } else if (action.type === "prompt") {
                     await ui.suspend();
                     try {
-                      // One short prompt drives `mex setup next`, one task at a time, until setup is complete.
+                      // One short prompt: the agent runs `mex`, and the page opens for the person.
                       console.log(`\nCopy this prompt into your AI tool:\n\n${SETUP_HANDOFF_PROMPT}\n`);
                       if (await pressEnterToReturn(abort.signal) === "cancel" && !abort.signal.aborted) cancel();
                     }
@@ -294,33 +294,19 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
             validated = result;
           }
           throwIfSetupAborted(abort.signal);
-          update({ screen: "progress", completedSteps: view.activeStep ? [...new Set([...view.completedSteps, view.activeStep])] : view.completedSteps,
-            activeStep: undefined, phaseStartedAt: Date.now(), lastActivityAt: Date.now(), progress: undefined,
-            detail: "Opening the setup completion page…", error: undefined });
-          const { runSetupHubCommand } = await import("../hub/command.js");
-          let listening = false;
-          await runSetupHubCommand({
-            projectRoot, initialMode: mode, port: options.port, openBrowser: options.openBrowser !== false,
-            signal: abort.signal,
-            onListening: ({ bootstrapUrl }) => { listening = true; update({ screen: "hub", hubUrl: bootstrapUrl,
-              detail: mode === "code-repo"
-                ? "Continue in your browser to review the setup commit, finish optional details, and open Hub."
-                : "Agent memory is ready. Finish the optional details in your browser." }); },
-            onMessage: detail => update({ detail }),
-          });
-          if (!listening) throwIfSetupAborted(abort.signal);
           const { projectSetupStatus } = await import("../hub/setup/readiness.js");
           const finished = await projectSetupStatus(projectRoot);
+          const notices = `${validated.coverageNotice ? ` ${validated.coverageNotice}` : ""}${validated.groundingNotice ? ` ${validated.groundingNotice}` : ""}`;
           const message = finished.mode === "agent-memory" || finished.ready
-            ? `Setup complete. Hub stopped.${validated.coverageNotice ? ` ${validated.coverageNotice}` : ""}${validated.groundingNotice ? ` ${validated.groundingNotice}` : ""} Run \`mex hub\` to open Hub again.`
-            : `${validated.message} Hub stopped. Run \`mex setup --browser\` to reopen the completion page.`;
+            ? `Setup complete.${notices} Run \`mex\` to open the dashboard.`
+            : `${validated.message}${notices} Run \`mex\` to open the dashboard.`;
           outcome = { outcome: "complete", exitCode: 0, message };
         } catch (error) {
           if (abort.signal.aborted) throw error;
           const detail = error instanceof SetupError ? error.userMessage : error instanceof Error ? error.message : String(error);
           const rawDiagnostic = error instanceof Error && error.message !== detail ? error.message : undefined;
           const diagnostic = rawDiagnostic ? `\nDiagnostics: ${rawDiagnostic}` : "";
-          const recovery = `${validated ? "Setup is ready; the Hub could not start." : "Setup could not finish."} Resolve the problem and retry.`;
+          const recovery = "Setup could not finish. Resolve the problem and retry.";
           update({ screen: "error", error: detail, detail: rawDiagnostic ? `${rawDiagnostic}\n${recovery}` : recovery, stopping: false });
           const action = await choose();
           throwIfSetupAborted(abort.signal);
@@ -382,7 +368,6 @@ function previewSetup(projectRoot: string, mode: "code-repo" | "agent-memory", t
     ? "Would preserve and verify the populated scaffold."
     : "Would populate the scaffold with a selected agent or the manual prompt.");
   if (mode === "code-repo") console.log("Would capture grounding, give remaining files their Wiki ids, link and index the Wiki, then validate the result.");
-  console.log("Interactive setup would then open the Hub completion page.");
   const message = "Dry run complete. Population and validation were not run.";
   console.log(message);
   return { outcome: "dry-run", exitCode: 0, message };

@@ -183,7 +183,9 @@ function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
         // A failed checkout can leave its new branch behind. Reuse it only
         // while it still points at the approved base; anything else is kept.
         let existing: string | undefined;
-        try { existing = git(plan.root, "rev-parse", "--verify", "--quiet", `refs/heads/${plan.branch}`); } catch { existing = undefined; }
+        // Only git's own answer means "no such branch". A slow or missing git is not that answer.
+        try { existing = git(plan.root, "rev-parse", "--verify", "--quiet", `refs/heads/${plan.branch}`); }
+        catch (error) { if (error instanceof KnowledgeError) throw error; existing = undefined; }
         if (existing !== undefined && existing !== plan.base) throw new KnowledgeError("UPGRADE_CHANGED", "The upgrade branch changed; it was kept for review.");
         addUpgradeWorktree(plan.root, state.worktree, existing === undefined ? ["-b", plan.branch, state.worktree, plan.base] : [state.worktree, plan.branch]);
       }
@@ -273,7 +275,9 @@ export async function discardUpgrade(options: KnowledgeOptions): Promise<{ branc
       removeWorktree(plan.root, state.worktree);
     }
     let branchKept = false;
-    try { if (git(plan.root, "rev-parse", `refs/heads/${plan.branch}`) === plan.base) git(plan.root, "branch", "-d", plan.branch); else branchKept = true; } catch { /* no branch yet */ }
+    try { if (git(plan.root, "rev-parse", `refs/heads/${plan.branch}`) === plan.base) git(plan.root, "branch", "-d", plan.branch); else branchKept = true; }
+    // No branch yet. A slow git is not that answer: stop before the record is cleared, so a rerun finishes.
+    catch (error) { if (error instanceof KnowledgeError) throw error; }
     clear(dir);
     return { branch: plan.branch, branchKept, localKept: true };
   });

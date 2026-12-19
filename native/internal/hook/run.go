@@ -77,7 +77,7 @@ func RunCommand(active *rapid.Context, args []string, stdin io.Reader, stdout, s
 			code = 0
 			guard.reply(stdout, emptyReply)
 			if len(args) >= 2 {
-				notePanic(getenv, args[0], args[1], r)
+				notePanic(getenv, args[0], args[1], r, guard.activityLocation())
 			}
 		}
 	}()
@@ -114,6 +114,8 @@ func RunCommand(active *rapid.Context, args []string, stdin io.Reader, stdout, s
 			return whatReport(stdin, stdout, getenv)
 		case "--session-pause":
 			return sessionPauseCommand(stdin, stdout, getenv)
+		case "--session-pause-exact":
+			return sessionPauseCommand(stdin, stdout, getenv, true)
 		case "--judge-preview":
 			return judgePreviewCommand(stdin, stdout, getenv)
 		case "--surfaces":
@@ -345,7 +347,6 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// MEX was never turned on in gets one notice, at the first session there.
 	h.at("checkout")
 	recordDirectory := h.recordDirectory()
-	h.guard.setDirectory(recordDirectory)
 	path, isFile := eventPath(ev)
 	var checkout hookCheckout
 	var state where
@@ -355,6 +356,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		checkout, state = findCheckout(recordDirectory, path, isFile, now)
 	}
 	ev.ProjectID, ev.Checkout = checkout.ProjectID, checkout.Root
+	h.guard.setDirectory(recordDirectory, activityFor(ev, now))
 	managedLines := managesPersonLines(ev)
 	outbox := sessionOutbox{ev: ev, h: h, directory: recordDirectory, surface: displaySurface(ev, h), now: now}
 	if whatPrompt(ev) && state != unregistered {
@@ -404,6 +406,9 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	if global.Off || state == switchedOff || h.isPaused(recordDirectory, agent, ev.SessionID) {
 		observeAllowed = false
+		if ev.Kind == contract.SessionEnd && ev.SessionID != "" {
+			h.endBeat(agent, ev.SessionID, now)
+		}
 		return profile.EmptyReply(nativeEvent)
 	}
 	// An end alone would only invent a session that started as it ended.
@@ -439,11 +444,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// Explicit note commands apply in both study arms.
 	if reply, handled := typedNote(ev, h); handled {
 		if managedLines {
-			what, next := reply.PersonLine, "mex what"
-			if saved, _, ok := strings.Cut(what, ". It stays on this machine"); ok {
-				what, next = saved+" on this machine", "mex share"
-			}
-			reply.PersonLine = outbox.prompted(what, next)
+			reply.PersonLine = outbox.prompted(reply.PersonLine, "mex what")
 		}
 		out, _ := profile.Render(ev, reply)
 		return out
@@ -521,7 +522,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		return out
 	}
 	denv := delivery.Environment{StartBudget: testStartBudget, Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, Worktree: share, Fail: func(feature string, err error) {
-		noteFeatureError(recordDirectory, ev.Agent, nativeEvent, feature, err, now)
+		noteFeatureError(recordDirectory, ev.Agent, nativeEvent, feature, err, now, activityFor(ev, now))
 	}, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
 		noteShellChanged(changedPath(recordDirectory, ev), changed, mtimes)
 	}, KeepSession: func(agent, id string) bool {
@@ -539,6 +540,32 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 		return c.ProjectID, c.Root
 	}}
+	if ev.Kind == contract.SessionStart {
+		switch ev.Agent {
+		case "claude-code":
+			denv.AgentHome = h.claudeDirectory()
+		case "codex":
+			denv.AgentHome = h.codex
+		}
+		if !filepath.IsAbs(denv.AgentHome) && denv.AgentHome != "" && filepath.IsAbs(ev.Cwd) {
+			denv.AgentHome = filepath.Join(ev.Cwd, denv.AgentHome)
+		}
+		if filepath.IsAbs(denv.AgentHome) {
+			denv.AgentHome, _ = place.AbsolutePath(denv.AgentHome)
+		} else {
+			denv.AgentHome = ""
+		}
+	}
+	if h.guard != nil && timesFileActivity(ev) {
+		sampled := false
+		denv.MeasureActivity = func() time.Duration {
+			if sampled {
+				return 0
+			}
+			sampled = true
+			return base(h.guard).Elapsed()
+		}
+	}
 	if managedLines {
 		denv.SessionActivity = outbox.activity
 		denv.SurfaceNotice = outbox.surfaceNotice
@@ -549,7 +576,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		if h.deliveryError != nil {
 			h.deliveryError(deliveryErr)
 		}
-		noteHookError(recordDirectory, ev.Agent, nativeEvent, errorKind(deliveryErr), deliveryErr.Error(), now)
+		noteHookError(recordDirectory, ev.Agent, nativeEvent, errorKind(deliveryErr), deliveryErr.Error(), now, activityFor(ev, now))
 		failed = true
 		// A start brief that couldn't be recorded still goes out.
 		var partial *delivery.PartialError

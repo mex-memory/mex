@@ -108,7 +108,7 @@ function workTree(start: string, output: string): { root: string; excludeFile: s
   };
 }
 
-export function classifyPlace(directory: string = process.cwd(), options: { git?: PlaceGit; home?: string; attempts?: number } = {}): Place {
+export function classifyPlace(directory: string = process.cwd(), options: { git?: PlaceGit; home?: string; attempts?: number; rememberPace?: boolean } = {}): Place {
   const git = options.git ?? runGit;
   const start = realPath(directory);
   let home: string;
@@ -120,7 +120,7 @@ export function classifyPlace(directory: string = process.cwd(), options: { git?
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       const found = workTree(start, git(start, REV_PARSE, attempt === 0 ? QUICK_MS : RETRY_MS));
-      if (attempt > 0) markGitPatient();
+      if (attempt > 0 && options.rememberPace !== false) markGitPatient();
       if (!found) return { kind: "folder", root: start };
       const reason = refusedReason(found.root, home);
       if (reason) return { kind: "refused", root: found.root, reason };
@@ -136,6 +136,6 @@ export function classifyPlace(directory: string = process.cwd(), options: { git?
     }
   }
   // The longer look was used and git still did not answer. Later cheap reads should not each wait it out.
-  if (attempts > 1) markGitSpent();
+  if (attempts > 1 && options.rememberPace !== false) markGitSpent();
   return { kind: "unanswered", root: start };
 }

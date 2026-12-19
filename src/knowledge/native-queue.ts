@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { openRecord } from "../record/index.js";
+import type { LocationOptions } from "../record/location.js";
 import { queueJob } from "../record/background.js";
 import "./native-job.js";
 
@@ -11,9 +12,9 @@ import "./native-job.js";
  * worktree. Best effort: a failure here never fails the command that changed
  * the entry.
  */
-export function queueNativeRebuild(projectPath: string, options: { local?: boolean } = {}): boolean {
+export function queueNativeRebuild(projectPath: string, options: { local?: boolean; manual?: boolean } = {}, location: LocationOptions = {}): boolean {
   try {
-    const writer = openRecord({ create: true, projectPath });
+    const writer = openRecord({ ...location, create: true, projectPath });
     try {
       const row = writer.checkout(projectPath);
       if (!row) return false;
@@ -21,7 +22,10 @@ export function queueNativeRebuild(projectPath: string, options: { local?: boole
         ? [row.path, ...(writer.db.prepare("SELECT path FROM checkouts WHERE project_id=? AND state='on' AND path<>? ORDER BY path LIMIT 32").all(row.project_id, row.path) as { path: string }[])
           .map(other => other.path).filter(path => existsSync(path))]
         : [row.path];
-      for (const checkout of checkouts) queueJob(writer, { kind: "native-files", projectId: row.project_id, params: { checkout, ...(options.local ? { local: true } : {}) } });
+      for (const checkout of checkouts) queueJob(writer, {
+        kind: "native-files", projectId: row.project_id, manual: options.manual,
+        params: { checkout, ...(options.local ? { local: true } : {}) },
+      });
       return true;
     } finally { writer.close(); }
   } catch { return false; }

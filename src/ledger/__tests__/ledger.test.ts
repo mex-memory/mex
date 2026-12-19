@@ -380,7 +380,7 @@ it("keeps the holdout's local capture and empty replies, and reports priced medi
       current: true,
     })]);
     const output = formatLedgerReport(report);
-    expect(output).not.toMatch(/reference profile|compaction net|tool-lever net|difference|credit/iu);
+    expect(output).not.toMatch(/reference profile|compaction net|tool-lever net|difference|credit|hook context|estimate/iu);
     expect(JSON.stringify(report)).not.toMatch(/hostCompactionNet|mexToolLeversNet|observedDifference|avoidedRequestCredit|fewerRequests/u);
     expect(output).toContain("Observed usage 4,600 across 2 requests");
     expect(output).toContain("MEX-on median usage 4,600 (middle 50% 4,600–6,900) · median requests 2 (middle 50% 2–3)");

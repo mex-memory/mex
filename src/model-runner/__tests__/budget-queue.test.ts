@@ -13,7 +13,8 @@ import { runModel } from "../index.js";
 import { acquireModelAdmission, cancelModelBatch, claimModelBatch, enqueueModelBatch, modelBudgetSnapshot, recoverModelBatches, settleModelBatch, type BatchRequest, type ModelBatchRow } from "../budget-queue.js";
 import { modelWeights, REFERENCE_BATCH, REFERENCE_BATCH_UNITS } from "../budget-prices.js";
 import { weightedTokens } from "../budget-policy.js";
-import { recordedModelSpend } from "../consent.js";
+import { recordedModelSpend, tokenReservation } from "../consent.js";
+import { setSetting } from "../../settings/index.js";
 
 let root: string, writer: RecordWriter, projectId: string;
 const NOW = Date.parse("2026-11-14T12:00:00.000Z");
@@ -50,6 +51,50 @@ describe("durable model admissions", () => {
     expect(claimModelBatch(writer, enqueueModelBatch(writer, request(consent(51)), NOW), NOW)).toBe("cap");
   });
 
+  it("keeps unlimited consent in the queue and accounts for measured and interrupted calls", () => {
+    registerJobKind({ name: "history-fixture", label: "History fixture", scope: "project", sideEffects: "idempotent", runBatch: () => ({ done: true, checkpoint: null }) });
+    const { job } = enqueueJob(writer, { kind: "history-fixture", projectId });
+    const estimate = { input: 2_000_000, output: 0, cache_read: 0, cache_write: 0 };
+    const consented = { ceiling: "unlimited" as const, estimate };
+    const context = { jobId: job.id, batch: 0, projectId };
+    const enqueue = () => enqueueModelBatch(writer, request({ automatic: undefined, job: context, consented }), NOW);
+    expect(() => enqueueModelBatch(writer, request({ automatic: undefined, consented }), NOW)).toThrow();
+    expect(() => enqueueModelBatch(writer, request({ job: context, consented }), NOW)).toThrow();
+    const first = enqueue(), next = enqueue();
+    expect(tokenReservation(entry(first.id).pricing)).toEqual({ ceiling: "unlimited", tokens: estimate.input });
+    setting("global", "enabled", "false");
+    expect(claimModelBatch(writer, first, NOW)).toBe("off");
+    setting("global", "enabled", "true");
+    expect(claimModelBatch(writer, next, NOW)).toBe("queue");
+    expect(claimModelBatch(writer, first, NOW)).toBeUndefined();
+    expect(claimModelBatch(writer, next, NOW)).toBe("queue");
+    settleModelBatch(writer, first, usage({ ...estimate, input: 1_800_000 }));
+    expect(recordedModelSpend(writer, job.id)).toBe(1_800_000);
+    expect(claimModelBatch(writer, next, NOW)).toBeUndefined();
+    recoverModelBatches(writer, NOW, () => false);
+    expect(entry(next.id)).toMatchObject({ state: "interrupted", charged_units: next.reserved_units });
+    expect(recordedModelSpend(writer, job.id)).toBe(3_800_000);
+    expect(claimModelBatch(writer, enqueue(), NOW)).toBeUndefined();
+  });
+
+  it("rejects malformed ceilings on enqueue and on reading a saved reservation", () => {
+    registerJobKind({ name: "invalid-consent", label: "Consent fixture", scope: "project", sideEffects: "idempotent", runBatch: () => ({ done: true, checkpoint: null }) });
+    const { job } = enqueueJob(writer, { kind: "invalid-consent", projectId });
+    const context = { jobId: job.id, batch: 0, projectId };
+    for (const ceiling of [undefined, null, false, 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1, "100", "Unlimited", "unlimited "]) {
+      const consented = { estimate: { ...REFERENCE_BATCH }, ceiling } as BatchRequest["consented"];
+      expect(() => enqueueModelBatch(writer, request({ automatic: undefined, job: context, consented }), NOW)).toThrow();
+      expect(() => tokenReservation(JSON.stringify({ tokenReservation: { tokens: 1, ceiling } }))).toThrow("Invalid model token reservation");
+    }
+    expect(() => tokenReservation(JSON.stringify({ tokenReservation: { tokens: 0, ceiling: "unlimited" } }))).toThrow();
+    const batch = enqueueModelBatch(writer, request({
+      automatic: undefined, job: context, consented: { estimate: { ...REFERENCE_BATCH }, ceiling: 10_000 },
+    }), NOW);
+    writer.db.prepare("UPDATE model_batches SET pricing=json_remove(pricing,'$.tokenReservation') WHERE id=?").run(batch.id);
+    expect(claimModelBatch(writer, batch, NOW)).toBe("storage");
+    expect(entry(batch.id).admitted_at).toBeNull();
+  });
+
   it("holds an estimate outside the measured allowance and charges the full over-settlement", () => {
     setting("own-usage", "status.claude", JSON.stringify({ agent: "claude", status: "readable" }));
     writer.db.prepare("INSERT INTO own_usage VALUES(?,?,?,?,?,?,0)").run("2026-11-14", "claude", 10_000, 0, 0, 0);
@@ -63,6 +108,20 @@ describe("durable model admissions", () => {
     settleModelBatch(writer, admitted, measured);
     expect(modelBudgetSnapshot(reader(), NOW).spentUnits).toBe(weightedTokens(measured, modelWeights("opus", measured)));
     expect(claimModelBatch(writer, enqueueModelBatch(writer, automatic(51), NOW), NOW)).toBe("cap");
+  });
+
+  it("uses the saved cap for a batch that was queued before the setting changed", () => {
+    setting("own-usage", "status.claude", JSON.stringify({ agent: "claude", status: "readable" }));
+    writer.db.prepare("INSERT INTO own_usage VALUES(?,?,?,?,?,?,0)").run("2026-11-14", "claude", 10_000, 0, 0, 0);
+    const batch = enqueueModelBatch(writer, request({ automatic: {
+      estimate: { input: 400, output: 0, cache_read: 0, cache_write: 0 }, measuredUsageOnly: true,
+    } }), NOW);
+    expect(claimModelBatch(writer, batch, NOW)).toBe("cap");
+    setSetting("model.capPercent", 1);
+    expect(claimModelBatch(writer, batch, NOW)).toBe("cap");
+    setSetting("model.capPercent", 5);
+    expect(modelBudgetSnapshot(reader(), NOW).capPercent).toBe(5);
+    expect(claimModelBatch(writer, batch, NOW)).toBeUndefined();
   });
 
   it("adds migration four without losing existing calls or partially applying failed SQL", () => {

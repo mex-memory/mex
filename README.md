@@ -20,19 +20,13 @@ Your reviewers have already told your coding agent what to do, in pull-request c
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
 [![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
 
-[Install](#install) · [Deep Learn](#deep-learn) · [What you get](#what-you-get) · [See it work](#see-it-work) · [How it works](#how-it-works) · [Commands](#everyday-commands) · [Teams](#working-with-a-team) · [FAQ](#faq) · [Upgrading from MEX 0.8](#upgrading-from-mex-08)
+[Install](#install) · [Deep Learn](#deep-learn) · [What you get](#what-you-get) · [See it work](#see-it-work) · [How it works](#how-it-works) · [Commands](#everyday-commands) · [Handoffs](#handoffs) · [FAQ](#faq) · [Upgrading from MEX 0.8](#upgrading-from-mex-08)
 
 </div>
 
 > [!NOTE]
 > **MEX 0.9.0-beta.2.1** has two halves. **Deep Learn** (`mex learn`) turns the corrections in your team's past pull-request reviews into rules for your coding agent. The rest keeps them true: it reads your repo on the first run, checks every note and rule against the code before an agent sees it, and sends the agent back once when it skips a step the repo requires. It works with Claude Code and Codex.
 > On 0.8? See [Upgrading from MEX 0.8](#upgrading-from-mex-08).
-
-<!-- VISUAL:DL -->
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/deep-learn-flow-light.png">
-  <img src="docs/diagrams/readme/deep-learn-flow.png" alt="How MEX Deep Learn works, in four steps. 1 Read: mex learn shows 61 pull requests and 1 contributor doc from the last 18 months, with an estimate, and you start it on your Claude Code or Codex plan. 2 Find: it keeps corrections reviewers repeat with the comment they came from, for example sholladay on ky pull request 858: 'Testing against 3rd party services should only be done when necessary, because it causes sporadic test failures when a site is down.' 3 Check: every clause quotes its evidence word for word, files and symbols it names exist in today's code, and its pattern matches the code the reviewer flagged, not the fix; a rule the evidence does not back is dropped. 4 You decide: mex learn --review lists the rules as trials; tick to keep. For the team: kept rules, mex share, a reviewed git branch, teammates' sessions. Real run: sindresorhus/ky, 61 pull requests read, 12 rules learned." width="860">
-</picture></p>
 
 ## Install
 
@@ -80,12 +74,11 @@ Reviewers repeat themselves. On sindresorhus/ky, the maintainer asked for the sa
 mex learn --dry-run   # what it would read, and an estimate in tokens; spends nothing
 mex learn             # shows the estimate, then starts on your Claude Code or Codex plan once you approve
 mex learn --review    # every rule it learned, as trials: tick to keep, `d` drops the unticked ones
-mex share             # kept rules on a git branch your team reviews like any other change
 ```
 
 - **You approve first.** The offer shows what it will read, which agent it uses and an estimate. It runs in the background on your own plan. `mex cancel` stops it.
 - **Every rule is checked.** Each clause must quote its evidence word for word, the files and symbols it names must exist in today's code, and its pattern must match the code the reviewer flagged, not the fix. A rule the evidence doesn't back is dropped.
-- **Rules start as trials.** They go live in your sessions on trial; you tick the ones to keep. Nothing is shared until `mex share`.
+- **Rules start as trials.** Try them in your sessions and use `mex learn --review` to choose which ones to keep.
 - **Requirements.** The repo on GitHub, `gh` signed in, and the Claude Code or Codex command-line tool. GitHub only for now.
 
 One rule traced back to its review, from [ky PR #858](https://github.com/sindresorhus/ky/pull/858#discussion_r3071861480):
@@ -115,15 +108,9 @@ A note said the dev server runs on port 3000. Then a commit changed it to 4000. 
 
 ## How it works
 
-<!-- VISUAL:V4 -->
-<p align="center"><picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/how-it-works-b2-light.png">
-  <img src="docs/diagrams/readme/how-it-works-b2.png" alt="How MEX works. Sources on the left: your repo, you, your team's pull-request history and teammates' shared notes. MEX reads them in the first run (test and build commands, rule files, code facts from git, a code map; no model calls) and, when you start it, in Deep Learn, which turns past reviews into team rules on your Claude or Codex plan. Both feed a store of notes, commands and rules, each tied to the code. Every session runs a loop around that store: 1, the session starts with a brief of only what holds; 2, the agent works and false lines are fixed live; 3, before it stops, Stop checks send it back once if it skipped a CI step, tests, edited a generated file or left the wrong lockfile; 4, the code moves and the checks run again. Example: a commit changes PORT in src/config.ts from 3000 to 4000, the port note no longer holds, 3000 reaches no session, and the next session is told 4000. For the team: your notes and rules go through mex share to a reviewed git branch and on to teammates' sessions." width="1000">
-</picture></p>
-
 - **Your notes stay on your machine.** Each one is checked against the code, and a note the code has made false is held back.
 - **Each new session gets the notes and rules that still hold,** through Claude Code's and Codex's own hooks and rule files. If MEX fails, your session carries on untouched.
-- **MEX never edits your `CLAUDE.md` or `AGENTS.md`.** Its own rule files are git-ignored until you share (see the [FAQ](#faq)).
+- **MEX never edits your `CLAUDE.md` or `AGENTS.md`.** Its own rule files are git-ignored by default (see the [FAQ](#faq)).
 
 ## Everyday commands
 
@@ -133,12 +120,11 @@ A note said the dev server runs on port 3000. Then a commit changed it to 4000. 
 | `mex note "<text>"` | Save a note in your words. Checked against the code when saved. |
 | `mex recall <words>` | Find a note, with no model call. Notes the code has made false are left out. |
 | `mex check` | Check which notes still hold. Read-only, no AI. |
-| `mex check --diff <base>` | The same for a branch, for pre-push or CI. Stores nothing. |
+| `mex check --diff <base>` | Check committed changes against repository knowledge. This does not run your build or tests. |
 | `mex brief` | Preview what a new session will receive. |
 | `mex learn --dry-run` | Estimate learning from past reviews, fixes and docs. Spends nothing. |
 | `mex learn` · `mex learn --review` | Start that learning on your agent's plan · list every rule it learned, to keep or drop. |
 | `mex edit` · `mex wrong` · `mex forget` | Correct a note, retire a wrong one (keeping the reason), or drop it. |
-| `mex share` | Preview sharing your notes and rule files on a new git branch. |
 | `mex handoff "<line>"` | Leave a handoff for the next person on this branch. |
 | `mex status` · `mex jobs` | What MEX is doing here · its background jobs. |
 | `mex doctor` | A fix for each problem MEX recorded. |
@@ -155,54 +141,15 @@ Each session asks the agent to keep lasting facts, rules or decisions you state,
 
 See [Deep Learn](#deep-learn) for what it reads, how rules are checked and how to review them. Rules MEX is sure of go live for your agents. The next `mex` asks you about at most five it isn't sure of, and the rest stay off.
 
+## Handoffs
 
-## Working with a team
-
-Notes are personal until you share them. Sharing is a git branch you review like code:
-
-```sh
-mex share                               # preview: a new branch with your notes and rule files
-mex share --apply --expect <rev>        # make the branch you previewed
-mex share --apply --expect <rev> --pr   # also push it and open a pull request
-```
-
-Your current branch is untouched, and nothing is pushed without `--pr`. Rules learned with `mex learn` are reviewed with `mex review` before they're shared. Each shared note is one Markdown file in the PR:
-
-```markdown
-<!-- .mex/learned/mx_f5a7ede674674894feeb10b3.md -->
----
-mex:
-  id: mx_f5a7ede674674894feeb10b3
-  kind: rule
-  scope:
-    - "**"
-  source:
-    type: person
-    ref: mex note 2026-11-18
-    quote: apps/api tests use mocha, not jest, despite the root jest.config.js
-  evidence: person
-  one_line: apps/api tests use mocha, not jest, despite the root jest.config.js
-  checks: []
-  status: active
-  created: 2026-11-18
----
-apps/api tests use mocha, not jest, despite the root jest.config.js
-```
-
-A note with checks also lists what it was checked against, with file hashes. The test and build commands MEX found at setup are shared the same way, one file each. The same PR carries MEX's generated rule files and `.mex/config.json`, `.mex/sources.json` and `.mex/native.json`. After it merges, a teammate's Claude Code or Codex session gets the team notes. Each machine keeps its own databases.
-
-`mex handoff` leaves the next person on a branch:
-- the branch;
-- uncommitted file names;
-- your last ask;
-- the last failing command;
-- one line from you.
+`mex handoff` records the branch, uncommitted file names, your last request, the last failing command and a line of context for the next session.
 
 It passes a secret scan and is written to `.mex/handoffs/`. You commit it, and MEX never pushes. The next session on that branch gets it once.
 
 ## Privacy, telemetry and cost
 
-- **Your notes stay on your machine** until you share them through a reviewed git branch. MEX has no hosted service and needs no MEX account or API key.
+- **Your personal notes stay on your machine.** MEX has no hosted service and needs no MEX account or API key.
 - **Telemetry is on by default.** MEX sends usage counts tagged with a random installation ID: never code, file paths, prompts or repo names. Turn it off with `mex telemetry off` or `DO_NOT_TRACK=1`, and see what's sent with `mex telemetry inspect`. Details: [TELEMETRY.md](TELEMETRY.md).
 - **Cost:** `mex` and the first run are $0. Learning from past reviews runs only after you start it, on your own Claude Code or Codex plan, and `mex learn --dry-run` shows the estimate and ceiling first. After a run, MEX refreshes it every 7–14 days when idle, within a cap of 3% of your usage (`mex learn --no-weekly` for a one-time run). Some other background work, like re-checking notes, uses your agent's smallest model within the same cap. `mex status` shows this week's use. Learning from what you type is **off** until you run `mex config set learning.statements on`.
 
@@ -215,7 +162,7 @@ No. MEX reads your rule files, flags lines that look out of date and asks when t
 - **Its generated rule files**, as above. Git ignores them through a MEX block in `.git/info/exclude`.
 - **Local files under `.mex/`**, also ignored.
 
-Nothing is tracked until you run `mex share`, which commits `.mex/learned/*.md`, the generated rule files and `.mex/config.json`, `sources.json` and `native.json` on a new branch. `mex handoff` writes `.mex/handoffs/` for you to commit. Your notes, the code map and MEX's databases live in MEX's home folder, outside the repo. `mex uninstall` removes the generated files and the exclude block.
+MEX can still read repository notes tracked in `.mex/learned/`. `mex handoff` writes `.mex/handoffs/` for you to commit. Your notes, the code map and MEX's databases live in MEX's home folder, outside the repo. `mex uninstall` removes the generated files and the exclude block.
 
 **How do notes reach the agent?**
 Through the agent's own hooks and rule files. A small native hook runs at session start, on each prompt and around tool calls. It adds a short brief, corrects lines the code has made false, and at the end of a turn runs the Stop checks. MEX's generated rule files are rebuilt in the background when a check changes. If the hook fails, the agent's session carries on as if MEX weren't there.
@@ -231,8 +178,7 @@ They aren't in this beta. A rebuilt Hub is planned for 0.9.0, and 0.9 has no MCP
 - **Symbol-level freshness.** Relation checks ("still called by X") and test reach join the file checks, an impact note fires at edit time when a symbol's fan-out is high, and graph cards ride on the agent's own search results only when they replace work it would otherwise do.
 - **The Hub, rebuilt.** One local Hub per machine, driven by the same job rows as the CLI: Setup and Jobs, Review, Knowledge (note, recall, check, brief, rules), Agents with repair, and Settings with an uninstall preview.
 - **Seven more agents.** Copilot CLI, Cursor, Gemini CLI, OpenCode, Antigravity, Devin and Kiro, each on its strongest hook channel, with Stop proof checks wherever the agent exposes a Stop event.
-- **The team side.** A team view built from git history, and a CI check.
-- **Learning from session transcripts.** Claude Code and Codex transcripts are read in bounded chunks, up to 32 MiB, so a short typed reply can be understood from the agent's own text since the previous message; web, MCP and out-of-repo reads are withheld from that context. A `session-learn` job, behind `learning.sessions` (off until you turn it on), writes repeated or confirmed statements as checked notes: `session-import` at setup, `session-ongoing` while you work. Notes resolved from the agent's text stay personal; team publication goes to Review. A candidate is kept only if it appears in two or more sessions, or the person confirms it.
+- **Learning from session transcripts.** Claude Code and Codex transcripts are read in bounded chunks, up to 32 MiB, so a short typed reply can be understood from the agent's own text since the previous message; web, MCP and out-of-repo reads are withheld from that context. A `session-learn` job, behind `learning.sessions` (off until you turn it on), writes repeated or confirmed statements as checked notes: `session-import` at setup, `session-ongoing` while you work. Notes resolved from the agent's text stay personal. A candidate is kept only if it appears in two or more sessions, or the person confirms it.
 
 ## Upgrading from MEX 0.8
 

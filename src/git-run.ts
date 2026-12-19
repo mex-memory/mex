@@ -26,10 +26,11 @@ export interface RunGitOptions {
   env?: NodeJS.ProcessEnv;
   /**
    * `patient` (default): a short look, then one longer look when git does not answer.
+   * A command that changes state always gets a single look, whatever the mode (see `gitReadsOnly`).
    * `once`: a single look at `timeoutMs`. Use this for a command that must not be started twice.
    */
   mode?: "patient" | "once";
-  /** Bound for `once`, and ignored by `patient` except as documentation. */
+  /** Bound for `once` and for a write; ignored by a `patient` read. Defaults to `PATIENT_MS`. */
   timeoutMs?: number;
 }
 
@@ -164,12 +165,56 @@ function runOnce(options: RunGitOptions, timeoutMs: number): GitResult {
   }
 }
 
+/** Git's own options before the subcommand that take the next argument as their value. */
+const VALUED_GLOBALS = new Set(["-C", "-c", "--git-dir", "--work-tree", "--namespace", "--config-env", "--super-prefix", "--exec-path"]);
+
+/** Subcommands that only read: running one twice can't change the repository. */
+const READ_ONLY = new Set([
+  "rev-parse", "symbolic-ref", "ls-files", "ls-tree", "cat-file", "log", "show", "diff", "diff-tree", "diff-index",
+  "diff-files", "status", "check-ignore", "check-attr", "var", "rev-list", "merge-base", "for-each-ref", "show-ref",
+  "grep", "blame", "describe", "name-rev", "count-objects", "ls-remote", "version",
+]);
+
+function subcommand(args: readonly string[]): { name: string; rest: readonly string[] } | undefined {
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    if (!arg.startsWith("-")) return { name: arg, rest: args.slice(i + 1) };
+    if (VALUED_GLOBALS.has(arg)) i++;
+  }
+  return undefined;
+}
+
+/**
+ * Whether running these arguments a second time is safe. A command that changes
+ * state (a branch, a worktree, a commit, a push) may have finished its change
+ * before it was killed, so a second run fails or does it twice. Anything not
+ * known to be a read counts as a write.
+ */
+export function gitReadsOnly(args: readonly string[]): boolean {
+  const command = subcommand(args);
+  if (!command) return false;
+  const { name, rest } = command;
+  if (READ_ONLY.has(name)) {
+    // `symbolic-ref <name> <ref>` sets it; `symbolic-ref -d` deletes it.
+    if (name === "symbolic-ref") return !rest.some(arg => arg === "-d" || arg === "--delete") && rest.filter(arg => !arg.startsWith("-")).length <= 1;
+    return true;
+  }
+  if (name === "hash-object") return !rest.includes("-w");
+  if (name === "worktree") return rest[0] === "list";
+  if (name === "remote") return rest.length === 0 || rest[0] === "-v" || rest[0] === "get-url" || rest[0] === "show";
+  if (name === "config") return rest.some(arg => ["--get", "--get-all", "--get-regexp", "--list", "-l"].includes(arg));
+  return false;
+}
+
 /**
  * Run git and say whether it answered. A timeout, a killed process, or a failed start is
  * `unanswered` — never a stand-in for "not tracked", "not a repo", or an empty result.
+ * Only a read gets the second look: a write that did not answer is never started again.
  */
 export function runGit(options: RunGitOptions): GitResult {
   if ((options.mode ?? "patient") === "once") return once(options, options.timeoutMs ?? PATIENT_MS);
+  // One look at the long ceiling. A slow write still finishes; a hung one is reported, not repeated.
+  if (!gitReadsOnly(options.args)) return once(options, options.timeoutMs ?? PATIENT_MS);
   if (pace === "spent") {
     // One look, long enough for a slow git. A hang costs this once and is not started again.
     const result = once(options, PATIENT_MS);

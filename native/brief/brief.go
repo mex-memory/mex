@@ -478,6 +478,16 @@ func Build(opts Options) (result Result, buildErr error) {
 	}
 	lap("brief-records")
 	ruleChanges := rulechange.Read(opts.RecordDirectory, opts.ProjectID, opts.Checkout)
+	var proof *check.LearnedProof
+	proofTried := false
+	learnedProof := func() *check.LearnedProof {
+		if !proofTried {
+			proofTried = true
+			proof, _ = check.OpenLearnedProof(opts.Checkout, opts.RecordDirectory, opts.ProjectID, opts.Verdicts)
+		}
+		return proof
+	}
+	defer func() { proof.Close() }()
 	// One verdict per entry version, shared by every selection below.
 	verdicts := map[string]string{}
 	// What the checks read, kept so a correction can say what is true now.
@@ -491,6 +501,12 @@ func Build(opts Options) (result Result, buildErr error) {
 			v = check.Broken
 			if !evaluator.MissingScope(c.entry.Scope) {
 				res := evaluator.EvaluateItem(c.entry)
+				// The regular brief evaluator has no index. Resolve only a person's
+				// path-only note here, never replace a changed or broken verdict.
+				if res.Verdict == check.Unknown && c.level == "personal" && c.entry.Source.Type == "person" &&
+					len(c.entry.Checks) != 0 && c.entry.Checks[0].Kind == "scope" {
+					res = learnedProof().NoteScopes(c.entry)
+				}
 				v, results[key] = res.Verdict, &res
 				// An uncommitted deliberate crossing is not a stale note.
 				if (v == check.Broken || v == check.Changed) && !res.CompleteGone() && opts.RecordDirectory != "" {
@@ -566,16 +582,6 @@ func Build(opts Options) (result Result, buildErr error) {
 	// Only a file MEX can't read as it wrote it gets the general line.
 	broadLearned := entries.CheckoutBroadLearned(directory, opts.ProjectID, opts.Checkout)
 	unverifiedNative := result.Coverage.nativeUnverified
-	var proof *check.LearnedProof
-	proofTried := false
-	learnedProof := func() *check.LearnedProof {
-		if !proofTried {
-			proofTried = true
-			proof, _ = check.OpenLearnedProof(opts.Checkout, opts.RecordDirectory, opts.ProjectID, opts.Verdicts)
-		}
-		return proof
-	}
-	defer func() { proof.Close() }()
 	lap("brief-prepare")
 	retracted := map[string]bool{}
 	// Corrections take the team entries' room first: the rule files are

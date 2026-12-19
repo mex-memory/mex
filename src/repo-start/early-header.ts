@@ -14,7 +14,7 @@ import { renderHeader, screenMode } from "./screen.js";
 /** Set only in this process, so the screen does not print the header a second time. */
 const MARK = "MEX_EARLY_HEADER";
 
-const SETUP_FLAGS = new Set(["--folder", "--no-wait", "--wait"]);
+const SETUP_FLAGS = new Set(["--folder", "--no-wait", "--wait", "--terminal"]);
 
 export function headerAlreadyDrawn(): boolean {
   return process.env[MARK] === "1";

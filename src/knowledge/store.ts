@@ -5,12 +5,12 @@ import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeE
 import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { references, type References } from "./references.js";
-import { gateStoredEntry } from "./gates.js";
+import { gateEntry, gateStoredEntry } from "./gates.js";
 import { entryLabel, KNOWLEDGE_PRIORITY, type KnowledgeLevel } from "./labels.js";
 import { expandTeam, teamEntries, type TeamEntry } from "./team.js";
 import { readHints, type HintEntry } from "./hints.js";
 import { aidsEnabled, rankNative } from "./native-rank.js";
-import { deriveNoteChecks } from "./note-checks.js";
+import { withPersonalNoteChecks } from "./personal-checks.js";
 import { cachedVerdicts, currentVerdicts, type Verdict } from "./check.js";
 import { proposalFromEntry, proposeNote, proposeSync, type GateResult } from "./gate.js";
 import { isLearned } from "./native-select.js";
@@ -68,8 +68,12 @@ export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions
   };
   serializeEntry(entry);
   // Resolve the project before checks, so a slow git cannot write the note under a guessed id.
-  const root = knowledgeProject(options).root;
-  if (!input.commit) entry.mex.checks = deriveNoteChecks(entry.text, root, { env: options.env });
+  const project = knowledgeProject(options);
+  if (!input.commit) {
+    const gated = gateEntry(entry, references(project.root));
+    // The producer gate still verifies the original person quote against the typed text.
+    entry.mex.checks = withPersonalNoteChecks(gated, project, options).mex.checks;
+  }
   const result = proposeNote(proposalFromEntry(entry, "note", { sourceText: input.text }), entry, { ...options, now });
   if (result.status === "accepted") return expandPersonal(result.entryId, options);
   if (result.status === "review") throw new KnowledgeError("CONTRADICTION", "That note conflicts with an existing entry. Run mex review.");
@@ -84,7 +88,7 @@ export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions
   if (result.reason === "forgotten") throw new KnowledgeError("RETIRED_ENTRY", "That note matches an entry you retired.");
   throw new KnowledgeError("INVALID_ENTRY", result.detail ?? "The note could not be saved.");
 }
-function words(text: string): string[] { return text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []; }
+export function recallWords(text: string): string[] { return text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []; }
 function load(directory: string, id: string): KnowledgeEntry | undefined {
   const content = readEntryFile(join(directory, `${id}.md`));
   if (content === undefined) return undefined;
@@ -182,13 +186,13 @@ export function recallItem(item: { level: KnowledgeLevel; label: string; entry: 
   return { id, level: item.level, label: item.label, kind, one_line, scope, source: { type: source.type, ref: source.ref }, evidence, created, ...(item.branch ? { branch: item.branch } : {}) };
 }
 export function matchesQuery(entry: KnowledgeEntry, query: string): boolean {
-  const searchable = new Set(words([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
-  return [...new Set(words(query))].every(term => searchable.has(term));
+  const searchable = new Set(recallWords([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
+  return [...new Set(recallWords(query))].every(term => searchable.has(term));
 }
 export function recallPersonal(query: string, options: KnowledgeOptions, limit = 20, project = knowledgeProject(options), source?: References, collect?: (entry: KnowledgeEntry) => void): RecallResult {
   const check = personalReadGuard(join(project.location.home, "projects", project.projectId, "notes"));
   if (query.length > KNOWLEDGE_LIMITS.queryCharacters) throw new KnowledgeError("INVALID_QUERY", "Search text exceeds 256 characters.");
-  const terms = [...new Set(words(query))];
+  const terms = [...new Set(recallWords(query))];
   if (!terms.length) throw new KnowledgeError("INVALID_QUERY", "Search requires at least one word.");
   if (!Number.isInteger(limit) || limit < 1 || limit > KNOWLEDGE_LIMITS.results) throw new KnowledgeError("INVALID_LIMIT", "Search limit must be between 1 and 100.");
   const directory = readDirectory(project);
@@ -218,7 +222,7 @@ export function recallPersonal(query: string, options: KnowledgeOptions, limit =
     source ??= references(project.root);
     entry = gateStoredEntry(entry, source);
     collect?.(entry);
-    const searchable = new Set(words([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
+    const searchable = new Set(recallWords([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
     if (terms.every(term => searchable.has(term))) {
       const { kind, one_line, scope, source, evidence, created } = entry.mex;
       matches.push({ id, level: "personal", label: display(entry).label, kind, one_line, scope, source: { type: source.type, ref: source.ref }, evidence, created });
@@ -227,6 +231,15 @@ export function recallPersonal(query: string, options: KnowledgeOptions, limit =
   matches.sort((a, b) => a.created !== b.created ? (a.created > b.created ? -1 : 1) : a.id < b.id ? -1 : a.id === b.id ? 0 : 1);
   check();
   return { entries: matches.slice(0, limit), truncated: matches.length > limit };
+}
+
+/**
+ * Recall's order when the native ranker finds nothing: your notes, then team
+ * entries, then hints; newest first. The dashboard's search uses it too.
+ */
+export function compareRecallItems(a: Pick<RecallItem, "level" | "created" | "id">, b: Pick<RecallItem, "level" | "created" | "id">): number {
+  return KNOWLEDGE_PRIORITY.indexOf(a.level) - KNOWLEDGE_PRIORITY.indexOf(b.level)
+    || b.created.localeCompare(a.created) || a.id.localeCompare(b.id);
 }
 
 export function recall(query: string, options: KnowledgeOptions, limit = 20): RecallResult {
@@ -252,8 +265,7 @@ export function recall(query: string, options: KnowledgeOptions, limit = 20): Re
   const items = [...personal.entries, ...[...team.entries, ...hints.entries].filter(item => !project.retired.has(item.entry.mex.id) && matchesQuery(item.entry, query)).map(recallItem)];
   const seen = new Set<string>();
   const unique = items.filter(item => !seen.has(item.id) && !!seen.add(item.id));
-  unique.sort((a, b) => KNOWLEDGE_PRIORITY.indexOf(a.level) - KNOWLEDGE_PRIORITY.indexOf(b.level)
-    || b.created.localeCompare(a.created) || a.id.localeCompare(b.id));
+  unique.sort(compareRecallItems);
   const { kept: entries, stale } = gateRecall(unique, options, project, learned, byId);
   const withheld = team.withheld + hints.withheld;
   return { entries: entries.slice(0, limit), truncated: personal.truncated || entries.length > limit, ...(withheld ? { withheld } : {}), ...(stale ? { stale } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "legacy", reason: ranked.reason ?? "no-native-hits" } };

@@ -87,7 +87,7 @@ func (a *sessionOutbox) notices(lever string, captureOn bool) {
 	if ev.AgentID != "" || ev.SessionID == "" || ev.Kind == contract.PreTool && lever == "" {
 		return
 	}
-	if faultFeature(a.directory, ev.Agent, string(ev.Kind), codeNotice, a.now) {
+	if faultFeature(a.directory, ev.Agent, string(ev.Kind), codeNotice, a.now, activityFor(ev, a.now)) {
 		return
 	}
 	// Sources that check the worktree stay off the pre-tool path.

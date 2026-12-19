@@ -84,7 +84,7 @@ export interface ModelRequest extends ModelSelection {
   readOnlyTools?: { maxTurns?: number };
   /** Automatic work reserves allowance; explicit commands omit this and remain uncapped. */
   automatic?: AutomaticModelBatch;
-  /** A background run consented to for this job, within its durable token ceiling. */
+  /** A run approved for this job, with an explicit ceiling or full-history consent. */
   consented?: ConsentedModelBatch;
   /** Tests only; product requests never supply transports. */
   __internal?: ModelProcessOptions["__internal"];

@@ -16,6 +16,8 @@ import { snapshotNotes } from "../../knowledge/personal-store.js";
 import type { runModel } from "../../model-runner/index.js";
 import { queueJob } from "../../record/background.js";
 import { openRecord } from "../../record/index.js";
+import { readDeepAnalysis } from "../../hub/machine/deep-analysis.js";
+import { changeHubJob } from "../../hub/machine/jobs.js";
 import { ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { runJobsList } from "../../record/jobs-command.js";
 import { ZERO } from "../../record/usage.js";
@@ -145,8 +147,8 @@ function fixtureClient(current: () => { head: string; pulls: ReturnType<typeof p
   return new ForgeClient(source, "fixture-login", fetch);
 }
 
-it.each([["claude-code", true], ["codex", true], ["codex", false]] as const)(
-  "publishes the first triage rule with %s, matching later support %s", async (agent, related) => {
+it.each([["claude-code", true, false], ["codex", true, false], ["codex", false, false], ["codex", true, true]] as const)(
+  "publishes the first triage rule with %s, matching later support %s, stop early %s", async (agent, related, stopEarly) => {
   const next = related ? repeatGuidance : "Use `queueTransport` only in the worker when the server is offline.";
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), "mex-learn-early-")));
   const home = join(fixture, ".mex"), root = join(fixture, "repo");
@@ -233,6 +235,15 @@ it.each([["claude-code", true], ["codex", true], ["codex", false]] as const)(
     const { job } = queueJob(writer, { kind: LEARN_KIND, projectId: project, params: plan });
     const get = () => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
     const run = () => runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) });
+    const hook = (session: string, event: string, fields: object) => execFileSync(binary, ["codex", event], {
+      cwd: root, encoding: "utf8", timeout: 20_000,
+      input: JSON.stringify({ session_id: session, hook_event_name: event, cwd: root, ...fields }),
+    });
+    const readAdapter = (session: string) => hook(session, "PostToolUse", { tool_name: "exec_command",
+      tool_use_id: session + "-read", tool_input: { command: "cat " + adapter },
+      // The live Codex host can return the file without an exit header.
+      tool_response: (stopEarly ? "" : "Exit code: 0\nOutput:\n") + readFileSync(join(root, adapter), "utf8") });
+    if (stopEarly) expect(hook("before", "SessionStart", { source: "startup" })).not.toContain(policyClaim);
     await run();
     expect(JSON.parse(get().checkpoint!).v2).toMatchObject({ phase: "triage", triaged: 0, harvestDone: false });
     expect(snapshotNotes(writer, project).files.size).toBe(0);
@@ -250,6 +261,19 @@ it.each([["claude-code", true], ["codex", true], ["codex", false]] as const)(
     expect([...firstNotes.keys()]).toEqual([earlyId]);
     expect(parseEntry(raw).mex).toMatchObject({ id: earlyId, one_line: policyClaim, status: "active" });
     const proof = () => learningProof(plan, raw, writer.setting(project, noteKey(earlyId!)));
+    const runView = () => readDeepAnalysis({ home }, project, job.id).run;
+    expect(runView()?.rules).toContainEqual(expect.objectContaining({ entryId: earlyId, status: "trial", text: policyClaim }));
+    if (stopEarly) {
+      expect(readAdapter("before")).toContain(policyClaim);
+      const stopped = changeHubJob({ home }, use => use(writer), process.env, job.id, { action: "stop", expectedState: "queued" });
+      expect(stopped.status).toBe(200);
+      expect(runView()).toMatchObject({ state: "cancelled", rules: [], questions: [] });
+      expect(snapshotNotes(writer, project).files.has(earlyId)).toBe(false);
+      expect(writer.setting(project, learnedTrialKey(earlyId))).toBeUndefined();
+      hook("after", "SessionStart", { source: "startup" });
+      expect(readAdapter("after")).not.toContain(policyClaim);
+      return;
+    }
     const earlyProof = proof();
     expect(earlyProof).toMatchObject({ support: { pulls: [31] },
       sources: [{ link: expect.stringContaining("/pull/31") }] });

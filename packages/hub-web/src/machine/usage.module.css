@@ -1,0 +1,54 @@
+.page {
+  display: grid;
+  width: 100%;
+  max-width: 1120px;
+  min-width: 0;
+  gap: 16px;
+  margin-inline: auto;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.weekly, .jobs, .speed {
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.weekly, .speed { display: grid; gap: 12px; padding: 16px 20px; }
+.jobs { overflow: clip; }
+.jobs h2 { padding: 14px 16px 6px; }
+.page h2 { margin: 0; font-size: 16px; font-weight: 600; }
+.page p { margin: 0; color: var(--text-secondary); }
+.page a { color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+.page .note, .jobs small { color: var(--muted-foreground); font-size: 12px; }
+.heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
+.heading button { min-height: 24px; padding: 0; color: var(--link); font-size: 13px; }
+
+.refresh { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.refresh > div { flex: 1 1 26rem; }
+.refresh [role="alert"] { color: var(--destructive); }
+.limit { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
+.limit h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.limit summary { color: var(--link); cursor: pointer; }
+.limit details[open] summary { margin-bottom: 4px; }
+
+.chart { display: grid; grid-template-columns: auto minmax(0, 1fr); margin-top: 4px; }
+.chart text { fill: var(--muted-foreground); font-family: inherit; font-size: 11px; }
+.gridLine { stroke: var(--border-strong); }
+.bar { fill: var(--chart-given); }
+.axis { overflow: visible; }
+
+.table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.table thead th { color: var(--muted-foreground); background: var(--surface-subtle); font-size: 12px; font-weight: 500; }
+.table th, .table td { padding: 11px 14px; border-bottom: 1px solid var(--border); text-align: start; }
+.table tbody th { font-weight: 400; }
+.table tr > :last-child { text-align: end; font-variant-numeric: tabular-nums; }
+.table tbody tr:last-child > *, .table tfoot tr > * { border-bottom: 0; }
+.table tfoot tr > * { border-top: 1px solid var(--border); font-weight: 600; }
+.table thead th:first-child { width: 50%; }
+
+@media (max-width: 550px) {
+  .weekly, .speed { padding: 14px; }
+  .table th, .table td { padding: 8px; }
+}

@@ -107,7 +107,8 @@ export async function queuePatternRecount(writer: RecordWriter, project: string,
   const personal = [...snapshotNotes(writer, project).files.values()].map(parseEntry).filter(entry => entry.mex.status === "active");
   registerPatterns(writer.location.directory, project, [...(team?.entries ?? []), ...personal]);
   if (readPatterns(indexDirectory(writer.location.directory, project)).length) {
-    enqueueJob(writer, { kind: "file-index", projectId: project, params: { checkout, full: true } });
+    // Only a person's explicit Deep run supplies the final batch here.
+    enqueueJob(writer, { kind: "file-index", projectId: project, manual: !!finished, params: { checkout, full: true } });
   } else if (finished) {
     const active = new Set(reviewRows(writer, project, finished.job.id).filter(row => row.status === "active").map(row => row.entryId));
     if (personal.some(({ mex }) => active.has(mex.id) && mex.checks.some(check => check.kind === "scope"))) {

@@ -131,10 +131,8 @@ describe("background status", () => {
     expect(view.background?.helper).toContain("Background: idle. It stops at");
     expect(view.background?.helper).toContain("Background agent commands are off.");
     expect(view.background?.helper).not.toContain("up, with work waiting");
-    const doctor = formatStatus(view, { doctor: true, now });
-    const status = formatStatus(view, { now });
+    const doctor = formatStatus(view, { now });
     expect(doctor).toContain(view.background?.helper ?? "");
-    expect(status).toContain(view.background?.helper ?? "");
     writer.db.prepare("UPDATE jobs SET wait_hold='soon', reason='Paused.', checkpoint=? WHERE id='blocked'")
       .run(JSON.stringify({ waitUntil: now + 3_600_000 }));
     const soon = describeBackground(backgroundStatus(writer, now), now);
@@ -180,7 +178,7 @@ describe("background status", () => {
     const now = Date.parse("2026-12-07T02:22:35.000Z");
     lease(now, { hubUntil: now + 60_000 });
     activity(now - 12 * 60_000);
-    expect(describeBackground(backgroundStatus(writer, now), now)).toBe("Background: up while the Hub is open.");
+    expect(describeBackground(backgroundStatus(writer, now), now)).toBe("Background: running while the MEX dashboard is open.");
     writer.db.prepare("UPDATE background SET hub_until=NULL WHERE id=1").run();
     writer.db.prepare("UPDATE settings SET value=? WHERE scope='background' AND key='activity'")
       .run(JSON.stringify({ at: new Date(now).toISOString(), busy: "graph" }));
@@ -220,12 +218,12 @@ describe("background status", () => {
     expect(hold).not.toContain("idle");
     const bare = { version: "test", repository: null, agents: [], binary: { state: "unknown" as const }, hookErrors: null,
       knowledge: null, background: { waiting: 0, running: 0 }, modelUse: null } as StatusView;
-    const printed = formatStatus(bare, { doctor: true, now });
+    const printed = formatStatus(bare, { now });
     expect(printed).toContain("No jobs waiting");
     expect(printed).not.toContain("idle");
   });
 
-  it("shows the same idle line in mex jobs, mex status and mex doctor", async () => {
+  it("shows the same idle line in mex jobs and mex doctor", async () => {
     open();
     // `mex jobs` reads the lease against the real clock. A fixed instant falls outside the 15s lease later the same day.
     const now = Date.now();
@@ -240,10 +238,8 @@ describe("background status", () => {
     const view = readStatus({ isNetwork: () => false, now, cwd: root });
     expect(view.background?.running).toBe(0);
     expect(view.background?.helper).toContain("Background: idle. It stops at");
-    const doctor = formatStatus(view, { doctor: true, now });
-    const status = formatStatus(view, { now });
+    const doctor = formatStatus(view, { now });
     expect(doctor).toContain(view.background?.helper ?? "");
-    expect(status).toContain(view.background?.helper ?? "");
     expect(doctor).toContain("No jobs waiting");
     expect(doctor).not.toMatch(/· \d+ running/u);
     expect(doctor).not.toMatch(/running \(since/u);
