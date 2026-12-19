@@ -1,7 +1,9 @@
 package index
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,10 +14,10 @@ import (
 
 type layerFixture struct {
 	*Reader
-	t *testing.T
+	t testing.TB
 }
 
-func newLayerFixture(t *testing.T) layerFixture {
+func newLayerFixture(t testing.TB) layerFixture {
 	t.Helper()
 	root := t.TempDir()
 	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "index.db"))
@@ -288,6 +290,159 @@ func TestLayerCoversEveryIndexedLanguage(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.want(&LayerBudget{}, "hashless", false)
+}
+
+// nested spreads count files over folders three deep, as real packages do,
+// with an image folder the index doesn't list. It returns the file names.
+func (f layerFixture) nested(dir string, count int) []string {
+	f.t.Helper()
+	names := make([]string, count)
+	for i := range names {
+		names[i] = fmt.Sprintf("%s/a%d/b%d/c%d/f%04d.ts", dir, i%5, i%35, i%245, i)
+	}
+	f.write(names...)
+	f.index(nil, names...)
+	f.write(dir + "/a0/images/logo.png")
+	return names
+}
+
+// parsed stores the hash the indexer gives the bytes that write puts on disk.
+func (f layerFixture) parsed() {
+	f.t.Helper()
+	if _, err := f.db.Exec("UPDATE paths SET hash=?", fmt.Sprintf("%x", sha256.Sum256([]byte("x\n")))[:32]); err != nil {
+		f.t.Fatal(err)
+	}
+}
+
+func (f layerFixture) touch(names ...string) {
+	f.t.Helper()
+	earlier := time.Now().Add(-time.Hour)
+	for _, name := range names {
+		if err := os.Chtimes(filepath.Join(f.root, filepath.FromSlash(name)), earlier, earlier); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+// The answer and the budget left for other layers must not depend on which
+// folder the disk returned first.
+func TestNestedLayerIsRepeatable(t *testing.T) {
+	f := newLayerFixture(t)
+	names := f.nested("app", 1172)
+	// 1172 files in 5+35+245 folders, and the image in its own folder.
+	const entries = 1172 + 285 + 2
+	for range 20 {
+		var budget LayerBudget
+		f.want(&budget, "app", true)
+		if spent := liveLayerEntries - budget.entries; spent != entries {
+			t.Fatalf("spent %d entries, want %d", spent, entries)
+		}
+	}
+	// A stale file is as deep as files go, so the whole layer is read first.
+	if err := os.WriteFile(filepath.Join(f.root, filepath.FromSlash(names[611])), []byte("longer\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 20 {
+		var budget LayerBudget
+		f.want(&budget, "app", false)
+		if spent := liveLayerEntries - budget.entries; spent != entries {
+			t.Fatalf("a stale layer spent %d entries, want %d", spent, entries)
+		}
+	}
+}
+
+func TestOversizedNestedLayerHasAFixedCharge(t *testing.T) {
+	f := newLayerFixture(t)
+	f.layer("wide", 1)
+	for i := range 40 {
+		for j := range 10 {
+			f.write(fmt.Sprintf("wide/d%02d/i%d.png", i, j))
+		}
+	}
+	f.layer("small", 5)
+	for range 20 {
+		budget := newLayerBudget(200, 100)
+		f.want(&budget, "wide", false)
+		if budget.entries != 200-101 {
+			t.Fatalf("oversized layer left %d entries", budget.entries)
+		}
+		f.want(&budget, "small", true)
+	}
+}
+
+func TestNestedLayerFindsOneChange(t *testing.T) {
+	const count = 60
+	change := func(what func(file string) error) func(layerFixture, string) {
+		return func(f layerFixture, name string) {
+			f.t.Helper()
+			if err := what(filepath.Join(f.root, filepath.FromSlash(name))); err != nil {
+				f.t.Fatal(err)
+			}
+		}
+	}
+	for name, apply := range map[string]func(layerFixture, string){
+		"gone":         change(os.Remove),
+		"resized":      change(func(file string) error { return os.WriteFile(file, []byte("more\n"), 0o600) }),
+		"new source":   change(func(file string) error { return os.WriteFile(file+".py", []byte("x\n"), 0o600) }),
+		"now a folder": change(func(file string) error { return errors.Join(os.Remove(file), os.Mkdir(file, 0o700)) }),
+		// One file gone and one added leaves the count the same.
+		"renamed": change(func(file string) error { return os.Rename(file, file+".md") }),
+		"same size, other bytes": func(f layerFixture, name string) {
+			change(func(file string) error { return os.WriteFile(file, []byte("y\n"), 0o600) })(f, name)
+			f.touch(name)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, at := range []int{0, count / 2, count - 1} {
+				f := newLayerFixture(t)
+				names := f.nested("app", count)
+				f.parsed()
+				f.want(&LayerBudget{}, "app", true)
+				apply(f, names[at])
+				f.want(&LayerBudget{}, "app", false)
+			}
+		})
+	}
+}
+
+func TestNestedLayerRejectsALink(t *testing.T) {
+	f := newLayerFixture(t)
+	f.nested("app", 10)
+	f.write("elsewhere/hidden.ts")
+	if err := os.Symlink(filepath.Join(f.root, "elsewhere"), filepath.Join(f.root, "app", "a1", "linked")); err != nil {
+		t.Skip("symlinks need a privilege here:", err)
+	}
+	f.want(&LayerBudget{}, "app", false)
+}
+
+func TestTouchedFilesAreProvenByTheirBytes(t *testing.T) {
+	f := newLayerFixture(t)
+	names := f.nested("app", 60)
+	f.layer("other", 1)
+	f.parsed()
+	f.touch(append(names[:layerReads:layerReads], "other/f0000.ts")...)
+	for range 20 {
+		var budget LayerBudget
+		f.want(&budget, "app", true)
+		// The reads are used up, so the next touched file stays unknown.
+		f.want(&budget, "other", false)
+	}
+	// One more than can be read proves nothing, so it uses no reads.
+	f.touch(names[layerReads])
+	var budget LayerBudget
+	f.want(&budget, "app", false)
+	if budget.reads != 0 {
+		t.Fatalf("read %d files that could not decide it", budget.reads)
+	}
+	f.want(&budget, "other", true)
+}
+
+func BenchmarkNestedLayer(b *testing.B) {
+	f := newLayerFixture(b)
+	f.nested("app", 1172)
+	for b.Loop() {
+		f.want(&LayerBudget{}, "app", true)
+	}
 }
 
 func TestLayerPastDeadlineIsUnknown(t *testing.T) {

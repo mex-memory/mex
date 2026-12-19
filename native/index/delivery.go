@@ -10,6 +10,8 @@ import (
 	"path"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -99,65 +101,148 @@ func (r *Reader) LayerCurrent(scope string, budget *LayerBudget, deadline time.T
 		return false
 	}
 	defer root.Close()
-	// Include additions that an immutable snapshot cannot name. ReadDir
-	// is capped across all directories, including ignored files and dirs.
-	// Only an indexed file found unchanged is evidence. node_modules isn't
-	// read, so an indexed file inside one stays unmatched and fails the layer.
-	dirs := []string{dir}
-	for len(dirs) > 0 {
-		last := len(dirs) - 1
-		folder := dirs[last]
-		dirs = dirs[:last]
-		if ctx.Err() != nil {
-			return false
-		}
-		d, err := root.Open(folder)
-		if err != nil {
-			return false
-		}
-		children, err := d.ReadDir(left + 1)
-		d.Close()
-		left -= len(children)
-		budget.entries -= len(children)
-		if (err != nil && err != io.EOF) || left < 0 {
-			return false
-		}
-		for _, child := range children {
-			if ctx.Err() != nil {
-				return false
-			}
-			name := folder + "/" + child.Name()
-			if child.IsDir() {
-				if child.Name() != "node_modules" && child.Name() != ".git" {
-					dirs = append(dirs, name)
-				}
-				continue
-			}
-			// A symlink or Windows junction can lead to source not read here.
-			if !child.Type().IsRegular() {
-				return false
-			}
-			stamp, exists := files[name]
-			if !exists {
-				// New source, or build output Git ignores, can hold a
-				// reverse edge the index never saw.
-				if layerSource(name) {
-					return false
-				}
-				continue
-			}
-			info, err := child.Info()
-			if err != nil || !info.Mode().IsRegular() || info.Size() != stamp.size {
-				return false
-			}
-			if strconv.FormatInt(info.ModTime().UnixNano(), 10) != stamp.mtime && !budget.sameBytes(root, name, stamp) {
-				return false
-			}
-			delete(files, name)
+	touched, ok := budget.unchangedFiles(ctx, root, dir, left, files)
+	budget.seen[dir] = ok && budget.sameBytes(root, touched, files) && ctx.Err() == nil
+	return budget.seen[dir]
+}
+
+// Waiting on the disk, not the CPU, is what makes a cold or busy read slow,
+// so this doesn't follow the number of processors.
+const layerWorkers = 8
+
+// inParallel calls do once for each i below n and waits for all of them.
+func inParallel(n int, do func(i int)) {
+	var next atomic.Int64
+	run := func() {
+		for i := int(next.Add(1)) - 1; i < n; i = int(next.Add(1)) - 1 {
+			do(i)
 		}
 	}
-	budget.seen[dir] = len(files) == 0 && ctx.Err() == nil
-	return budget.seen[dir]
+	var wg sync.WaitGroup
+	for range min(layerWorkers, n) - 1 {
+		wg.Go(run)
+	}
+	run()
+	wg.Wait()
+}
+
+// unchangedFiles walks dir and reports whether it still holds exactly the
+// indexed files, at their indexed sizes. It returns the files whose timestamp
+// moved, which only their bytes can still prove.
+//
+// The walk includes additions that an immutable snapshot cannot name. It is
+// capped across all directories, including ignored files and dirs. Only an
+// indexed file found unchanged is evidence. node_modules isn't read, so an
+// indexed file inside one stays unmatched and fails the layer.
+//
+// Folders at one depth are read together, and a depth is judged only once all
+// of it is read. So neither the answer nor the entries charged to the budget
+// depend on which folder the disk returned first.
+func (b *LayerBudget) unchangedFiles(ctx context.Context, root *os.Root, dir string, limit int, files map[string]layerStamp) ([]string, bool) {
+	// Opening below the layer's own folder saves resolving its parents again
+	// for every folder in it.
+	layer, err := root.OpenRoot(dir)
+	if err != nil {
+		return nil, false
+	}
+	defer layer.Close()
+	var left atomic.Int64
+	left.Store(int64(limit))
+	// Reads in flight can pass the limit together. One past it is the charge
+	// for a layer that is too large, however far they got.
+	defer func() { b.entries -= limit - int(max(left.Load(), -1)) }()
+
+	found := make(map[string]bool, len(files))
+	var touched []string
+	for level := []string{dir}; len(level) > 0; {
+		folders := make([]layerFolder, len(level))
+		inParallel(len(level), func(i int) {
+			folders[i] = readLayerFolder(ctx, layer, dir, level[i], files, &left)
+		})
+		if left.Load() < 0 || ctx.Err() != nil {
+			return nil, false
+		}
+		level = nil
+		for _, folder := range folders {
+			if !folder.unchanged {
+				return nil, false
+			}
+			for _, name := range folder.found {
+				// A folder that changes while it is read can list a file
+				// twice. Counting it twice would hide one that is gone.
+				if found[name] {
+					return nil, false
+				}
+				found[name] = true
+			}
+			touched = append(touched, folder.touched...)
+			level = append(level, folder.dirs...)
+		}
+	}
+	return touched, len(found) == len(files)
+}
+
+type layerFolder struct {
+	dirs, touched, found []string // found: indexed files seen here
+	unchanged            bool
+}
+
+// readLayerFolder runs beside others, so it only reads files. Names are
+// relative to the checkout, as in the index.
+func readLayerFolder(ctx context.Context, layer *os.Root, dir, folder string, files map[string]layerStamp, left *atomic.Int64) layerFolder {
+	var out layerFolder
+	room := left.Load()
+	if room < 0 || ctx.Err() != nil {
+		return out
+	}
+	at := "."
+	if folder != dir {
+		at = folder[len(dir)+1:]
+	}
+	d, err := layer.Open(at)
+	if err != nil {
+		return out
+	}
+	defer d.Close()
+	children, err := d.ReadDir(int(room) + 1)
+	if left.Add(-int64(len(children))) < 0 || (err != nil && err != io.EOF) {
+		return out
+	}
+	for _, child := range children {
+		if ctx.Err() != nil {
+			return out
+		}
+		name := folder + "/" + child.Name()
+		if child.IsDir() {
+			if child.Name() != "node_modules" && child.Name() != ".git" {
+				out.dirs = append(out.dirs, name)
+			}
+			continue
+		}
+		// A symlink or Windows junction can lead to source not read here.
+		if !child.Type().IsRegular() {
+			return out
+		}
+		stamp, exists := files[name]
+		if !exists {
+			// New source, or build output Git ignores, can hold a
+			// reverse edge the index never saw.
+			if layerSource(name) {
+				return out
+			}
+			continue
+		}
+		info, err := child.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != stamp.size {
+			return out
+		}
+		if strconv.FormatInt(info.ModTime().UnixNano(), 10) != stamp.mtime {
+			out.touched = append(out.touched, name)
+		}
+		out.found = append(out.found, name)
+	}
+	out.unchanged = true
+	return out
 }
 
 // layerFiles reads what the index holds under dir. It fails when there are
@@ -196,13 +281,32 @@ func (r *Reader) layerFiles(ctx context.Context, dir string, limit int, budget *
 	return files, rows.Err() == nil && len(files) > 0
 }
 
-// A file that was merely touched can still match the snapshot. Bound the
-// exceptional content reads separately from the normal metadata checks.
-func (b *LayerBudget) sameBytes(root *os.Root, name string, stamp layerStamp) bool {
-	if b.reads >= 8 || stamp.size > 256<<10 || stamp.size < 0 || len(stamp.hash) != 32 {
+// layerReads is the most touched files one budget may read.
+const layerReads = 8
+
+// Files that were merely touched can still match the snapshot. Bound these
+// exceptional content reads separately from the normal metadata checks. When
+// some can't be read, reading the others proves nothing, so none are.
+func (b *LayerBudget) sameBytes(root *os.Root, touched []string, files map[string]layerStamp) bool {
+	if len(touched) > layerReads-b.reads {
 		return false
 	}
-	b.reads++
+	for _, name := range touched {
+		if stamp := files[name]; stamp.size > 256<<10 || stamp.size < 0 || len(stamp.hash) != 32 {
+			return false
+		}
+	}
+	b.reads += len(touched)
+	var differs atomic.Bool
+	inParallel(len(touched), func(i int) {
+		if !matchesStamp(root, touched[i], files[touched[i]]) {
+			differs.Store(true)
+		}
+	})
+	return !differs.Load()
+}
+
+func matchesStamp(root *os.Root, name string, stamp layerStamp) bool {
 	f, err := root.Open(name)
 	if err != nil {
 		return false
