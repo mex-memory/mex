@@ -423,3 +423,17 @@ it("locates a Python parameter only in a real definition matching the cited sign
   expect(checks.get("typed")?.map(c => c.target)).toEqual([{ file, symbol: "Store.charge_card" }]);
   expect((await maintenanceChecks(pinned({ [file]: source + "\ndef extra(send_receipt): pass\n" }), items, options())).has("named")).toBe(false);
 }, 60_000);
+
+it("watches an explicit release reference for otherwise unanchored review guidance", async () => {
+  const note = { id: "n", text: "Preserve the existing wrapping behavior.", scope: ["src/**"],
+    review: "https://github.com/example/cli/pull/42#issuecomment-123" };
+  const check = async (source: string) => (await maintenanceChecks(pinned({ "CHANGES.md": source }),
+    [note, { ...note, id: "general", text: "Use short test names." }, { ...note, id: "missing", review: "https://github.com/example/cli/pull/4" }], options()));
+  const found = await check("- Preserve terms. {pr}`42`\n");
+  expect(found.get("n")).toMatchObject([{ kind: "pattern", role: "supporting", saw: { count: 1 },
+    target: { scope: "CHANGES.md", pattern: "{pr}`42`", expect: "exact", match: "literal" } }]);
+  expect(found.has("missing")).toBe(false);
+  expect(found.has("general")).toBe(false);
+  expect((await check("#42, {issue}`42` and [ref](https://github.com/another/cli/pull/42)")).size).toBe(0);
+  expect((await check("[ref](https://github.com/example/cli/pull/42)")).get("n")).toHaveLength(1);
+}, 60_000);

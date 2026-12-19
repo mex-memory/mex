@@ -18,7 +18,7 @@ import { evaluate, recordChecks, recordChecksDetailed } from "./native.js";
 import { emitDiagnostic, parseAnswers, resolveAnswers, type JudgeDiagnostic } from "./replies.js";
 import { pendingJudgeRequest, type JudgeParams } from "./pending.js";
 import { resultKey, readJudgement, judgementInputsHash, type Judgement } from "./result.js";
-import { stageFixes, hasPendingFixes, needsRouting, routeFixes, fixPreviewReady, PREVIEW_WAIT } from "./routing.js";
+import { stageFixes, hasPendingFixes, needsRouting, routeFixes, fixPreviewReady, setupProofHolds, PREVIEW_WAIT } from "./routing.js";
 import { sessionWorkEnabled } from "./session.js";
 import { refreshRuleChanges } from "./rule-change.js";
 import { refreshAdvice, modelAdvice } from "./advice.js";
@@ -209,16 +209,9 @@ export function judgeCandidates(report: NativeReport, params: JudgeParams, home:
     // Native acceptance already re-proved this exact model confirmation. It
     // needs no second paid check merely because complete checks also passed.
     if (spare && item.label === "checked by model") continue;
-    // A generated package recipe only names its script and, where needed,
-    // a workspace. An unrelated manifest edit is not an unresolved claim.
-    // Require live passes for every pinned input, including the selector.
-    const { mex } = found.entry;
-    if (spare && mex.kind === "recipe" && mex.source.producer === "setup-recipe"
-      && observation?.checks.length === mex.checks.length && observation.checks.every(c => c.status === "pass")
-      && mex.checks.some(c => c.kind === "command") && mex.checks.every(c =>
-        c.kind === "command" ? c.target.checkScript === true && /(?:^|\/)package\.json$/u.test(c.target.file)
-          && c.target.pointer?.startsWith("/scripts/") && c.saw.hash
-          : c.kind === "key" && c.target.pointer === "/name")) continue;
+    // An unrelated edit to a manifest or workflow does not reopen a generated
+    // command entry whose live checks still prove all of it.
+    if (spare && setupProofHolds(writer, projectId, params.checkout, found, item, observation)) continue;
     if (spare && !found.entry.mex.checks.some(c => c.role === "complete"
       && !(c.kind === "quote" && isLearnedEntry(found.entry.mex)) && Object.entries(c.files).some(([file, baseline]) => {
       try { const current = readSource(params.checkout, file); return current === null || hash(current) !== baseline; } catch { return false; }

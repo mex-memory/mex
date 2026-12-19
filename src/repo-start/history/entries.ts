@@ -10,13 +10,14 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, lstatSync, openSync, readSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { globToRegExp } from "../../file-index/glob.js";
 import { parseJsonc } from "../../jsonc.js";
 import { isTestDataPath } from "../../shared/code-corpus.js";
 import type { RecordLocation } from "../../record/location.js";
 import type { GateContext, GateResult, Proposal, ProposedCheck } from "../../knowledge/gate.js";
 import { hasSecret } from "../../knowledge/gates.js";
+import { repoFile } from "../../knowledge/references.js";
 import { checkName, ciMatch, disabledIf, isGenerateLine, linePurpose, packageFor } from "../recipes/ci.js";
 import { checkSpan, ciCheckCommand, ciCheckHit, ciKnownFrom, ciStepFolder, finishHit, inCiFolder, isNotFullCheck, resolveCiLine, type CheckSpan } from "./commands.js";
 import { recipeChecks, type RecipesFile } from "../recipes/index.js";
@@ -603,6 +604,7 @@ interface CiItem extends LocalCommand {
   directory?: ProposedCheck;
   span: CheckSpan;
   conditional?: boolean;
+  filters?: ProposedCheck[];
 }
 
 function ciIdentity(item: CiItem): string {
@@ -631,6 +633,35 @@ function scriptCheck(run: string, file: string, at: string, body: string, role: 
   };
 }
 
+/** Record only simple, public filter values. Arbitrary expressions and
+ * shell bodies may contain credentials. Unpinned conditions still require
+ * review after workflow edits. Never evaluate the expression here. */
+function ciFilters(workflow: Record<string, unknown>, file: string, name: string, job: Record<string, unknown>, step: Record<string, unknown>, index: number): ProposedCheck[] {
+  const checks: ProposedCheck[] = [];
+  function pin(at: string, value: string | string[]): void {
+    checks.push({ kind: "key", role: "complete", target: { file, pointer: at }, saw: { value } });
+  }
+  const needs = Array.isArray(job.needs) ? job.needs : job.needs === undefined ? [] : [job.needs];
+  if (needs.length > 16 || !needs.every(id => typeof id === "string" && /^[a-z_][\w-]{0,63}$/iu.test(id) && !hasSecret(id))) return [];
+  if (needs.length) pin(pointer("jobs", name, "needs"), typeof job.needs === "string" ? job.needs : needs);
+  function condition(value: unknown, at: string): void {
+    if (typeof value !== "string" || value.length > 256 || hasSecret(value)) return;
+    const expression = /^\$\{\{\s*(.*?)\s*\}\}$/u.exec(value)?.[1] ?? value;
+    const output = /^needs\.([\w-]+)\.outputs\.([\w-]+)\s*==\s*'(?:true|false)'$/u.exec(expression);
+    if (output && needs.includes(output[1])) {
+      const dependency = record(record(workflow.jobs)?.[output[1]!]);
+      const binding = record(dependency?.outputs)?.[output[2]!];
+      if (typeof binding !== "string" || binding.length > 192 || hasSecret(binding)
+        || !/^\$\{\{\s*steps\.[\w-]+\.outputs\.[\w-]+\s*\}\}$/u.test(binding)) return;
+      pin(pointer("jobs", output[1]!, "outputs", output[2]!), binding);
+    } else if (!/^github\.event_name\s*==\s*'(?:pull_request|push)'$/u.test(expression)) return;
+    pin(at, value);
+  }
+  condition(job.if, pointer("jobs", name, "if"));
+  condition(step.if, pointer("jobs", name, "steps", index, "if"));
+  return checks;
+}
+
 /** The step and the definition it runs can change independently. Runner commands
  * are defined by the step itself. Keep both observations only for separate targets. */
 function ciChecks(candidate: CiCandidate, shown: CiItem[]): ProposedCheck[] {
@@ -642,6 +673,7 @@ function ciChecks(candidate: CiCandidate, shown: CiItem[]): ProposedCheck[] {
     if (item.check.kind === "source" || (item.check.kind === "command" && item.check.target.file !== candidate.file)) checks.push(item.check);
     if (item.selector) checks.push(item.selector);
     if (item.directory) checks.push(item.directory);
+    if (item.filters) checks.push(...item.filters);
   }
   // Share identical script evidence, but always pin each displayed step.
   const unique = new Map(checks.map(check => [JSON.stringify(check), check]));
@@ -661,6 +693,102 @@ interface CiCandidate {
   steps: number;
 }
 
+// A step that runs a script file (`node tools/ci.ts`) names no tool MEX knows, so the file
+// itself has to show that it is a check a person can run.
+
+/** Names of the pipeline, not of a check: the body has to run one. `check.mjs` or `verify.sh` says it by name. */
+const PIPELINE_NAMES = new Set(["ci", "all"]);
+const SCRIPT_IMPORTS = 16;
+const JS_FILE = /\.[cm]?[jt]sx?$/iu;
+const QUOTE = "[\"'`]";
+const LAUNCH = "(?:\\b(?:exec|execSync|execFile|execFileSync|spawn|spawnSync|execa|execaSync|Popen|check_call|check_output|call|run|system)\\s*\\(|\\$(?=`))";
+const RUN_PREFIX = "(?:(?:sudo|time|exec|npx|bunx|uvx|bundle exec|(?:uv|poetry|pipenv) run|(?:npm|pnpm|yarn) exec|python3? -m)\\s+)*";
+const COMMAND_START = `(?:^|&&|\\|\\||;)\\s*${RUN_PREFIX}`;
+const CHECKERS = "vitest|jest|mocha|pytest|tox|nox|phpunit|rspec|ctest|eslint|stylelint|tsc|mypy|pyright|ruff|flake8|golangci-lint|shellcheck";
+const CHECK_COMMAND = `(?:(?:${CHECKERS})|(?:npm|pnpm|yarn|bun|cargo|go|deno|dotnet|make|just|turbo|nx|mvn|gradle|\\./gradlew|\\./mvnw)`
+  + `["'\`\\s,[]+(?:run["'\`\\s,]+)?(?:test|tests|check|lint|typecheck|verify|clippy|vet))(?![\\w-])`;
+const LAUNCHES_CHECK = new RegExp(`${LAUNCH}[^;]{0,200}?(?:${QUOTE}${RUN_PREFIX}(?:${CHECK_COMMAND})|["'\`\\s]--test(?![\\w-]))`, "u");
+const SHELL_CHECK = new RegExp(`${COMMAND_START}(?:${CHECK_COMMAND})`, "mu");
+/** The file is a test program itself, not something that arranges for work elsewhere. */
+const TEST_PROGRAM = /^\s*(?:from|import)\s+(?:django\.test|unittest|pytest)\b|\bfrom\s*["'](?:node:test|vitest\/node)["']|\brequire\(\s*["']node:test["']\s*\)/mu;
+
+/** Input only a CI provider supplies: the event, its tokens, an OIDC exchange. */
+const RUNNER_INPUT = /\bGITHUB_(?:EVENT_(?:PATH|NAME)|TOKEN|HEAD_REF|BASE_REF)\b|\bACTIONS_(?:ID_TOKEN_REQUEST|RUNTIME)_(?:URL|TOKEN)\b|\bCI_(?:JOB_TOKEN|JOB_JWT\w*|MERGE_REQUEST_\w+|PIPELINE_SOURCE)\b|\bSYSTEM_ACCESSTOKEN\b|\bCIRCLE_(?:OIDC_TOKEN\w*|PULL_REQUEST)\b|\bgetIDToken\b|\bAssumeRoleWithWebIdentity\b|["']@actions\/github["']/u;
+const CLOUD_SDK = /["'](?:@aws-sdk\/|aws-sdk["'/]|@google-cloud\/|google-auth-library["']|@azure\/(?:arm-|identity)|@pulumi\/)|^\s*(?:import|from)\s+(?:boto3|google\.cloud|azure\.(?:identity|mgmt))\b/mu;
+const REMOTE_TOOL = "(?:ssh|scp|aws|gcloud|az|kubectl|helm|terraform|pulumi|flyctl|doctl)";
+const LAUNCHES_REMOTE = new RegExp(`${LAUNCH}\\s*\\[?\\s*${QUOTE}${REMOTE_TOOL}(?=["'\`\\s])`, "u");
+const SHELL_REMOTE = new RegExp(`${COMMAND_START}${REMOTE_TOOL}\\s+[\\w"'$@-]`, "mu");
+
+const isShell = (file: string) => !JS_FILE.test(file) && !file.endsWith(".py");
+/** Whole-line comments only: a `//` or `/*` inside a line can be a URL or a glob. */
+function withoutComments(file: string, text: string): string {
+  return JS_FILE.test(file) ? text.replace(/^\s*\/\*[\s\S]*?\*\//gmu, "").replace(/^\s*\/\/.*$/gmu, "") : text.replace(/^\s*#.*$/gmu, "");
+}
+
+/** The repository files a JavaScript or TypeScript script imports directly. */
+function importedFiles(files: RepoFiles, file: string, text: string): string[] {
+  if (!JS_FILE.test(file)) return [];
+  const found = new Set<string>();
+  let inspected = 0;
+  for (const match of text.matchAll(/\b(?:from|import|require)\s*\(?\s*["'](\.{1,2}\/[^"'\n]+)["']/gu)) {
+    if (++inspected > SCRIPT_IMPORTS) break;
+    const path = posix.join(folder(file), match[1]!);
+    if (path.startsWith("../") || path.length > 512 || /[\\:\x00-\x1f]/u.test(path)) continue;
+    const bare = path.replace(/\.[cm]?jsx?$/u, "");
+    const resolved = [path, ...[".ts", ".mts", ".cts", ".tsx", ".js", ".mjs", ".cjs"].map(ext => bare + ext), `${path}/index.ts`, `${path}/index.js`]
+      .find(candidate => files.isFile(candidate));
+    if (resolved) found.add(resolved);
+  }
+  return [...found];
+}
+
+/** True when `line` runs a script file that can't be shown to be a check a person can run locally. */
+function withheldScript(files: RepoFiles, line: string, directory: string, privileged: boolean): boolean {
+  const hit = ciCheckHit(files, line, directory);
+  // Only a directly executed file is its own evidence at `/`. Known runners and targets are judged elsewhere.
+  if (!hit?.file || hit.pointer !== "/") return false;
+  const file = hit.file;
+  try { if (!repoFile(files.root, file)) return true; } catch { return true; }
+  const body = files.read(file);
+  if (body === undefined) return true;
+  const text = withoutComments(file, body);
+  const remote = (path: string, source: string) => RUNNER_INPUT.test(source) || CLOUD_SDK.test(source) || LAUNCHES_REMOTE.test(source)
+    || (isShell(path) && SHELL_REMOTE.test(source));
+  if (remote(file, text)) return true;
+  try {
+    for (const path of importedFiles(files, file, text)) {
+      if (!repoFile(files.root, path)) return true;
+      const helper = files.read(path);
+      if (helper === undefined || remote(path, withoutComments(path, helper))) return true;
+    }
+  } catch { return true; }
+  if (TEST_PROGRAM.test(text)) return false;
+  if (privileged) return true;
+  if (!PIPELINE_NAMES.has(base(file).replace(/\.[^.]+$/u, "").toLowerCase())) return false;
+  return !(isShell(file) ? SHELL_CHECK : LAUNCHES_CHECK).test(text);
+}
+
+const PRIVILEGED_GRANTS = new Set(["id-token", "contents", "packages", "deployments", "actions", "attestations"]);
+const CREDENTIAL_ACTION = /^(?:aws-actions\/configure-aws-credentials|google-github-actions\/auth|azure\/login|docker\/login-action|hashicorp\/vault-action|actions\/create-github-app-token)@/iu;
+const RUNNER_CONTEXT = /\$\{\{[^}]*\b(?:secrets\.|github\.(?:event|event_name|event_path|token|head_ref|base_ref)\b)/u;
+/** An `if:` that names only events other than a push or a pull request. */
+function otherEventOnly(value: unknown): boolean {
+  return typeof value === "string" && /\bgithub\.event_name\s*==\s*["'](?!push["']|pull_request["'])/u.test(value) && !/["'](?:push|pull_request)["']/u.test(value);
+}
+/**
+ * A step with more than a checkout: write or OIDC permissions, a deployment environment, cloud
+ * credentials, or the event passed in. A known runner there (`npm test`) is still the test;
+ * a script file there may exist for those privileges.
+ */
+function privilegedStep(workflow: Record<string, unknown>, job: Record<string, unknown>, step: Record<string, unknown>): boolean {
+  // A job's permissions replace the workflow's.
+  const granted = job.permissions ?? workflow.permissions;
+  if (granted === "write-all" || Object.entries(record(granted) ?? {}).some(([name, level]) => level === "write" && PRIVILEGED_GRANTS.has(name))) return true;
+  if (job.environment !== undefined || otherEventOnly(job.if) || otherEventOnly(step.if)) return true;
+  if ((Array.isArray(job.steps) ? job.steps : []).some(item => { const uses = record(item)?.uses; return typeof uses === "string" && CREDENTIAL_ACTION.test(uses); })) return true;
+  return RUNNER_CONTEXT.test(JSON.stringify([workflow.env ?? null, job.env ?? null, step.env ?? null, step.run ?? null]));
+}
+
 /** Local commands a workflow's steps run: purpose steps, generators, and the repo's full check. */
 function collectCiCommands(workflow: Record<string, unknown>, file: string, files: RepoFiles, recipes: RecipesFile | undefined, out: TypeDrafts): { items: CiItem[]; steps: number } {
   const packages = recipes?.packages ?? [];
@@ -676,12 +804,15 @@ function collectCiCommands(workflow: Record<string, unknown>, file: string, file
       const rawDir = step["working-directory"] ?? directoryDefault;
       const workDir = typeof rawDir === "string" ? rawDir.trim().replace(/^\.(?:\/+|$)/u, "").replace(/\/+$/u, "") : "";
       const known = ciKnownFrom(workflow, job, step);
-      let line: string | undefined, generate = false;
+      const privileged = privilegedStep(workflow, job, step);
+      let line: string | undefined, generate = false, withheld = false;
       for (const raw of lines(step.run)) {
         const text = resolveCiLine(raw.trim().replace(/\s+\\$/u, ""), known);
         // `mvn compile` and `./gradlew assemble` are not the repo's tests. A later line can be.
         // A `$VAR` that the job never sets is not a command a person can run.
         if (!text || isNotFullCheck(text)) continue;
+        // A script file that only works on the CI runner is not a check either.
+        if (!ciMatch(text, packages, workDir) && withheldScript(files, text, workDir, privileged)) { withheld = true; continue; }
         const purpose = linePurpose(text);
         if (purpose && OBLIGATIONS.has(purpose)) { line = text; break; }
         if (!purpose && isGenerateLine(text)) { line = text; generate = true; break; }
@@ -690,7 +821,7 @@ function collectCiCommands(workflow: Record<string, unknown>, file: string, file
         // `./gradlew check`, `mvn verify`, `make richtest`: the command, not a package script.
         if (!purpose && ciCheckCommand(files, text, workDir)) { line = text; break; }
       }
-      if (!line) return;
+      if (!line) { if (withheld) skip(out, "CI script is not a local check"); return; }
       const at = pointer("jobs", jobName, "steps", index, "run");
       // A setup recipe is the fallback when the line is a package script we could not name.
       const recipe = generate ? undefined : recipeCommand(recipes, file, at);
@@ -721,6 +852,7 @@ function collectCiCommands(workflow: Record<string, unknown>, file: string, file
           : pointer("jobs", jobName, "defaults", "run", "working-directory") },
       } : undefined;
       items.push({ ...local, command, invoked, conditional: job.if !== undefined || step.if !== undefined,
+        filters: ciFilters(workflow, file, jobName, job, step, index),
         invocation: scriptCheck(command, file, at, step.run, "complete"),
         ...(directory ? { directory } : {}), span: generate ? { kind: "side" } : checkSpan(local.command) });
     });
@@ -878,6 +1010,8 @@ function workflowRank(file: string): number {
 
 function emitCi(out: TypeDrafts, candidate: CiCandidate, main: CiItem[], extras: CiItem[], partial: boolean, seen: Set<string>): void {
   const head = (main.length ? main : extras).slice(0, 6);
+  // Keep the evidence for a command together, including its conditions.
+  while (head.length && ciChecks(candidate, head).length > 32) head.pop();
   if (!head.length) return;
   const extra = main.length ? extras.filter(item => item.span.note && !head.some(kept => ciIdentity(kept) === ciIdentity(item))).slice(0, 2) : [];
   // Reserve enough evidence for each displayed command, including optional feature runs.
@@ -928,12 +1062,13 @@ function emitCi(out: TypeDrafts, candidate: CiCandidate, main: CiItem[], extras:
   });
 }
 
-function itemFromRun(files: RepoFiles, recipes: RecipesFile | undefined, run: string, file: string, at: string): CiItem | undefined {
+function itemFromRun(files: RepoFiles, recipes: RecipesFile | undefined, run: string, file: string, at: string, privileged = false): CiItem | undefined {
   const packages = recipes?.packages ?? [];
   let line: string | undefined, generate = false;
   for (const raw of lines(run)) {
     const text = resolveCiLine(raw.trim().replace(/\s+\\$/u, ""));
     if (!text || isNotFullCheck(text)) continue;
+    if (!ciMatch(text, packages, "") && withheldScript(files, text, "", privileged)) continue;
     const purpose = linePurpose(text);
     if (purpose && OBLIGATIONS.has(purpose)) { line = text; break; }
     if (!purpose && isGenerateLine(text)) { line = text; generate = true; break; }
@@ -1030,9 +1165,10 @@ function gitlabCandidate(files: RepoFiles, recipes: RecipesFile | undefined): Ci
     const only = strings(job.only);
     if (only.length && only.every(item => item === "tags")) continue;
     const scripts = typeof job.script === "string" ? [job.script] : strings(job.script);
+    const privileged = [job.id_tokens, job.secrets, job.environment, record(doc.default)?.id_tokens].some(value => value !== undefined);
     scripts.forEach((script, index) => {
       const pointerAt = typeof job.script === "string" ? pointer(jobName, "script") : pointer(jobName, "script", index);
-      const item = itemFromRun(files, recipes, script, file, pointerAt);
+      const item = itemFromRun(files, recipes, script, file, pointerAt, privileged);
       if (!item || items.some(kept => ciIdentity(kept) === ciIdentity(item))) return;
       items.push(item);
       if (!at) at = pointerAt;
@@ -1183,21 +1319,21 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
   const add = (draft: Draft) => { if (out.drafts.length < FACT_LIMITS.env) out.drafts.push(draft); else out.capped = true; };
   const byDepth = (paths: string[]) => paths.sort((a, b) => a.split("/").length - b.split("/").length || a.localeCompare(b));
 
-  // .env.example: the variable names, never their values.
+  // .env.example: the variable names, never their values. Its location does not prove
+  // which env file is loaded, so the entry names no destination (see oldEnvTemplate).
   for (const file of byDepth(tracked.filter(path => /(?:^|\/)\.env\.(?:example|sample)$/u.test(path))).slice(0, 10)) {
     const text = readText(checkout, file);
     if (text === undefined) continue;
     const names = [...new Set(lines(text).flatMap(line => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/u.exec(line)?.[1] ?? []))];
     if (!names.length) { skip(out, "env file without variables"); continue; }
-    const dir = folder(file), target = dir ? `${dir}/.env` : ".env";
-    const shown = names.slice(0, 30);
-    const more = names.length > shown.length ? ` and ${names.length - shown.length} more` : "";
+    const dir = folder(file);
+    const named = (limit: number) => `${names.length > limit ? "including " : ""}${names.slice(0, limit).join(", ")}`;
     add({
       proposal: proposal({
-        key: `env\n${file}`, kind: "recipe", anchors: { scope: dir ? [`${dir}/**`] : [file, ".env"] },
-        text: `Local runs read these variables: ${shown.join(", ")}${more}. Copy ${code(file)} to ${code(target)} and fill in the values.`,
-        oneLine: `Copy ${code(file)} to ${code(target)}; local runs read ${plural(names.length, "variable")} from it.`,
-        label: label(`mined from code, ${shown.length} of ${names.length} variables in ${base(file)}`, "mined from code, variables in an env example"),
+        key: `env\n${file}`, kind: "fact", anchors: { scope: dir ? [`${dir}/**`] : [file, ".env"] },
+        text: `${code(file)} is a template for environment variables ${named(30)}. Its location does not show which env file is loaded: check the code or config that loads it before filling in values.`,
+        oneLine: `${code(file)} is a template for environment variables ${named(5)}; check which env file is loaded before filling in values.`,
+        label: "mined from code, variables in an env example",
         source: { type: "mined", ref: file }, checks: [{ kind: "source", role: "complete", target: { file } }],
       }),
     });
@@ -1296,25 +1432,25 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
     const kept: Array<OwnerRule & { glob: string }> = [];
     rules.forEach((rule, i) => {
       if (!rule.handles) return;
-      if (!rule.glob) { skip(out, "CODEOWNERS pattern without an exact scope"); return; }
-      if (repoWide(rule.glob)) { skip(out, "CODEOWNERS catch-all"); return; }
-      const regex = rule.regex!;
-      const matched = tracked.filter(path => regex.test(path));
+      if (!rule.pattern) { skip(out, "CODEOWNERS pattern without an exact scope"); return; }
+      if (repoWide(rule.pattern.area)) { skip(out, "CODEOWNERS catch-all"); return; }
+      const { matched, glob } = ownerScope(rule.pattern, tracked);
       if (!matched.length) { skip(out, "CODEOWNERS pattern matches no tracked file"); return; }
       // The last matching line wins in CODEOWNERS, owners or none: a later line that matches any
       // of these files takes them over, so this line no longer says who reviews its whole area.
       const later = rules.slice(i + 1);
-      if (later.some(next => !next.regex || matched.some(path => next.regex!.test(path)))) { skip(out, "CODEOWNERS rule overridden by a later line"); return; }
-      kept.push({ ...rule, glob: rule.glob });
+      if (later.some(next => !next.pattern || matched.some(next.pattern.covers))) { skip(out, "CODEOWNERS rule overridden by a later line"); return; }
+      if (!glob) { skip(out, "CODEOWNERS pattern without an exact scope"); return; }
+      kept.push({ ...rule, glob });
     });
     kept.sort((a, b) => a.glob.split("/").length - b.glob.split("/").length);
     for (const rule of kept) {
       const who = !rule.leadingTeams.length ? "its listed owners" : rule.leadingTeams.length === rule.handles ? list(rule.leadingTeams) : `${list(rule.leadingTeams)} and other listed owners`;
+      const text = `Changes ${/[*?]/u.test(base(rule.glob)) ? "under" : "to"} ${code(rule.glob)} are reviewed by ${who} in ${code(owners)}.`;
       add({
         proposal: proposal({
           key: `owners\n${owners}\n${rule.raw}`, kind: "fact", anchors: { scope: [rule.glob] },
-          text: `Changes under ${code(rule.glob)} are reviewed by ${who} in ${code(owners)}.`,
-          oneLine: `Changes under ${code(rule.glob)} are reviewed by ${who} in ${code(owners)}.`,
+          text, oneLine: text,
           label: label(`mined from code, 1 of ${total} rules in ${base(owners)}`, "mined from code, CODEOWNERS"),
           source: { type: "mined", ref: owners }, checks: [pattern(owners, rule.literal)],
         }),
@@ -1325,10 +1461,47 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
   return out;
 }
 
+interface OwnerPattern {
+  /** The scope when the pattern names folders (or a wildcard, where it is the pattern itself). */
+  area: string;
+  /** The scope when the pattern names files; absent for a pattern that can only be a folder. */
+  file?: string;
+  isFile(path: string): boolean;
+  covers(path: string): boolean;
+}
+/**
+ * `Dockerfile` without a trailing slash is a file, a folder, or both: only the tracked files
+ * say which. CODEOWNERS compares case on every system, while scope globs ignore it on Windows.
+ */
+function ownerPattern(raw: string): OwnerPattern | undefined {
+  const area = ignoreStyleGlob(raw, true), plain = ignoreStyleGlob(raw, false);
+  if (!area || !plain) return undefined;
+  const exact = (glob: string) => new RegExp(globToRegExp(glob).source, "u");
+  // A scope's trailing `**` also matches the path before it; `**/*` is strictly below.
+  const below = area.endsWith("/**") ? exact(`${area}/*`) : undefined;
+  const file = plain.endsWith("/**") ? undefined : plain;
+  const itself = file ? exact(file) : undefined;
+  const isFile = (path: string) => itself?.test(path) === true;
+  return { area, file, isFile, covers: path => isFile(path) || below?.test(path) === true };
+}
+
+/** The tracked files a pattern owns, and the scope glob that matches those files and no others. */
+function ownerScope(pattern: OwnerPattern, tracked: string[]): { matched: string[]; glob?: string } {
+  const area = globToRegExp(pattern.area);
+  const near = tracked.filter(path => area.test(path));
+  const matched = near.filter(pattern.covers);
+  const files = matched.filter(pattern.isFile).length;
+  // Files in one place and folders in another share no single wording: say nothing.
+  const glob = !files ? pattern.area : files === matched.length ? pattern.file : undefined;
+  if (!glob) return { matched };
+  const scope = globToRegExp(glob);
+  return near.filter(path => scope.test(path)).length === matched.length ? { matched, glob } : { matched };
+}
+
 interface OwnerRule {
   raw: string;
-  glob?: string;
-  regex?: RegExp;
+  /** Undefined when the pattern can't be said exactly. */
+  pattern?: OwnerPattern;
   /** Owners listed on the line; 0 un-assigns the pattern. */
   handles: number;
   /** The teams (`@org/team`) the line lists before any personal handle or email. */
@@ -1356,9 +1529,8 @@ export function ownerRules(text: string): { rules: OwnerRule[]; total: number } 
     const leading: RegExpExecArray[] = [];
     for (const handle of handles) { if (/^@[\w.-]+\/[\w.-]+$/u.test(handle[0])) leading.push(handle as RegExpExecArray); else break; }
     const last = leading.at(-1);
-    const glob = ignoreStyleGlob(raw, true);
     rules.push({
-      raw, glob, regex: glob ? globToRegExp(glob) : undefined, handles: handles.length,
+      raw, pattern: ownerPattern(raw), handles: handles.length,
       leadingTeams: leading.map(word => word[0]),
       literal: last ? trimmed.slice(0, last.index! + last[0].length) : raw,
     });

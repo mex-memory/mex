@@ -17,7 +17,7 @@ import { safePath } from "./harvest/evidence.js";
 import { parameterTargets, structure, type Structure } from "./maintenance-structured.js";
 import { isProductionPath } from "./production-path.js";
 
-type Subject = { id: string; text: string; scope: readonly string[]; quote?: string };
+type Subject = { review?: string; id: string; text: string; scope: readonly string[]; quote?: string };
 type Flow = { examples: string[]; key: string };
 type Plan = { hint?: Structure; flow?: Flow; markers: string[]; names: string[]; ops: string[]; rejected: string[]; files: string[]; callers: boolean };
 type Target = { file: string; symbol: string };
@@ -483,7 +483,26 @@ function plan(tree: PinnedTree, subjects: readonly Subject[], defer?: Defer) {
     files.forEach(path => paths.add(path));
     plans.set(id, { hint: parsed?.hint, flow, markers, names, ops, rejected, files, callers: /\bcall(?:ers?|[ -]?sites?)\b/iu.test(text) });
   }
-  return { plans, paths: [...paths] };
+  // A review can survive a checkout switch to before its change landed.
+  // When no executable dependency is available, watch an explicit mention
+  // of the same pull request in a pinned release log. This is a warning on
+  // drift. A matching mention never proves the instruction itself.
+  const references = new Map<string, string[]>();
+  const log = ["CHANGELOG.md", "CHANGES.md", "CHANGES.rst", "CHANGELOG.rst", "NEWS.md", "NEWS.rst"].find(file => tree.has(file));
+  if (log && (paths.has(log) || paths.size < MAX_FILES)) {
+    for (const { id, review, scope, text } of subjects) {
+      // A general convention can predate the review. Only consult the
+      // branch log for claims about current behavior or its own scope.
+      if (!review || !(scope.includes(log) || /\b(?:existing|currently|no longer|already|current (?:behavior|implementation|version))\b/iu.test(text))) continue;
+      const match = /^(https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/([1-9]\d{0,11}))(?:#[^\s]*)?$/u.exec(review);
+      if (!match) continue;
+      paths.add(log);
+      const markers = ["{pr}`" + match[2] + "`", ":pr:`" + match[2] + "`", "](" + match[1] + ")"];
+      references.set(id, markers);
+      if (!plans.has(id)) plans.set(id, { files: [log], markers: [], names: [], ops: [], rejected: [], callers: false });
+    }
+  }
+  return { plans, paths: [...paths], log, references };
 }
 
 function qualified(outline: OutlineItem[], at: number): string | undefined {
@@ -868,6 +887,8 @@ function record(batch: ReturnType<typeof plan>, staged: ReadonlySet<string>, opt
     }
   } finally { index.close(); }
 
+  const { log, references } = batch;
+  const release = log && references.size && staged.has(log) ? readBoundedTextFile(join(options.checkout, log), 512 << 10) : undefined;
   const requests: Watch[] = [];
   const offsets = new Map<string, number>();
   const groups = new Map<string, number[]>();
@@ -881,6 +902,11 @@ function record(batch: ReturnType<typeof plan>, staged: ReadonlySet<string>, opt
     if (!targets.length && item.files.length === 1 && facts.has(item.files[0]!)) {
       for (const pattern of item.markers) targets.push({ kind: "pattern", role: "supporting",
         target: { scope: item.files[0]!, pattern, match: "literal", expect: "exact" } });
+    }
+    if (!targets.length && log && release) {
+      const pattern = references.get(id)?.find(literal => release.includes(literal));
+      if (pattern) targets.push({ kind: "pattern", role: "supporting",
+        target: { scope: log, pattern, match: "literal", expect: "exact" } });
     }
     if (!targets.length || targets.length > MAX_SYMBOLS) continue;
     if (requests.length + targets.length > MAX_REQUESTS) { defer?.(id, "budget"); continue; }
@@ -927,7 +953,8 @@ export function planMaintenance(tree: PinnedTree, proposals: readonly Proposal[]
       || proposal.anchors?.when?.some(trigger => trigger.type === "hand-in") || !["docs", "review"].includes(proposal.source.type)
       || proposal.checks?.some(check => !["scope", "quote", "source"].includes(check.kind)
         && !(check.kind === "symbol" && check.role === "supporting"))) return [];
-    return [{ id: String(i), text: proposal.oneLine || proposal.text, quote: proposal.source.quote, scope: proposal.anchors?.scope ?? [] }];
+    return [{ id: String(i), review: proposal.source.type === "review" && !proposal.checks?.some(c => c.kind === "symbol" || c.kind === "quote")
+      ? proposal.source.ref : undefined, text: proposal.oneLine || proposal.text, quote: proposal.source.quote, scope: proposal.anchors?.scope ?? [] }];
   }));
   return {
     paths: batch.paths,

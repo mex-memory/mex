@@ -76,7 +76,7 @@ export function rebaselineFailedCheck(check: EntryCheck, result: { status: strin
     : check.kind === "symbol" ? { ...check, saw: { fingerprint: now } }
     : check.kind === "pattern" || check.kind === "relation" || check.kind === "scope" ? { ...check, saw: { count: now } }
     : check.kind === "value" || check.kind === "key" ? { ...check, saw: { value: now } }
-    : check.kind === "command" && now === true ? { ...check, saw: { exists: true } }
+    : check.kind === "command" && !check.target.checkScript && now === true ? { ...check, saw: { exists: true } }
     : undefined;
   const parsed = CheckSchema.safeParse(proposed);
   return parsed.success ? withObservedFiles(parsed.data, result.files_changed, inputs) : check;

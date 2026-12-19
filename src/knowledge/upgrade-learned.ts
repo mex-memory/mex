@@ -52,7 +52,7 @@ const State = z.object({
 }).strip();
 type RunState = z.infer<typeof State>;
 type Run = { id: string; pin: string | null; state: string | null };
-type Target = { recent?: boolean; id: string; text: string; quote?: string; scope: string[]; raw: string; revision: string; proof: string };
+type Target = { review?: string; recent?: boolean; id: string; text: string; quote?: string; scope: string[]; raw: string; revision: string; proof: string };
 
 function parsed<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, value: string | null): T | undefined {
   try { return schema.safeParse(JSON.parse(value ?? "")).data; } catch { return undefined; }
@@ -137,7 +137,7 @@ function targets(writer: RecordWriter, project: string, dir: string, job: string
       if (mex.id !== id || mex.status === "retired" || mex.source.producer !== "learn-deeper"
         || (!recent && !reviewGuidanceOnly(entry)) || mex.checks.some(check => check.kind === "pattern") || learnedRefused(writer, project, entry, file.content)
         || mex.one_line !== row.claim || mex.source.ref !== row.link || serializeEntry(entry) !== file.content) continue;
-      found.push({ id, recent, text: mex.one_line, quote: mex.source.quote, scope: mex.scope, raw: file.content, revision: file.revision, proof: value });
+      found.push({ id, recent, review: mex.source.ref, text: mex.one_line, quote: mex.source.quote, scope: mex.scope, raw: file.content, revision: file.revision, proof: value });
     } catch { /* A malformed entry can't authorize an upgrade. */ }
   }
   return found;

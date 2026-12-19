@@ -10,7 +10,8 @@ import { enqueueJob, registerJobKind, runOneBatch, requeueReadyJobs, requestJob,
 import { runModel, ModelRunError, ModelWaitError, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { REFERENCE_BATCH } from "../../model-runner/budget-prices.js";
-import { parseEntry, serializeEntry, type EntryCheck } from "../../knowledge/entry.js";
+import { parseEntry, serializeEntry, type EntryCheck, type KnowledgeEntry } from "../../knowledge/entry.js";
+import { reportHoldKey } from "../../knowledge/upkeep.js";
 import { entry } from "../../knowledge/__tests__/fixtures.js";
 import type { NativeReport } from "../../knowledge/check.js";
 import { createJudgeKind, judgeCandidates, readJudgement, type JudgeDependencies } from "../job.js";
@@ -220,6 +221,79 @@ describe("judge job and queue", () => {
     report.items![0]!.verdict = "changed";
     report.results![0]!.checks[0]!.status = "fail";
     expect(pending()).toHaveLength(1);
+  });
+  describe("a generated CI procedure after an unrelated workflow edit", () => {
+    const id = `mx_fact${"a".repeat(32)}`, file = ".github/workflows/ci.yml", run = "npm run test";
+    const workflow = `on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`;
+    const manifest = JSON.stringify({ name: "demo", scripts: { test: "vitest run" } });
+    function addCi(change: (value: KnowledgeEntry) => void = () => {}) {
+      source("package.json", manifest);
+      source(file, `${workflow}  docs:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo docs\n`);
+      const files = { [file]: hash(workflow) }, text = `CI runs \`${run}\` on push (\`${file}\`).`;
+      const value = entry(id, { kind: "procedure", evidence: "mined", source: { type: "ci", ref: file, producer: "code-facts" }, one_line: text, checks: [
+        { kind: "key", role: "complete", target: { file, pointer: "/on" }, saw: { value: "push" }, files },
+        { kind: "command", role: "supporting", target: { run, file: "package.json", pointer: "/scripts/test", checkScript: true },
+          saw: { exists: true, hash: hash("vitest run") }, files: { "package.json": hash(manifest) } },
+        { kind: "key", role: "supporting", target: { file: "package.json", pointer: "/name" }, saw: { value: "demo" }, files: { "package.json": hash(manifest) } },
+        { kind: "command", role: "complete", target: { run, file, pointer: "/jobs/test/steps/0/run", checkScript: true },
+          saw: { exists: true, hash: hash(run) }, files },
+      ] }, text);
+      change(value);
+      const path = join(root, ".mex/learned", `${id}.md`);
+      writeFileSync(path, serializeEntry(value));
+      report.items!.push({ id, path, level: "team", status: "active", kind: "procedure", verdict: "held" });
+      report.results!.push({ entry_id: id, verdict: "held", checks: value.mex.checks.map(({ kind, role }, index) => ({ index, kind, role, status: "pass" as const })) });
+      return path;
+    }
+    const selected = () => judgeCandidates(evaluated(), { checkout: root, agent: "claude", near: [] }, home, projectId, writer).map(c => c.item.id);
+
+    it.each(["local", "shared"])("leaves the proven %s entry alone without a model call", async copy => {
+      const path = addCi(value => { if (copy === "shared") delete value.mex.source.producer; }), before = readFileSync(path, "utf8");
+      expect(selected()).toEqual([]);
+      expect((await finish(queue([file]))).state).toBe("done");
+      expect(deps.model).not.toHaveBeenCalled();
+      expect(readFileSync(path, "utf8")).toBe(before);
+    });
+    it("accepts a definition that can only be checked for existence beside its pinned step", () => {
+      addCi(value => {
+        value.mex.checks[1] = { kind: "command", role: "supporting", target: { run, file: "Makefile", pointer: "/test" }, saw: { exists: true }, files: {} };
+      });
+      expect(selected()).toEqual([]);
+    });
+    it.each<[string, (value: KnowledgeEntry) => void]>([
+      ["no trigger check", value => { value.mex.checks.splice(0, 1); }],
+      ["an unpinned step", value => {
+        value.mex.checks[3] = { kind: "command", role: "complete", target: { run, file, pointer: "/jobs/test/steps/0/run" }, saw: { exists: true }, files: { [file]: hash(workflow) } };
+      }],
+      ["a command without its step", value => {
+        const check = value.mex.checks[1]!;
+        if (check.kind === "command") check.target.run = `${run}:other`;
+        value.text = value.mex.one_line = `CI runs \`${run}\`. Locally, run \`${run}:other\`.`;
+      }],
+      ["text that its checks do not cover", value => { value.text += " Deploys wait for it."; }],
+      ["a counted pattern", value => {
+        value.mex.checks.push({ kind: "pattern", role: "supporting", target: { scope: file, pattern: "ubuntu" }, saw: { count: 1 }, files: {} });
+      }],
+      ["another producer", value => { value.mex.source.producer = "judge"; }],
+    ])("still offers an entry with %s as spare work", (_name, change) => {
+      addCi(change);
+      expect(selected()).toEqual([id]);
+    });
+    it.each(["unobserved", "floor", "rule evidence", "reported"])("still offers the entry when its live proof is incomplete: %s", what => {
+      const path = addCi(), { checks } = report.results![0]!;
+      if (what === "unobserved") checks.pop();
+      if (what === "floor") checks[1]!.status = "floor";
+      if (what === "rule evidence") report.items![0]!.rule_evidence = ["Rule may have changed"];
+      if (what === "reported") writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, reportHoldKey(root, id),
+        JSON.stringify({ entryHash: hash(readFileSync(path, "utf8")), review: "r", at: new Date().toISOString() }));
+      expect(selected()).toEqual([id]);
+    });
+    it("still judges a changed script", () => {
+      addCi();
+      report.items![0]!.verdict = "changed";
+      report.results![0]!.checks[1]!.status = "fail";
+      expect(selected()).toEqual([id]);
+    });
   });
   it("requires one file common to every member of a batch", () => {
     const candidate = (id: string, files: string[]) => ({ item: { id }, files, spare: false }) as Candidate;

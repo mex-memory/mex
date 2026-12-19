@@ -188,6 +188,17 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 		}
 		return withhold()
 	}
+	// Older builds gave a CODEOWNERS file pattern a folder scope. The stored
+	// verdict may predate that check, so a hold here is proven again.
+	if check.SetupOwnerScope(it.Entry) {
+		if verdict == broken || env.evaluator() == nil {
+			return withhold()
+		}
+		if env.live.OwnerScopeMismatch(it.Entry, c.rel, env.reader) {
+			s.verdict = broken
+			return withhold()
+		}
+	}
 	// Generated commands require a live check. A script with the same
 	// name cannot restore a failed workspace selector or CI invocation.
 	strict := requiresCommandProof(it.Entry)
@@ -203,6 +214,12 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 		}
 		if !learned && len(it.Entry.Checks) > 0 {
 			res := live.EvaluateItem(it.Entry)
+			// No stored hold, crossing, pointer or similar script stands in
+			// for a generated claim that was never true.
+			if res.SetupGuarded() {
+				s.verdict = broken
+				return withhold()
+			}
 			current := res.Verdict
 			// Avoid opening the file index on a normal, unchanged read.
 			// Only the live file fallback may be resolved here. A stage
@@ -618,7 +635,7 @@ func recipeScript(e *entries.Entry) (file, script, run string) {
 }
 
 func requiresCommandProof(e *entries.Entry) bool {
-	if e.Kind == "procedure" && e.Source.Type == "ci" || e.Kind == "recipe" && strings.HasPrefix(e.ID, "mx_setup") {
+	if e.Kind == "procedure" && e.Source.Type == "ci" || e.Kind == "recipe" && (strings.HasPrefix(e.ID, "mx_setup") || e.Source.Type == "mined" && strings.HasPrefix(e.ID, "mx_fact")) {
 		return true
 	}
 	for _, c := range e.Checks {

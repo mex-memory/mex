@@ -35,6 +35,7 @@ func (ev *Evaluator) unindexedLayer(e *Entry, c Check) bool {
 	}
 	if ev.layers.stale == nil {
 		ev.layers.stale = make(map[string]bool)
+		ev.layers.budget = index.BackgroundLayerBudget()
 	}
 	if stale, ok := ev.layers.stale[from]; ok {
 		return stale

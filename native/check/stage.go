@@ -116,6 +116,7 @@ func RunStage(opts StageOptions) (StageReport, error) {
 		return report, err
 	}
 	defer ev.Close()
+	ev.setupChecks = make(map[*Entry]setupFinding)
 	closeRecords, urlFailed := ev.useURLRecords(opts.RecordDirectory, opts.ProjectID, opts.Explicit)
 	defer closeRecords()
 	asOf := ""
@@ -198,6 +199,10 @@ func RunStage(opts StageOptions) (StageReport, error) {
 		}
 		inputs := ev.inputsHash(l, asOf)
 		item.Conflict = ev.conflict(l.Entry).reason
+		if _, reason := ev.setupProblem(l.Entry); reason != "" {
+			// A repeat model read cannot make an invalid Setup claim true.
+			item.Conflict = reason
+		}
 		var signal *rulechange.Signal
 		learned := item.Learned
 		if l.Level != Hint {
@@ -614,8 +619,14 @@ func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 	if l.Entry.Kind == "rule" && l.Entry.Source.PackageNotice(l.Entry.ID) {
 		lines = append(lines, "package notice proof v2")
 	}
-	if len(workflowClaims(l.Entry)) > 0 {
-		lines = append(lines, "workflow package invocation v1")
+	if workflowClaims(l.Entry) != nil {
+		lines = append(lines, "workflow invocation context v2")
+	}
+	// The outcome is the input: it also covers a folder, a mypy.ini or an
+	// index path that no check names. Holds and model confirmations from
+	// before the guard stop matching; entries without a problem keep theirs.
+	if _, reason := ev.setupProblem(l.Entry); reason != "" {
+		lines = append(lines, "setup guard v1 "+reason)
 	}
 	// Invalidate pre-upgrade holds even when the changed selector, workflow
 	// or moved declaration was already present during the last evaluation.

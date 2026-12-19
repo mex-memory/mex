@@ -59,8 +59,12 @@ type CheckResult struct {
 }
 
 // CompleteGone reports a complete check whose target no longer exists.
-// The file left; an edit that still has the file is not this.
+// The file left; an edit that still has the file is not this. A generated
+// claim that was never true counts too: no uncommitted edit explains it.
 func (r Result) CompleteGone() bool {
+	if r.setup {
+		return true
+	}
 	for _, c := range r.Checks {
 		if c.Role == Complete && c.Status == Gone {
 			return true
@@ -80,6 +84,8 @@ type Result struct {
 	Inputs         map[string]string `json:"inputs"`
 	EvaluationHash string            `json:"evaluation_hash,omitempty"`
 	Label          string            `json:"label,omitempty"`
+	// setup: a saved Setup claim contradicts its own evidence (setup_guard.go).
+	setup bool
 }
 
 // Evaluator evaluates entries against one checkout. It reads each file once.
@@ -99,6 +105,9 @@ type Evaluator struct {
 	// A delivery check proves scope membership on disk and uses only exact
 	// symbol spans. It cannot wait for an index refresh or search for moves.
 	deliveryScopes map[string]bool
+	// owners caches whether a CODEOWNERS pattern names a file or a folder.
+	owners      map[string]string
+	setupChecks map[*Entry]setupFinding
 }
 
 // NewEvaluator opens a checkout for reading. Reads never leave it.
@@ -197,7 +206,7 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	scriptsGone := len(e.Checks) > 0
 	legacyWorkflow := workflowWithoutSteps(e)
 	claims := workflowClaims(e)
-	unsupportedCI := len(claims) > 0 && !ev.supportsWorkflowClaims(e, claims)
+	unsupportedCI := claims != nil && !ev.supportsWorkflowClaims(e, claims)
 	if unsupportedCI {
 		raise(Changed)
 	}
@@ -251,7 +260,7 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 			r.Status, r.Reason = Floor, "workflow changed since its commands were observed"
 		}
 		if unsupportedCI && r.Status == Pass && str(c.Target, "file") == e.Source.Ref && (c.Kind == "key" || legacyWorkflow) {
-			r.Status, r.Reason = Floor, "the workflow does not confirm the stated package command"
+			r.Status, r.Reason = Floor, "the workflow no longer confirms the stated command or when and where it runs"
 		}
 		// A moved line range is stale even if the words still match. A
 		// learned locator must pass the same exact check during recall.
@@ -286,6 +295,16 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 		res.Checks = append(res.Checks, r)
 	}
 	if scriptsGone {
+		raise(Broken)
+	}
+	// Matching hashes prove the evidence is unchanged, not that an earlier
+	// Setup build read it correctly.
+	if i, reason := ev.setupProblem(e); reason != "" {
+		res.setup = true
+		res.Conflict = reason
+		if c := &res.Checks[i]; c.Status == Pass || c.Status == Floor {
+			c.Status, c.Reason = Fail, reason
+		}
 		raise(Broken)
 	}
 	if evidence := ev.conflict(e); evidence.reason != "" {

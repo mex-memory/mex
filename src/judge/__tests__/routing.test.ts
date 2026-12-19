@@ -13,7 +13,7 @@ import type { ObserveChecks } from "../../knowledge/gate.js";
 import type { NativeReport } from "../../knowledge/check.js";
 import { hash, position, type Candidate } from "../evidence.js";
 import type { Judgement } from "../result.js";
-import { existingFixBranch, fixPreviewReady, routeFixes, stageFixes } from "../routing.js";
+import { existingFixBranch, fixPreviewReady, hasPendingFixes, losesSetupProof, needsRouting, routeFixes, stageFixes } from "../routing.js";
 import "../job.js";
 import * as teamWrites from "../../knowledge/team.js";
 import { judgeActor } from "../ownership.js";
@@ -101,6 +101,110 @@ describe("where judge fixes land", () => {
     }
     const expiry: EntryCheck = { ...baseline, kind: "until", target: { file, pointer: "/version", version: "2.0.0" }, saw: { value: "1.0.0" } };
     expect(rebaselineFailedCheck(expiry, { status: "fail", now: "2.0.0" }, current)).toBe(expiry);
+  });
+
+  it("never turns a changed pinned script or a removed dependency into a new baseline", () => {
+    const files = { "package.json": hash(oldCode) }, current = { "package.json": hash(newCode) };
+    const pinned: EntryCheck[] = [
+      { kind: "command", role: "supporting", target: { run: "npm run test", file: "package.json", pointer: "/scripts/test", checkScript: true },
+        saw: { exists: true, hash: hash("vitest run") }, files },
+      { kind: "key", role: "complete", target: { file: "package.json", pointer: "/dependencies", member: "zod" }, saw: { value: true }, files },
+    ];
+    for (const [check, now] of [[pinned[0]!, true], [pinned[1]!, false]] as const) {
+      expect(rebaselineFailedCheck(check, { status: "fail", now, files_changed: ["package.json"] }, current)).toBe(check);
+    }
+  });
+
+  describe("a queued rewrite of a generated CI procedure", () => {
+    const file = ".github/workflows/ci.yml", run = "npm run test", ciId = `mx_fact${"a".repeat(32)}`;
+    async function queued(live: "held" | "changed", outcome: "rewritten" | "cannot-tell" = "rewritten") {
+      const workflow = `on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`;
+      const edited = `${workflow}  docs:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo docs\n`;
+      const manifest = JSON.stringify({ scripts: { test: live === "held" ? "vitest run" : "jest" } });
+      write(join(root, file), edited); write(join(root, "package.json"), manifest);
+      const text = `CI runs \`${run}\` on push (\`${file}\`).`;
+      const beforeEntry = entry(ciId, { kind: "procedure", evidence: "mined", source: { type: "ci", ref: file, producer: "code-facts" }, one_line: text, checks: [
+        { kind: "key", role: "complete", target: { file, pointer: "/on" }, saw: { value: "push" }, files: { [file]: hash(workflow) } },
+        { kind: "command", role: "supporting", target: { run, file: "package.json", pointer: "/scripts/test", checkScript: true },
+          saw: { exists: true, hash: hash("vitest run") }, files: { "package.json": hash(manifest) } },
+        { kind: "command", role: "complete", target: { run, file, pointer: "/jobs/test/steps/0/run", checkScript: true },
+          saw: { exists: true, hash: hash(run) }, files: { [file]: hash(workflow) } },
+      ] }, text);
+      const before = serializeEntry(beforeEntry), path = join(home, "projects", projectId, "notes", `${ciId}.md`);
+      write(path, before);
+      // Commentary about the entry, backed only by the file it came from.
+      const comment = "The workflow gained another job and the earlier guidance is still accurate.";
+      const support: EntryCheck = { kind: "source", role: "supporting", target: { file }, saw: { hash: hash(edited) }, files: { [file]: hash(edited) } };
+      const rewrite = { ...beforeEntry, text: comment, mex: { ...beforeEntry.mex, one_line: comment, checks: [support] } };
+      const at = await position(root), inputs = { [file]: hash(edited), "package.json": hash(manifest) };
+      const item = { id: ciId, path, level: "personal" as const, status: "active", kind: "procedure", verdict: live, entry_hash: hash(before) };
+      const observed = { entry_id: ciId, verdict: live, inputs, checks: beforeEntry.mex.checks.map(({ kind, role }, index) => ({ index, kind, role,
+        status: live === "changed" && index === 1 ? "fail" as const : "pass" as const })) };
+      const report: NativeReport = { ok: true, stored: false, items: [item], results: [observed], problems: [] };
+      const judgement: Judgement = { version: 1, id: ciId, inputs_hash: hash(before), checkout: root, position: at, entry_hash: hash(before),
+        checks_hash: hash(JSON.stringify({ verdict: live, checks: observed.checks, inputs })), files: Object.entries(inputs).map(([path, hash]) => ({ path, hash })),
+        result: outcome, label: "checked by model", model: "fixture-cheap", at: new Date().toISOString(), ...(outcome === "rewritten" ? { rewrite } : {}) };
+      const id = enqueueJob(writer, { kind: "judge", projectId, params: {} }).job.id;
+      writer.db.prepare("UPDATE jobs SET state='running',owner='fixture' WHERE id=?").run(id);
+      const job = writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(id) as unknown as JobRow;
+      stageFixes(writer, job, [judgement], [{ item, entry: beforeEntry, content: before, files: [file], checks: observed.checks, spare: live === "held", distance: 0 }],
+        { checkout: root, agent: "claude", near: [file] }, "session");
+      const echo: ObserveChecks = checks => checks.map(() => ({ check: support }));
+      return { job, report, judgement, path, before, route: () => routeFixes(writer, job, report, echo),
+        fixes: () => writer.db.prepare("SELECT key,value FROM settings WHERE key LIKE 'judge.fix.%'").all() as Array<{ key: string; value: string }>,
+        reviews: () => writer.db.prepare("SELECT reason FROM review").all() as Array<{ reason: string }> };
+    }
+
+    it.each(["rewritten", "preview", "cannot-tell"] as const)("drops a %s result while live checks prove the entry", async what => {
+      const f = await queued("held", what === "cannot-tell" ? what : "rewritten");
+      if (what === "preview") {
+        const [{ key, value }] = f.fixes() as [{ key: string; value: string }];
+        writer.db.prepare("UPDATE settings SET value=? WHERE key=?").run(JSON.stringify({ ...JSON.parse(value), state: "preview", previewAt: new Date().toISOString() }), key);
+        writer.db.prepare("INSERT INTO notices(id,kind,text,created_at) VALUES(?,?,?,?)").run(`${key}.preview`, "judge-preview.fixture", "{}", new Date().toISOString());
+      }
+      expect(await f.route()).toEqual({ waiting: false, gaps: false });
+      expect(readFileSync(f.path, "utf8")).toBe(f.before);
+      expect(f.reviews()).toEqual([]);
+      expect(writer.db.prepare("SELECT id FROM notices").all()).toEqual([]);
+      expect(hasPendingFixes(writer, f.job)).toBe(false);
+      // The judgement stays routable if the same change returns.
+      expect(needsRouting(writer, projectId, f.judgement)).toBe(true);
+    });
+    it("sends a rewrite that drops pinned checks to Review when the script changed", async () => {
+      const f = await queued("changed");
+      expect(await f.route()).toEqual({ waiting: false, gaps: true });
+      expect(readFileSync(f.path, "utf8")).toBe(f.before);
+      expect(f.reviews()).toEqual([{ reason: expect.stringContaining("would drop a check or command") }]);
+    });
+    it("does not trust a held verdict whose checks did not all pass", async () => {
+      const f = await queued("held");
+      f.report.results![0]!.checks[1]!.status = "floor";
+      expect(await f.route()).toEqual({ waiting: false, gaps: true });
+      expect(readFileSync(f.path, "utf8")).toBe(f.before);
+      expect(f.reviews()).toHaveLength(1);
+    });
+    it("keeps a retirement final", async () => {
+      const f = await queued("held");
+      writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, `knowledge.retired.${ciId}`, "{}");
+      expect(await f.route()).toEqual({ waiting: false, gaps: false });
+      expect(JSON.parse(f.fixes()[0]!.value).state).toBe("discarded");
+      expect(f.reviews()).toEqual([]);
+    });
+  });
+
+  it("requires a setup rewrite to keep every check and name every command", () => {
+    const script: EntryCheck = { kind: "command", role: "complete", target: { run: "npm run test", file: "package.json", pointer: "/scripts/test", checkScript: true },
+      saw: { exists: true, hash: hash("vitest run") }, files: {} };
+    const before = entry(`mx_setup${"a".repeat(24)}`, { kind: "recipe", evidence: "docs", source: { type: "config", ref: "package.json", producer: "setup-recipe" }, checks: [script] }, "Tests: `npm run test`");
+    const after = (text: string, check: EntryCheck) => ({ ...before, text, mex: { ...before.mex, one_line: text, checks: [check] } });
+    const fresh: EntryCheck = { ...script, saw: { exists: true, hash: hash("jest") } };
+    expect(losesSetupProof(before, after("Run the suite with `npm run test`.", fresh))).toBe(false);
+    expect(losesSetupProof(before, after("The test guidance is unchanged.", fresh))).toBe(true);
+    expect(losesSetupProof(before, after("Tests: `npm run test`", { ...fresh, role: "supporting" }))).toBe(true);
+    const { checkScript: _pin, ...target } = script.target;
+    expect(losesSetupProof(before, after("Tests: `npm run test`", { ...script, target, saw: { exists: true } }))).toBe(true);
+    const note = { ...before, mex: { ...before.mex, id: "mx_route00", source: { type: "docs" as const, ref: "README.md" } } };
+    expect(losesSetupProof(note, after("The test guidance is unchanged.", fresh))).toBe(false);
   });
 
   it.each(["confirmation", "personal move", "team move"] as const)("routes a learned %s through fresh observations", async mode => {
