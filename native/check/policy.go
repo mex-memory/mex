@@ -16,6 +16,9 @@ var policyFiles = []string{
 
 func policyTouched(e *Entry, changed map[string]bool) bool {
 	if e.Source.Learned(e.ID) {
+		if changed["package.json"] && optionalInstaller().MatchString(e.OneLine) {
+			return true
+		}
 		for _, file := range policyFiles {
 			if changed[file] {
 				return true
@@ -166,6 +169,12 @@ func (ev *Evaluator) conflict(e *Entry) counterEvidence {
 			result = notice.source
 			break
 		}
+	}
+	if result.file == "" {
+		result = ev.installerConflict(e)
+	}
+	if result.file == "" && e.Source.Type == "review" {
+		result = ev.reviewAssumptions(e)
 	}
 	if result.file == "" && e.Source.Type == "review" {
 		result = ev.reviewConflict(e)

@@ -556,12 +556,12 @@ func (ev *Evaluator) symbolInput(c Check, asOf string) string {
 
 // Exact scope checks beside a file-backed check (common in Deep entries)
 // observe one indexed path. Its bytes are already inputs. Do not tie that
-// observation to a global build timestamp. Retain the snapshot for globs,
-// scopes without file evidence, and any incomplete or ambiguous result.
+// observation to a global build timestamp. For a learned symbol with
+// companion files, check whether we can bind the complete scope instead.
 func (ev *Evaluator) scopeInput(e *Entry, glob, asOf string) string {
 	fallback := "index " + asOf
 	if ev.literalScopeState(glob) != Pass || ev.indexBehindHead() {
-		return fallback
+		return ev.symbolScopeInput(e, glob, fallback)
 	}
 	ix, ok := ev.index.(interface {
 		PathsMatching(string, int) ([]string, bool, error)
@@ -584,7 +584,7 @@ func (ev *Evaluator) scopeInput(e *Entry, glob, asOf string) string {
 			return fallback
 		}
 	}
-	return fallback
+	return ev.symbolScopeInput(e, glob, fallback)
 }
 
 // inputsHash fingerprints everything an entry's verdict depends on: its own

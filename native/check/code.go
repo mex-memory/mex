@@ -110,27 +110,38 @@ func (e *Entry) directCall() string {
 
 // Only count executable tokens inside the original indexed definition. An
 // old spelling in documentation, a string, or a sibling is insufficient.
-func (ev *Evaluator) hasDirectCall(c Check, target string) bool {
+func (ev *Evaluator) definitionTokens(c Check) []token {
 	file, name := str(c.Target, "file"), str(c.Target, "symbol")
 	if ev.index == nil {
-		return false
+		return nil
 	}
 	o, miss := ev.index.Outline(file)
 	if miss != nil || o.Dropped != 0 {
-		return false
+		return nil
 	}
 	at := findSymbol(o.Symbols, strings.Split(name, "."), true)
 	if at < 0 {
-		return false
+		return nil
 	}
 	if ok, _ := ev.indexAgreement(file); !ok {
-		return false
+		return nil
 	}
 	start, end := overloadSpan(o.Symbols, at)
 	tokens := tokenize(ev.files.read(file).data, languageOf(file))
+	for len(tokens) > 0 && tokens[0].line < start {
+		tokens = tokens[1:]
+	}
+	for len(tokens) > 0 && tokens[len(tokens)-1].line > end {
+		tokens = tokens[:len(tokens)-1]
+	}
+	return tokens
+}
+
+func (ev *Evaluator) hasDirectCall(c Check, target string) bool {
+	tokens := ev.definitionTokens(c)
 	parts := strings.Split(target, ".")
 	for i, t := range tokens {
-		if t.line < start || t.line > end || t.kind != tIdent || t.text != parts[0] ||
+		if t.kind != tIdent || t.text != parts[0] ||
 			(i > 0 && tokens[i-1].kind == tPunct && tokens[i-1].text == ".") {
 			continue
 		}
@@ -141,7 +152,7 @@ func (ev *Evaluator) hasDirectCall(c Check, target string) bool {
 			}
 			j += 2
 		}
-		if j == i+2*len(parts)-1 && j < len(tokens) && tokens[j].line <= end && tokens[j].kind == tPunct && tokens[j].text == "(" {
+		if j == i+2*len(parts)-1 && j < len(tokens) && tokens[j].kind == tPunct && tokens[j].text == "(" {
 			return true
 		}
 	}
