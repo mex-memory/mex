@@ -207,6 +207,43 @@ func (f pathIndex) PathsMatching(glob string, limit int) ([]string, bool, error)
 	return out, false, nil
 }
 
+type recordedOwnerIndex struct {
+	pathIndex
+	queries []string
+}
+
+func (ix *recordedOwnerIndex) PathsMatching(glob string, limit int) ([]string, bool, error) {
+	ix.queries = append(ix.queries, glob)
+	return ix.pathIndex.PathsMatching(glob, limit)
+}
+
+func TestOwnerFolderUsesLiveIndexedPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		members []string
+		target  string
+		short   bool
+	}{
+		{"live child", []string{".tools/check"}, "folder", true},
+		{"only stale children", []string{".tools/gone", "pkg/.tools"}, "file", false},
+		{"unindexed root child", []string{"pkg/.tools"}, "file", false},
+		{"nested folder", []string{"pkg/.tools", "other/.tools/check"}, "folder", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			for _, name := range []string{".tools/check", "pkg/.tools", "other/.tools/check"} {
+				write(t, root, name, "x")
+			}
+			ix := &recordedOwnerIndex{pathIndex: pathIndex{&fakeIndex{}, tc.members}}
+			ev := evaluator(t, root)
+			ev.UseIndex(ix)
+			if got := ev.ownerTarget("**/.tools"); got != tc.target || len(ix.queries) == 0 || ix.queries[0] != ".tools/**/*" || (len(ix.queries) == 1) != tc.short {
+				t.Fatalf("target %q, queries %v", got, ix.queries)
+			}
+		})
+	}
+}
+
 func TestSetupGuardChecksFolderScopesMadeFromOwnerPatterns(t *testing.T) {
 	const owners = ".github/CODEOWNERS"
 	for _, tc := range []struct {

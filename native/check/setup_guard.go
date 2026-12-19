@@ -640,7 +640,7 @@ func (ev *Evaluator) ownerTarget(base string) string {
 		}
 	} else if ev.index != nil && !ev.indexBehindHead() {
 		// Each indexed path is also checked on disk.
-		if ev.liveIndexedPath(base + "/**/*") {
+		if ev.rootOwnerFolder(base) || ev.liveIndexedPath(base+"/**/*") {
 			found = "folder"
 		} else if ev.liveIndexedPath(base) {
 			found = "file"
@@ -651,6 +651,19 @@ func (ev *Evaluator) ownerTarget(base string) string {
 	}
 	ev.owners[base] = found
 	return found
+}
+
+// A leading **/ also matches zero folders. Try that exact prefix first
+// when a root folder exists. The unprefixed query otherwise scans the
+// entire index for a single match. The directory alone is insufficient:
+// require the same live, indexed child as the general search.
+func (ev *Evaluator) rootOwnerFolder(base string) bool {
+	folder, ok := strings.CutPrefix(base, "**/")
+	if !ok || !pathscope.Literal(folder) || !safeRelative(folder) {
+		return false
+	}
+	info, err := ev.files.root.Stat(folder)
+	return err == nil && info.IsDir() && ev.liveIndexedPath(folder+"/**/*")
 }
 
 // SetupOwnerScope identifies a generated owners fact that may carry the old
