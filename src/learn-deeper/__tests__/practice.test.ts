@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { entry } from "../../knowledge/__tests__/fixtures.js";
 import { parseEntry, serializeEntry } from "../../knowledge/entry.js";
@@ -5,9 +6,12 @@ import { parseDocs, parseNorms, docsPrompt, normPrompt } from "../norm-writer.js
 import { rescorePracticeNotes } from "../practice-refresh.js";
 import {
   parsePracticeCheck, practiceAfterSample, practiceDelivery, practiceFollows, practiceLine, scorePractice,
-  shareFollows, uncheckedPractice, type MergedPull, type PracticeCheck, type PracticeRecord,
+  shareFollows, uncheckedPractice, versionPinned, type MergedPull, type PracticeCheck, type PracticeRecord,
 } from "../practice.js";
 import { candidate, fixtureNorm, fixturePath, observation } from "./fixtures/observations.js";
+
+const versionPins = JSON.parse(readFileSync(new URL("../../../native/delivery/entries/testdata/version-pins.json", import.meta.url), "utf8")) as
+  Array<{ name: string; line: string; scope: string[]; pinned: boolean }>;
 
 const until = "2026-06-01T00:00:00.000Z";
 const at = "2026-06-02T00:00:00.000Z";
@@ -132,6 +136,15 @@ describe("scoring the newest merges", () => {
       expect(practiceDelivery(uncheckedPractice(), line)).toBe("nowhere");
       expect(practiceDelivery(scorePractice(development, pulls(10, () => ({ base: "development" })), until), line)).toBe("hand-in");
     }
+  });
+
+  it.each(versionPins)("classifies a version the way the hook does: $name", ({ line, scope, pinned }) => {
+    expect(versionPinned(line, scope)).toBe(pinned);
+    expect(practiceDelivery(uncheckedPractice(), line, scope)).toBe(pinned ? "nowhere" : "hand-in-context");
+  });
+
+  it("keeps the pin when the caller gives no scope", () => {
+    expect(versionPinned("Keep `api/v1/list.ts` read-only.")).toBe(true);
   });
 
   it("follows when only the newest 10 match, and does not when only the older ones match", () => {

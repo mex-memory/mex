@@ -405,15 +405,40 @@ export function nextPractice(previous: PracticeRecord, scored: PracticeRecord, a
 // Keep the version syntax in step with VersionPinned in the hook.
 const pinnedRelease = /\b(?:v\d+|\d+\.(?:\d+|x)|(?:release|releases|maintenance|stable)[/_-]v?\d+|(?:version|release|branch)\s+[<=>~^]*v?\d+)\b|\b\d+\.\*|\b\d+\s+(?:branch|release|version)\b/iu;
 
-export function versionPinned(line: string): boolean {
-  return pinnedRelease.test(line.replaceAll("`", ""));
+const releasePin = (line: string): boolean => pinnedRelease.test(line.replaceAll("`", ""));
+
+// These patterns also have counterparts in native/delivery/entries/practice.go.
+const namedFile = /^[^\s*?{}[\]\\]+\/[^\s*?{}[\]\\/]*\.[A-Za-z][A-Za-z0-9]*$/u;
+const releasePath = /^(?:releases?|maintenance|stable|hotfix|support|branch(?:es)?)[/_-]v?\d/iu;
+const releaseAdvice = /\b(?:until|expires?|temporar(?:y|ily)|backport(?:s|ed|ing)?|branch(?:es)?|releas(?:e|es|ed|ing)|maintenance|pull[- ]requests?|PRs?|revert(?:s|ed|ing)?|supersed(?:e|es|ed|ing))\b/iu;
+const versionOrder = /\b(?:in|for|on|since|before|after|from|to|through|by|target|targeting)\s+`?v\d/iu;
+
+/**
+ * Every version in the line belongs to a file the entry is scoped to by its
+ * exact path. A path outside the scope is not an address for this rule, and
+ * release or branch advice keeps its pin.
+ */
+function versionedAddress(line: string, scope: readonly string[]): boolean {
+  const segments = new Set<string>();
+  const rest = line.replace(/`([^`\n]+)`/gu, (quoted, file: string) => {
+    if (!scope.includes(file) || !namedFile.test(file) || releasePath.test(file)) return quoted;
+    for (const part of file.split("/")) segments.add(part.toLowerCase());
+    return "file";
+  });
+  if (!segments.size || releaseAdvice.test(rest) || versionOrder.test(rest)) return false;
+  return !releasePin(rest.replace(/\bv\d+(?:[.+-][a-z0-9]+)*\b/giu,
+    version => segments.has(version.toLowerCase()) ? "file" : version));
+}
+
+export function versionPinned(line: string, scope: readonly string[] = []): boolean {
+  return releasePin(line) && !versionedAddress(line, scope);
 }
 
 /** Only a followed rule is eligible to stop hand-in. */
-export function practiceDelivery(record: PracticeRecord | undefined, line = ""): "hand-in" | "hand-in-context" | "other" | "nowhere" {
+export function practiceDelivery(record: PracticeRecord | undefined, line = "", scope: readonly string[] = []): "hand-in" | "hand-in-context" | "other" | "nowhere" {
   if (record?.verdict === "not-followed") return "nowhere";
   if (record?.verdict === "followed") return "hand-in";
-  if (versionPinned(line)) return "nowhere";
+  if (versionPinned(line, scope)) return "nowhere";
   return record?.verdict === "too-few" ? "other" : "hand-in-context";
 }
 

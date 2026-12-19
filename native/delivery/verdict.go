@@ -152,7 +152,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	}
 	learned := it.Entry.Learned()
 	// A release pin can age out even if the original review still holds.
-	if learned && (it.Entry.VersionPinned() && !it.Entry.PracticeFollowed() ||
+	if learned && (it.Entry.VersionPinned() && !it.Entry.PracticeFollowed() && !currentMajorProof(c, env) ||
 		it.Entry.Practice != nil && it.Entry.Practice.Verdict == "not-followed") {
 		// The instruction stays withheld. At an exact read a live guide
 		// can independently answer a compatibility question.

@@ -1,0 +1,27 @@
+[
+  {"name": "versioned folder in the scoped file", "line": "When changing invoices in `api/v1/list.e2e.ts`, keep the totals rounded.", "scope": ["api/v1/list.e2e.ts"], "pinned": false},
+  {"name": "version suffix on a folder", "line": "Keep tracing in `app/billing-v2/trace.ts` behind a flag.", "scope": ["app/billing-v2/trace.ts"], "pinned": false},
+  {"name": "prose names the same folder", "line": "When changing the v1 invoice coverage in `api/v1/list.e2e.ts`, keep the tests running.", "scope": ["api/v1/list.e2e.ts"], "pinned": false},
+  {"name": "one of several exact scopes", "line": "Keep `api/v1/list.ts` read-only.", "scope": ["api/index.ts", "api/v1/list.ts"], "pinned": false},
+  {"name": "ordinary words around a path", "line": "Validate before saving the record from `api/v1/list.ts`.", "scope": ["api/v1/list.ts"], "pinned": false},
+  {"name": "no version", "line": "Keep `api/list.ts` read-only.", "scope": ["api/list.ts"], "pinned": false},
+
+  {"name": "path outside the scope", "line": "Keep `api/v1/list.ts` read-only.", "scope": ["api/index.ts"], "pinned": true},
+  {"name": "path covered only by a glob", "line": "Keep `api/v1/list.ts` read-only.", "scope": ["api/**"], "pinned": true},
+  {"name": "no scope", "line": "Keep `api/v1/list.ts` read-only.", "scope": [], "pinned": true},
+  {"name": "path without quotes", "line": "Keep api/v1/list.ts read-only.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "folder instead of a file", "line": "Keep `api/v1` read-only.", "scope": ["api/v1"], "pinned": true},
+  {"name": "one path in scope and one outside", "line": "Copy the checks of `api/v2/list.ts` into `api/v1/list.ts`.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "prose names another version", "line": "Use the v2 client in `api/v1/list.ts`.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "prose names a point version", "line": "Use the v1.2 client in `api/v1/list.ts`.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "folder only contains the version", "line": "Use the v1 client in `api/billing-v1/list.ts`.", "scope": ["api/billing-v1/list.ts"], "pinned": true},
+  {"name": "number version beside the path", "line": "Support engine 4.2 in `api/v1/list.ts`.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "version beside matching folder", "line": "For v1, keep `api/v1/list.ts` read-only.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "quoted version beside matching folder", "line": "Use `api/v1/list.ts` in `v1`.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "history", "line": "Unchanged since v1, so keep `api/v1/list.ts` as it is.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "temporary", "line": "Keep `api/v1/list.ts` until the new client ships.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "backport", "line": "Backport fixes to `api/v1/list.ts`.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "pull request target", "line": "Open a separate PR for `api/v1/list.ts`.", "scope": ["api/v1/list.ts"], "pinned": true},
+  {"name": "release branch", "line": "Commit fixes to `release/4.x`.", "scope": ["release/4.x"], "pinned": true},
+  {"name": "current major guidance", "line": "In v5 parsers, reject empty keys.", "scope": ["src/parser.ts"], "pinned": true}
+]

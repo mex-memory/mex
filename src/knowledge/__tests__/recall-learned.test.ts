@@ -89,6 +89,19 @@ describe("recall by learned entry id", () => {
     expect(formatLearnedRecall(given)).toContain("Use the stable accessor.");
   });
 
+  it("distinguishes a scoped file address from a release when recalling the same rule", () => {
+    const line = "Keep the v1 listing in `api/v1/list.ts` read-only.";
+    const prepared = entry(id, { evidence: "review", source: evidence, one_line: line, scope: ["api/v1/list.ts"], practice: { verdict: "unchecked" } }, line);
+    expand.mockReturnValue({ entry: prepared, level: "personal", label: "[learned]" });
+    readChecks.mockReturnValue({ items: [{ id, level: "personal", verdict: "held" }], results: [] });
+    expect(recallLearned(id, options)).toMatchObject({ action: "given", claim: line });
+    prepared.mex.one_line = "For v1, keep `api/v1/list.ts` read-only.";
+    expect(recallLearned(id, options)).toMatchObject({ action: "withheld" });
+    prepared.mex.one_line = line;
+    prepared.mex.scope = ["api/**"];
+    expect(recallLearned(id, options)).toMatchObject({ action: "withheld" });
+  });
+
   it("withholds a version pin even when its original source still holds", () => {
     const line = "Target `4.2` for ordinary bug-fix PRs.";
     const prepared = entry(id, { evidence: "review", source: evidence, one_line: line, practice: { verdict: "unchecked" } }, line);

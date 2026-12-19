@@ -106,7 +106,7 @@ export function describeLearnedRecall(item: StoredEntry, options: KnowledgeOptio
   const mex: KnowledgeEntry["mex"] & { fix?: Fix } = item.entry.mex;
   const label = mex.source.label ? `${item.label} ${mex.source.label}` : item.label;
   const broadScope = learnedScopeClassifier({ checkout: project.root, projectId: project.projectId, recordDirectory: project.location.directory });
-  const canStart = !isPackageNotice(item.entry) && !mex.when?.some(trigger => trigger.type !== "hand-in") && !versionPinned(mex.one_line)
+  const canStart = !isPackageNotice(item.entry) && !mex.when?.some(trigger => trigger.type !== "hand-in") && !versionPinned(mex.one_line, mex.scope)
     && mex.practice?.verdict !== "not-followed" && broadScope(mex.scope);
   const result = { id, level: item.level, label, verdict,
     ...(canStart ? { deliveryReason: BROAD_LEARNED_REASON } : {}) };
@@ -138,7 +138,7 @@ export function describeLearnedRecall(item: StoredEntry, options: KnowledgeOptio
   if (mex.practice?.verdict === "not-followed") {
     return { ...result, action: "withheld", message: `Withheld. The team's recent pull requests do not follow this.${evidence ? " " + evidence : ""}` };
   }
-  if (practiceDelivery(mex.practice, practiceClaim(item.entry)) === "nowhere") {
+  if (practiceDelivery(mex.practice, practiceClaim(item.entry), mex.scope) === "nowhere") {
     return { ...result, action: "withheld", message: "Withheld. A specific release or version needs confirmation from recent pull requests." };
   }
   const status = reviewGuidanceOnly(item.entry) ? "Review guidance. Current behavior is unverified." : "Current checks hold.";
