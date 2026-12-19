@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { parseJsonc } from "../../jsonc.js";
 import type { DriftIssue } from "../../types.js";
 import {
   ANCHOR_FILES,
@@ -57,7 +58,8 @@ function anchorPointsAtScaffold(projectRoot: string, path: string, format: strin
     return false;
   }
   if (format === "json") {
-    const instructions = opencodeInstructions(content);
+    // OpenCode reads its config as JSONC; only setup, which re-serializes it, needs strict JSON.
+    const instructions = opencodeInstructions(content, parseJsonc);
     if (instructions === null) return false;
     return instructions.some((entry) => entry.startsWith(".mex/") || referencesScaffold(entry));
   }

@@ -314,6 +314,16 @@ describe("checkAnchorLink", () => {
     expect(run()).toHaveLength(0);
   });
 
+  it("accepts an OpenCode pointer in a config with comments", () => {
+    scaffold();
+    mkdirSync(join(tmpDir, ".opencode"), { recursive: true });
+    writeFileSync(
+      join(tmpDir, ".opencode/opencode.json"),
+      '{\n  // Project context\n  "instructions": [".mex/AGENTS.md"],\n}\n',
+    );
+    expect(run()).toHaveLength(0);
+  });
+
   it("does not accept an OpenCode config whose instructions ignore the scaffold", () => {
     scaffold();
     mkdirSync(join(tmpDir, ".opencode"), { recursive: true });
