@@ -102,10 +102,13 @@ export function referencesScaffold(content: string): boolean {
  * Returns null when the file is not the object shape we know how to read, so
  * callers can stay silent rather than guess.
  */
-export function opencodeInstructions(content: string): string[] | null {
+export function opencodeInstructions(
+  content: string,
+  parse: (text: string) => unknown = JSON.parse,
+): string[] | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
+    parsed = parse(content);
   } catch {
     return null;
   }
