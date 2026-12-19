@@ -93,65 +93,114 @@ func (ev *Evaluator) recipeProblem(e *Entry) (int, string) {
 		if name == "test" && permitsEmptyTests().MatchString(body(name)) {
 			return i, "the test script explicitly allows success without tests"
 		}
-		if !ev.placeholder(body(name), folder) {
+		why := ev.idle(body(name), folder)
+		if why == "" {
 			continue
 		}
-		// The manager can run pre and post scripts around a placeholder.
+		// The manager can run pre and post scripts around an idle one.
 		hook := false
 		for _, around := range []string{body("pre" + name), body("post" + name)} {
-			hook = hook || around != "" && !ev.placeholder(around, folder)
+			hook = hook || around != "" && !onlyCleans(around) && ev.idle(around, folder) == ""
 		}
 		if !hook {
-			return i, fmt.Sprintf("the %s script in %s only prints a message", strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(name, "~1", "/"), "~0", "~"), "`", ""), file)
+			return i, fmt.Sprintf("the %s script in %s %s", strings.ReplaceAll(strings.ReplaceAll(strings.ReplaceAll(name, "~1", "/"), "~0", "~"), "`", ""), file, why)
 		}
 	}
 	return 0, ""
+}
+
+// Keep the lifecycle check in sync with onlyCleans in repo-start/recipes/node.ts.
+// Removing old output does not make an idle build or test script useful.
+var cleanupCommand = lazy(`^(?:(?:npx\s+)?(?:rimraf|del-cli)|(?:shx\s+)?rm)(?:\s+[\w@./*"'-]+)+$`)
+
+func onlyCleans(body string) bool {
+	if len(body) > 4096 {
+		return false
+	}
+	for _, cmd := range strings.Split(body, "&&") {
+		if !cleanupCommand().MatchString(strings.TrimSpace(cmd)) {
+			return false
+		}
+	}
+	return true
 }
 
 var (
 	permitsEmptyTests = lazy(`^(?:vitest|jest)\s+(?:run\s+)?--passWithNoTests(?:=true)?$`)
 	ifPresent         = lazy(`(?s)^if\s+(?:\[\[?\s+-([def])\s+(\S+)\s+\]\]?|test\s+-([def])\s+(\S+))\s*;\s*then\s+(.+?)\s*;\s*else\s+(.+?)\s*;?\s*fi\s*;?$`)
 	andPresent        = lazy(`(?s)^(?:\[\[?\s+-([def])\s+(\S+)\s+\]\]?|test\s+-([def])\s+(\S+))\s*&&\s*(.+?)\s*\|\|\s*(.+)$`)
-	cmdPresent        = lazy(`(?is)^if\s+exist\s+(\S+)\s+\((.+?)\)\s*else\s+\(?(.+?)\)?$`)
+	// Without an else, a missing path still ends in success.
+	ifOnly     = lazy(`(?s)^if\s+(?:\[\[?\s+-([def])\s+(\S+)\s+\]\]?|test\s+-([def])\s+(\S+))\s*;\s*then\s+(.+?)\s*;?\s*fi\s*;?$`)
+	nested     = lazy(`(?:^|[;\s])(?:if|elif|else|fi)(?:[;\s]|$)`)
+	cmdPresent = lazy(`(?is)^if\s+exist\s+(\S+)\s+\((.+?)\)\s*else\s+\(?(.+?)\)?$`)
 )
 
-// placeholder reports a script that does no work in this checkout: it only
-// prints, or it only prints because the path it tests for is absent. With the
+// idle says why a script does no work in this checkout, or "" when it may. It
+// only prints, or it skips because the path it tests for is absent. With the
 // path present the other branch is a real command, so the script is kept.
-func (ev *Evaluator) placeholder(script, folder string) bool {
+func (ev *Evaluator) idle(script, folder string) string {
+	const prints = "only prints a message"
 	script = strings.TrimSpace(script)
 	if printsOnly(script) {
-		return true
+		return prints
 	}
-	test, target, work, otherwise := "", "", "", ""
-	m := ifPresent().FindStringSubmatch(script)
-	if m == nil {
-		m = andPresent().FindStringSubmatch(script)
+	if at := ev.wrapperNeeds(script, folder); at != "" {
+		return "does nothing until " + at + " is available"
 	}
-	if m != nil {
-		test, target, work, otherwise = m[1]+m[3], m[2]+m[4], m[5], m[6]
+	test, target, work := "", "", ""
+	if m := ifPresent().FindStringSubmatch(script); m != nil {
+		// An elif, or a command between two ifs, may still run.
+		if nested().MatchString(m[5]) || !printsOnly(m[6]) {
+			return ""
+		}
+		test, target, work = m[1]+m[3], m[2]+m[4], m[5]
+	} else if m = ifOnly().FindStringSubmatch(script); m != nil {
+		// Nothing announces this skip, so accept it only for a source tree.
+		if at, ok := literalPath(folder, m[2]+m[4]); !ok || !sourceTree(at) || nested().MatchString(m[5]) {
+			return ""
+		}
+		test, target, work = m[1]+m[3], m[2]+m[4], m[5]
+	} else if m = andPresent().FindStringSubmatch(script); m != nil {
+		// Only what the && joins is skipped. A command after it still runs.
+		if strings.ContainsAny(m[5], ";\n") || strings.Contains(m[5], " & ") || !printsOnly(m[6]) {
+			return ""
+		}
+		test, target, work = m[1]+m[3], m[2]+m[4], m[5]
 	} else if m = cmdPresent().FindStringSubmatch(script); m != nil {
-		test, target, work, otherwise = "e", m[1], m[2], m[3]
+		if !printsOnly(m[3]) {
+			return ""
+		}
+		test, target, work = "e", m[1], m[2]
 	} else {
-		return false
+		return ""
 	}
-	if !printsOnly(otherwise) {
-		return false
+	if printsOnly(work) {
+		return prints
 	}
-	return printsOnly(work) || ev.absent(test, folder, target)
+	if at, ok := literalPath(folder, target); ok && ev.unavailable(test, at) {
+		return "does nothing until " + at + " is available"
+	}
+	return ""
 }
 
-// absent is true only for a literal path in the checkout that is proven not
-// to be there. A variable, a glob or an unreadable path proves nothing.
-func (ev *Evaluator) absent(test, folder, target string) bool {
+// literalPath resolves a path written in a script. A variable, a glob or a
+// path out of the checkout proves nothing.
+func literalPath(folder, target string) (string, bool) {
 	if n := len(target); n > 1 && (target[0] == '"' || target[0] == '\'') && target[n-1] == target[0] {
 		target = target[1 : n-1]
 	}
 	target = strings.ReplaceAll(target, `\`, "/")
 	if target == "" || target[0] == '/' || strings.ContainsAny(target, "$%`*?[]{}~\"'") {
-		return false
+		return "", false
 	}
 	at := path.Join(folder, target)
+	return at, safeRelative(at)
+}
+
+// unavailable is true only for a path proven not to be there, or not to be
+// what the test asks for. An unreadable path proves nothing. A link is
+// followed only inside the checkout, so a source tree that is there counts.
+func (ev *Evaluator) unavailable(test, at string) bool {
 	if ev.files.root == nil || !safeRelative(at) {
 		return false
 	}
@@ -159,7 +208,13 @@ func (ev *Evaluator) absent(test, folder, target string) bool {
 	if err != nil {
 		return errors.Is(err, fs.ErrNotExist)
 	}
-	return test == "d" && !info.IsDir() || test == "f" && !info.Mode().IsRegular()
+	switch test {
+	case "d":
+		return !info.IsDir()
+	case "f":
+		return !info.Mode().IsRegular()
+	}
+	return info.Mode().IsRegular() && ev.linkText(at)
 }
 
 // printsOnly reads just enough shell to see that every command prints or

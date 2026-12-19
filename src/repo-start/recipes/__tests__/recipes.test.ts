@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkName, ciMatch, firstPurposeLine, linePurpose } from "../ci.js";
@@ -280,6 +280,142 @@ describe("package scripts that do nothing", () => {
     for (const path of ["dist", "node_modules", ".env", "src/generated", "../../src", "$DIR"]) {
       expect(commands(workspace({}, `if [ -e ${path} ]; then vitest; else echo skip; fi`)), path).toEqual(A);
     }
+  });
+});
+
+describe("Node wrappers that skip without optional sources", () => {
+  const IMPORTS = "import fs from 'node:fs';\nimport path from 'path';\nimport spawn from 'cross-spawn';\nimport { fileURLToPath } from 'url';\n";
+  const HERE = `${IMPORTS}const here = path.dirname(fileURLToPath(import.meta.url));\n`;
+  const RUN = "spawn.sync('tsc', ['-p', 'tsconfig.json']);";
+  /** The usual shape: constants, a class and a runner, then one guarded call. */
+  const WRAPPER = `${IMPORTS}
+const dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_PATH = path.resolve(dirname);
+const NEW_LINE = '\\n';
+class Logs {
+  constructor() { this.lines = []; this.log = this.log.bind(this); }
+  log(line) { if (line.trim().length) this.lines.push(line); }
+  get joined() { return this.lines.join(NEW_LINE); }
+}
+function run(...args) {
+  const logs = new Logs();
+  return new Promise((resolve, reject) => {
+    const child = spawn('pnpm', args, { cwd: ROOT_PATH, env: process.env });
+    child.stdout.on('data', logs.log);
+    child.on('close', code => code === 0 ? resolve(logs.joined) : reject(logs.joined));
+  });
+}
+const hasSources = fs.existsSync(path.resolve(ROOT_PATH, 'src'));
+if (hasSources) {
+  await run('build:esm');
+}
+`;
+  const BUILD = ["npm run build --workspace packages/a"];
+  const commands = (root: string) => scanRecipes({ root, binary: null }).recipes.map(recipe => recipe.command).sort();
+  const wrapped = (source: string, options: { file?: string; scripts?: Record<string, string>; files?: Record<string, string> } = {}) => {
+    const file = options.file ?? "wrap.mjs";
+    return repo({
+      "package.json": json({ name: "root", workspaces: ["packages/*"] }),
+      "packages/a/package.json": json({ name: "a", scripts: { build: `node ./${file}`, ...options.scripts } }),
+      [`packages/a/${file}`]: source,
+      ...options.files,
+    });
+  };
+
+  it("drops the command until the package's own sources are checked out", () => {
+    const root = wrapped(WRAPPER, { files: { "src/index.ts": "" } });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, "packages/a/src"));
+    expect(commands(root)).toEqual(BUILD);
+  });
+
+  it("reads a wrapper with CRLF line endings the same way", () => {
+    expect(commands(wrapped(WRAPPER.replace(/\n/gu, "\r\n")))).toEqual([]);
+  });
+
+  it("does not take a link stored as a text file for sources", () => {
+    const root = wrapped(WRAPPER, { files: { "packages/a/src": "../../.source/a/src" } });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, ".source/a/src"), { recursive: true });
+    expect(commands(root)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("does not follow a link to sources", () => {
+    const root = wrapped(WRAPPER);
+    symlinkSync("../../.source/a/src", join(root, "packages/a/src"));
+    expect(commands(root)).toEqual([]);
+  });
+
+  it.each<[string, string, string?]>([
+    ["a path from the working folder", `${IMPORTS}if (fs.existsSync('./src')) { ${RUN} }`],
+    ["a named import", `import { existsSync as has } from 'fs';\nimport { join } from 'node:path';\nimport run from 'x';\nif (has(join(process.cwd(), 'src'))) run();`],
+    ["a namespace import", "import * as fs from 'fs';\nimport run from 'x';\nfs.existsSync('src') && run();"],
+    ["a URL", `${IMPORTS}if (fs.existsSync(new URL('./src', import.meta.url))) ${RUN}`],
+    ["a join with a leading slash", `${HERE}if (fs.existsSync(path.join(here, '/src'))) ${RUN}`],
+    ["an early exit", `${HERE}if (!fs.existsSync(path.join(here, 'src'))) {\n  console.log('skipped');\n  process.exit(0);\n}\n${RUN}`],
+    ["an early error", `${HERE}if (!fs.existsSync(path.join(here, 'src'))) throw new Error('no sources');\n${RUN}`],
+    ["a message in the else branch", `${HERE}if (fs.existsSync(path.join(here, 'src'))) { ${RUN} } else { console.log(\`skipped \${here}\`); }`],
+    ["two folders", `${IMPORTS}if (fs.existsSync('src') || fs.existsSync('tests')) ${RUN}`],
+    ["CommonJS", "const { existsSync } = require('fs');\nconst path = require('path');\nconst run = require('x');\nif (!existsSync(path.join(__dirname, 'src'))) return;\nrun();", "wrap.cjs"],
+    ["a script in a subfolder", `${HERE}if (fs.existsSync(path.resolve(here, '..', 'src'))) ${RUN}`, "tools/wrap.mjs"],
+  ])("understands %s", (_name, source, file) => {
+    const root = wrapped(source, { file });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, "packages/a/src"));
+    expect(commands(root)).toEqual(BUILD);
+  });
+
+  it.each([
+    ["work after the guard", `${WRAPPER}await run('build:types');`],
+    ["work before the guard", `${IMPORTS}${RUN}\nif (fs.existsSync('src')) ${RUN}`],
+    ["work in the else branch", `${IMPORTS}if (fs.existsSync('src')) ${RUN} else spawn.sync('node', ['fetch.mjs']);`],
+    ["work when sources are missing", `${IMPORTS}if (!fs.existsSync('src')) ${RUN}`],
+    ["another condition that can run it", `${IMPORTS}if (fs.existsSync('src') || process.env.FORCE) ${RUN}`],
+    ["an exit that may not happen", `${IMPORTS}const has = fs.existsSync('src');\nprocess.env.SKIP && process.exit(0);\n${RUN}`],
+    ["a guard on build output", `${IMPORTS}if (fs.existsSync('dist')) ${RUN}`],
+    ["a guard on a file inside the sources", `${IMPORTS}if (fs.existsSync('src/generated')) ${RUN}`],
+    ["a guard on another package's sources", `${HERE}if (fs.existsSync(path.resolve(here, '../b/src'))) ${RUN}`],
+    ["a guard on sources outside the package", `${HERE}if (fs.existsSync(path.resolve(here, '../../src'))) ${RUN}`],
+    ["a computed path", `${IMPORTS}if (fs.existsSync(process.env.DIR)) ${RUN}`],
+    ["a guard only in a comment and a string", `${IMPORTS}// if (fs.existsSync('src')) {}\nconst text = "if (fs.existsSync('src')) {}";\n${RUN}`],
+    ["a guard only in a function never called", `${IMPORTS}function unused() { if (fs.existsSync('src')) return; }\n${RUN}`],
+    ["a local function with the same name", `import run from 'x';\nfunction existsSync() { run(); }\nif (existsSync('src')) run();`],
+    ["a local object with the same name", `import run from 'x';\nconst fs = { existsSync: () => run() };\nif (fs.existsSync('src')) run();`],
+    ["a reassigned result", `${IMPORTS}let has = fs.existsSync('src');\nhas = true;\nif (has) ${RUN}`],
+    ["a repository file that may work on load", `${IMPORTS}import './build.mjs';\nif (fs.existsSync('src')) ${RUN}`],
+    ["a re-export that may work on load", `${IMPORTS}if (!fs.existsSync('src')) process.exit(0);\nexport * from './build.mjs';`],
+    ["a class that works while it is defined", `${IMPORTS}class A { static done = spawn.sync('tsc'); }\nif (fs.existsSync('src')) ${RUN}`],
+    ["a file that does not parse", `${IMPORTS}if (fs.existsSync('src')) {`],
+    ["no guard at all", `${IMPORTS}console.log('ready');`],
+  ])("keeps a wrapper with %s", (_name, source) => {
+    expect(commands(wrapped(source))).toEqual(BUILD);
+  });
+
+  it("keeps commands that do more than run the wrapper", () => {
+    for (const build of ["node ./wrap.mjs && tsc", "node ./wrap.mjs --force", "node -r ./setup.cjs wrap.mjs", "node ./absent.mjs", "node ../a/wrap.mjs"]) {
+      expect(commands(wrapped(WRAPPER, { scripts: { build } })), build).toEqual(BUILD);
+    }
+  });
+
+  it("does not count clearing old output as the build, but keeps other pre and post work", () => {
+    for (const prebuild of ["rimraf build", "rm -rf dist && npx rimraf \"lib/**\""]) {
+      expect(commands(wrapped(WRAPPER, { scripts: { prebuild } })), prebuild).toEqual([]);
+    }
+    for (const prebuild of ["rimraf build && tsc", "rimraf build; tsc", "node generate.mjs"]) {
+      expect(commands(wrapped(WRAPPER, { scripts: { prebuild } })), prebuild).toEqual(BUILD);
+    }
+    expect(commands(wrapped(WRAPPER, { scripts: { prebuild: "rimraf build", build: "tsc" } }))).toEqual(BUILD);
+  });
+
+  it("uses the next script with the same purpose", () => {
+    const root = wrapped(WRAPPER, { scripts: { build: "true", typecheck: "node wrap.mjs", "check-types": "tsc --noEmit" } });
+    expect(commands(root)).toEqual(["npm run check-types --workspace packages/a"]);
+  });
+
+  it("never runs the wrapper", () => {
+    const root = wrapped("import fs from 'fs';\nfs.writeFileSync('ran.txt', '');\nfs.writeFileSync(new URL('./ran.txt', import.meta.url), '');\nif (fs.existsSync('src')) fs.writeFileSync('ran.txt', '');", { files: { "packages/a/src/index.ts": "" } });
+    expect(commands(root)).toEqual(BUILD);
+    expect(existsSync(join(root, "packages/a/ran.txt"))).toBe(false);
   });
 });
 
