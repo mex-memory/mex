@@ -13,6 +13,39 @@ import (
 	"go.yaml.in/yaml/v3"
 )
 
+func TestDirectCallRequiresTheReceiverInsideTheChangedDefinition(t *testing.T) {
+	root := t.TempDir()
+	for _, tc := range []struct {
+		file, claim, body string
+		missing           bool
+	}{
+		{"a.py", "send invokes client.send directly when ready.", "def send():\n    \"\"\"client.send()\n    \"\"\"\n    backend.send() # client.send()\nclient.send()\n", true},
+		{"a.py", "send directly invokes client.send.", "def send():\n    client . send (1)\n", false},
+		{"a.ts", "send calls `client.send` directly.", "function send() { other.client.send(); /* client.send() */ }", true},
+		{"a.ts", "send calls `client.send` directly.", "function send() { client.send(1) }", false},
+		{"a.ts", "send does not call client.send directly.", "function send() { other.send() }", false},
+		{"a.ts", "send calls client.send.", "function send() { other.send() }", false},
+	} {
+		write(t, root, tc.file, tc.body)
+		ix := &fakeIndex{outlines: map[string][]index.Symbol{tc.file: {{Name: "send", Kind: "function", Start: 1, End: 4}}}, infos: map[string]*index.FileInfoAnswer{tc.file: {Hash: strings.TrimPrefix(hashBytes([]byte(tc.body)), "sha256:")}}}
+		ev := indexed(t, root, ix)
+		c := Check{Kind: "symbol", Role: Supporting, Target: map[string]any{"file": tc.file, "symbol": "send"}, Saw: map[string]any{"fingerprint": "old"}}
+		e := &Entry{Kind: "fact", Status: "active", Checks: []Check{c}, OneLine: tc.claim}
+		res := ev.Evaluate(e)
+		if len(res.Checks) != 1 || res.Checks[0].MissingDirectCall != tc.missing || res.Verdict != Changed {
+			t.Fatalf("%s: %+v", tc.claim, res)
+		}
+		settle(&res, nil, false, true)
+		if (res.Verdict == Held) == tc.missing {
+			t.Fatalf("wrong result after confirmation for %q: %+v", tc.claim, res)
+		}
+		e.Kind = "rule"
+		if e.directCall() != "" {
+			t.Fatal("a policy was treated as a direct implementation claim")
+		}
+	}
+}
+
 func TestSupportingSymbolInputsSurviveOnlyEquivalentReindex(t *testing.T) {
 	root := t.TempDir()
 	const file, body = "a.ts", "function run() { return 1 }\n"

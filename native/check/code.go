@@ -87,6 +87,67 @@ func (ev *Evaluator) readValue(file, symbol string) (any, CheckResult, bool) {
 	return now, CheckResult{}, true
 }
 
+// A direct call names a particular receiver. An equivalent helper can preserve
+// behavior without preserving that implementation fact. Only use this as a
+// veto for explicit positive claims about one symbol, never as proof by itself.
+var directInvocation = lazy("(?i)\\b(?:calls?|invokes?|calling|invoking)\\s+(directly\\s+)?`?([a-z_$][a-z0-9_$]*(?:\\.[a-z_$][a-z0-9_$]*){1,7})(?:\\(\\))?`?(\\s+directly\\b)?")
+var negativeInvocation = lazy("(?i)\\b(?:not|never|without|no|avoid|instead|except|unless|doesn't|don't)\\b")
+
+func (e *Entry) directCall() string {
+	if e.Kind != "fact" || len(e.Checks) != 1 || e.Checks[0].Kind != "symbol" || e.Checks[0].Role != Supporting {
+		return ""
+	}
+	lang := languageOf(str(e.Checks[0].Target, "file"))
+	if lang != langJS && lang != langPython {
+		return ""
+	}
+	m := directInvocation().FindAllStringSubmatch(e.OneLine, 2)
+	if len(m) != 1 || (m[0][1] == "" && m[0][3] == "") || negativeInvocation().MatchString(e.OneLine) {
+		return ""
+	}
+	return m[0][2]
+}
+
+// Only count executable tokens inside the original indexed definition. An
+// old spelling in documentation, a string, or a sibling is insufficient.
+func (ev *Evaluator) hasDirectCall(c Check, target string) bool {
+	file, name := str(c.Target, "file"), str(c.Target, "symbol")
+	if ev.index == nil {
+		return false
+	}
+	o, miss := ev.index.Outline(file)
+	if miss != nil || o.Dropped != 0 {
+		return false
+	}
+	at := findSymbol(o.Symbols, strings.Split(name, "."), true)
+	if at < 0 {
+		return false
+	}
+	if ok, _ := ev.indexAgreement(file); !ok {
+		return false
+	}
+	start, end := overloadSpan(o.Symbols, at)
+	tokens := tokenize(ev.files.read(file).data, languageOf(file))
+	parts := strings.Split(target, ".")
+	for i, t := range tokens {
+		if t.line < start || t.line > end || t.kind != tIdent || t.text != parts[0] ||
+			(i > 0 && tokens[i-1].kind == tPunct && tokens[i-1].text == ".") {
+			continue
+		}
+		j := i + 1
+		for k := 1; k < len(parts) && j+1 < len(tokens); k++ {
+			if tokens[j].kind != tPunct || tokens[j].text != "." || tokens[j+1].kind != tIdent || tokens[j+1].text != parts[k] {
+				break
+			}
+			j += 2
+		}
+		if j == i+2*len(parts)-1 && j < len(tokens) && tokens[j].line <= end && tokens[j].kind == tPunct && tokens[j].text == "(" {
+			return true
+		}
+	}
+	return false
+}
+
 // symbol: the code of one definition, compared as a token stream, so layout,
 // comments, quotes, semicolons and trailing commas don't count. A symbol
 // that moved or was renamed is found again by its fingerprint only

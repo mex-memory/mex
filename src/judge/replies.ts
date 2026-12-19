@@ -25,7 +25,7 @@ export type JudgeAnswer = z.infer<typeof Answer>;
 type RewriteAnswer = Extract<JudgeAnswer, { result: "rewritten" }>;
 type CheckRequest = z.infer<typeof CheckRequest>;
 export interface Recording { checks?: EntryCheck[]; errors: Array<{ index: number; reason: string }> }
-export type JudgeReason = "accepted" | "model-abstained" | "complete-check-conflict" | "checks-rejected" | "unsafe-rewrite"
+export type JudgeReason = "accepted" | "model-abstained" | "complete-check-conflict" | "missing-direct-call" | "checks-rejected" | "unsafe-rewrite"
   | "evidence-unavailable" | "rewrite-invalid" | "inputs-changed" | "repair-cancelled" | "repair-unavailable" | "repair-invalid" | "repair-rejected" | "repaired" | "reply-invalid" | "response-discarded";
 export interface JudgeDiagnostic {
   id: string; phase: "evidence" | "answer" | "repair" | "publication"; model_answer: JudgeAnswer["result"] | "invalid" | "not-called";
@@ -157,6 +157,9 @@ export async function resolveAnswers(answers: JudgeAnswer[], context: ReplyConte
     const candidate = context.batch.find(c => c.item.id === answer.id)!;
     let attempt: Attempt;
     if (answer.result === "rewritten") attempt = await recordRewrite(context, candidate, answer);
+    else if (answer.result === "still-true" && candidate.checks.some(c => c.missing_direct_call)) {
+      attempt = { value: { id: answer.id, result: "cannot-tell", reason: "missing-direct-call" } };
+    }
     else if (answer.result === "still-true" && candidate.item.verdict === "broken") attempt = { value: { id: answer.id, result: "cannot-tell", reason: "complete-check-conflict" } };
     else {
       const rewrite = answer.result === "still-true" ? renewAfterConfirmation(candidate) : undefined;

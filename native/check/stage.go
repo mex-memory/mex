@@ -368,7 +368,7 @@ func settle(res *Result, signal *rulechange.Signal, learned, modelHeld bool) {
 	}
 	readable := true
 	for _, c := range res.Checks {
-		if c.Status == Floor || c.Status == Gone || (learned && c.Kind == "source" && c.Status == Fail && c.Now == nil) {
+		if c.MissingDirectCall || c.Status == Floor || c.Status == Gone || (learned && c.Kind == "source" && c.Status == Fail && c.Now == nil) {
 			readable = false
 		}
 	}
@@ -571,6 +571,10 @@ func (ev *Evaluator) scopeInput(e *Entry, glob, asOf string) string {
 // index's snapshot when a check reads the index.
 func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 	lines := []string{"entry " + l.Hash}
+	if l.Entry.directCall() != "" {
+		// Do not reuse a confirmation made before direct calls were checked.
+		lines = append(lines, "direct call evidence v1")
+	}
 	// Previous builds rejected a notice on any final-newline change.
 	// Re-evaluate those entries on upgrade without flushing other verdicts.
 	if l.Entry.Kind == "rule" && l.Entry.Source.PackageNotice(l.Entry.ID) {

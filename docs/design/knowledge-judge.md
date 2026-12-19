@@ -80,6 +80,13 @@ Unrecordable checks leave the answer `cannot-tell`.
 An answer cannot certify a fact whose complete checks prove it broken; that
 disagreement also remains `cannot-tell`. Locally retired entries are skipped.
 
+For a fact pinned to a single supporting Python or JavaScript/TypeScript
+definition, an explicit direct call to a qualified name requires matching
+call tokens inside the changed definition. A comment, docstring or call
+through a different receiver cannot support confirmation of the old
+wording. The evaluator can veto a confirmation. It never uses the token
+match alone as proof of behavior. The judge can still propose a rewrite.
+
 Results are labelled `checked by model`. The existing `judgements` table
 holds the outcome keyed by project, entry and exact evidence hash. A bounded
 `settings` value under the project scope, key

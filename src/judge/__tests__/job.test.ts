@@ -537,6 +537,18 @@ describe("one-hop source evidence", () => {
     value.mex.checks.push({ kind: "symbol", role: "supporting", target: { file: "src/api.ts", symbol: "Client.run" }, saw: { fingerprint: "mh:1:abcd" }, files: { "src/api.ts": hash("old\n") } });
     writeFileSync(file, serializeEntry(value));
   }
+  it("withholds a direct-call assertion even if the judge accepts an equivalent replacement", async () => {
+    source("src/api.ts", "export function deliver() { other.send() } // client.send()\n");
+    const file = add("mx_direct00"), value = parseEntry(readFileSync(file, "utf8"));
+    value.mex.one_line = value.text = "deliver calls client.send directly.";
+    value.mex.checks = [{ kind: "symbol", role: "supporting", target: { file: "src/api.ts", symbol: "deliver" },
+      saw: { fingerprint: "mh:1:abcd" }, files: { "src/api.ts": hash("old\n") } }];
+    writeFileSync(file, serializeEntry(value));
+    report.results![0]!.checks = [{ index: 0, kind: "symbol", role: "supporting", status: "fail", missing_direct_call: true }];
+    await finish(queue());
+    expect(calls).toHaveLength(1);
+    expect(readJudgement(writer, projectId, root, "mx_direct00")?.result).toBe("cannot-tell");
+  });
   it("includes called import aliases only one hop, without inventing helper history", async () => {
     helperClaim(); const id = queue(); await run(id);
     const snapshot = JSON.parse(calls[0]!.prompt.split("Evidence follows as JSON:\n")[1]!);

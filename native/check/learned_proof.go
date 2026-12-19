@@ -162,7 +162,7 @@ func (p *LearnedProof) Verdict(item *entries.Item, rel string) LearnedVerdict {
 }
 
 func (p *LearnedProof) decide(item *entries.Item, rel string) LearnedVerdict {
-	e := &Entry{ID: item.Entry.ID, Kind: item.Entry.Kind, Status: item.Entry.Status, When: item.Entry.When, Source: item.Entry.Source}
+	e := &Entry{OneLine: item.Entry.OneLine, ID: item.Entry.ID, Kind: item.Entry.Kind, Status: item.Entry.Status, When: item.Entry.When, Source: item.Entry.Source}
 	for _, c := range item.Entry.Checks {
 		c := Check(c)
 		switch c.Kind {

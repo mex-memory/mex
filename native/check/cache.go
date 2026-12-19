@@ -18,7 +18,8 @@ import (
 // changed. It is a local cache next to hooks.db: never in git, safe to
 // delete, and rebuilt from the entry files whenever it is missing or stale.
 
-const entryCacheVersion = 2
+// v3 includes the one-line assertion for direct call verification.
+const entryCacheVersion = 3
 
 // racyWindow: a file modified this close to the cache's own write may change
 // again without its size or time changing, so it is never trusted.

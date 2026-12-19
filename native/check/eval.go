@@ -46,6 +46,8 @@ type CheckResult struct {
 	Kind   string `json:"kind"`
 	Role   string `json:"role"`
 	Status Status `json:"status"`
+	// MissingDirectCall vetoes a model confirmation, never a proposed rewrite.
+	MissingDirectCall bool `json:"missing_direct_call,omitempty"`
 	// Reason is a short plain sentence for people, "" on a pass.
 	Reason string `json:"reason,omitempty"`
 	// Now is what the check reads today, when it could read it.
@@ -153,7 +155,7 @@ func (ev *Evaluator) Close() error { return ev.files.Close() }
 // EvaluateItem projects the delivery codec onto the evaluator, preserving
 // trigger-dependent checks as well as the ordinary file checks.
 func (ev *Evaluator) EvaluateItem(e *entries.Entry) Result {
-	entry := Entry{ID: e.ID, Kind: e.Kind, Status: e.Status, When: e.When, Source: e.Source}
+	entry := Entry{OneLine: e.OneLine, ID: e.ID, Kind: e.Kind, Status: e.Status, When: e.When, Source: e.Source}
 	for _, c := range e.Checks {
 		entry.Checks = append(entry.Checks, Check(c))
 	}
@@ -205,6 +207,12 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 			r = ev.runWithTriggers(c, e.When)
 		}
 		r.Index, r.Kind, r.Role = i, c.Kind, c.Role
+		if c.Kind == "symbol" && r.Status == Fail {
+			if target := e.directCall(); target != "" && !ev.hasDirectCall(c, target) {
+				r.MissingDirectCall = true
+				r.Reason = "the changed definition no longer shows the stated direct call to " + target
+			}
+		}
 		if c.Kind != "legacy-grounding" && c.Kind != "fixture" {
 			r.FilesChanged = ev.floor(c, res.Inputs)
 		}
