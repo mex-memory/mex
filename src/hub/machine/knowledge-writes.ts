@@ -398,7 +398,7 @@ export class KnowledgeWrites {
         });
         if (report.stored) await this.changed(identity.repoId);
         return { ...detail, status, checks, checkSummary: { status, checkedAt },
-          checkNotSaved: !saved };
+          ...(item.conflict ? { checkConflict: item.conflict.slice(0, 1024) } : {}), checkNotSaved: !saved };
       });
     });
   }

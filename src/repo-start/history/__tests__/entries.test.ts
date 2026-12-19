@@ -308,10 +308,10 @@ describe("CI path obligations", () => {
     expect(result.summary).toContain("small repo: 1 commit, 1 source file; mined facts skipped");
     const procedure = active(f).find(entry => entry.mex.source.ref === ".github/workflows/ci.yml");
     const ignored = active(f).find(entry => entry.mex.source.ref === ".github/workflows/ignore.yml");
-    expect(ignored?.text).toBe("CI runs `npm run test` on push (`.github/workflows/ignore.yml`).");
+    expect(ignored?.text).toBe("CI runs `npm test` on matching push events (`.github/workflows/ignore.yml`). Locally, run `npm run test`.");
     expect(ignored?.text).not.toContain("docs");
     expect(ignored?.mex.scope).toEqual(["**"]);
-    const text = "After changes in `src/**` and `package.json`, run `npm run test`, `npm run lint` and `npm run generate` (CI runs them in `.github/workflows/ci.yml`).";
+    const text = "After changes in `src/**` and `package.json`, run `npm run test`, `npm run lint` and `npm run generate` locally. CI runs `npm test`, `npm run lint` and `npm run generate` in `.github/workflows/ci.yml`.";
     expect(procedure).toMatchObject({ text, mex: {
       scope: ["src/**", "package.json"], one_line: text, evidence: "mined",
       source: { type: "ci", ref: ".github/workflows/ci.yml", label: "mined from code, 3 of 3 CI steps in ci.yml run locally" },
@@ -341,7 +341,7 @@ describe("CI path obligations", () => {
     expect(result.summary).toContain("CI 1 saved, 0 to Review, 0 dropped (1 skipped: CI step in a folder that is not a package)");
     const [procedure] = active(f).filter(entry => entry.mex.kind === "procedure");
     expect(procedure).toMatchObject({
-      text: "After changes in `packages/api/**`, run `npm run -w packages/api generate` (CI runs it in `.github/workflows/api.yml`).",
+      text: "After changes in `packages/api/**`, run `npm run -w packages/api generate` locally. CI runs `cd packages/api && npm run generate` in `.github/workflows/api.yml`.",
       mex: { checks: [
         { kind: "key", target: { file: ".github/workflows/api.yml", pointer: "/on/pull_request/paths" } },
         { kind: "command", role: "supporting", target: { run: "npm run -w packages/api generate", file: "packages/api/package.json", pointer: "/scripts/generate" } },
@@ -393,7 +393,7 @@ describe("CI path obligations", () => {
     expect(result.summary).toContain("CI 2 saved, 0 to Review, 0 dropped (1 skipped: CI step needs secrets or services; 1 skipped: CI step in a folder that is not a package)");
     const texts = active(f).filter(entry => entry.mex.kind === "procedure").map(entry => entry.text).sort();
     expect(texts).toEqual([
-      "After changes in `packages/api/**`, run `npm run -w packages/api build:types` (CI runs it in `.github/workflows/types.yml`).",
+      "After changes in `packages/api/**`, run `npm run -w packages/api build:types` locally. CI runs `cd packages/api && npm run build:types` in `.github/workflows/types.yml`.",
       "After changes in `packages/api/**`, run `npm run test:api` and `npm run lint:api` (CI runs them in `.github/workflows/api.yml`).",
     ]);
     const api = active(f).find(entry => entry.mex.source.ref === ".github/workflows/api.yml")!;
@@ -437,6 +437,37 @@ describe("CI path obligations", () => {
     expect(scoped.mex.checks[0]).toMatchObject({ target: { pointer: "/on/pull_request/paths" } });
     expect(procedures.some(entry => entry.mex.source.type === "rule-file")).toBe(false);
     expect(procedures.some(entry => entry.text.includes("AGENTS.md"))).toBe(false);
+  });
+
+  it("uses the manager the workflow names while assigning only the local check", { timeout: 60_000 }, async () => {
+    const file = ".github/workflows/check.yml";
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { check: "node --test", lint: "eslint ." } }),
+      [file]: `on:
+  push:
+    branches: [main, release]
+    paths-ignore: ['docs/**']
+jobs:
+  first:
+    steps:
+      - run: pnpm run check
+  second:
+    steps:
+      - run: yarn run check
+`,
+      "AGENTS.md": "Run `pnpm run lint` before you finish.\n",
+    });
+    await prepare(f);
+    await run(f);
+    const records = active(f);
+    const ci = records.find(entry => entry.mex.source.ref === file)!;
+    expect(ci.text).toBe("CI runs `pnpm run check` and `yarn run check` on matching push events (`.github/workflows/check.yml`). Locally, run `npm run check`.");
+    const checks = ci.mex.checks.filter(check => check.kind === "command");
+    expect(checks.map(check => check.target.pointer)).toEqual(["/scripts/check", "/jobs/first/steps/0/run", "/jobs/second/steps/0/run"]);
+    expect(new Set(checks.map(check => check.target.run))).toEqual(new Set(["npm run check"]));
+    const finish = records.find(entry => entry.mex.source.ref === "AGENTS.md")!;
+    expect(finish.text).toBe("Before you finish, run `pnpm run lint` (`AGENTS.md`).");
+    expect(finish.mex.checks[0]).toMatchObject({ kind: "command", target: { run: "pnpm run lint" } });
   });
 
   it("records a finish line when CI does not already name that command", { timeout: 60_000 }, async () => {
@@ -524,7 +555,7 @@ jobs:
     await prepare(f);
     const result = await run(f);
     expect(result.summary).toContain("CI 1 saved");
-    const text = "CI runs `npm run check` and `npm run test` on push and pull request, except changes under `adapters/**` (`.github/workflows/ci.yml`).";
+    const text = "CI runs `npm run check` and `npm run test` on matching push and pull request events, with exclusions including `adapters/**` (`.github/workflows/ci.yml`).";
     const procedure = active(f).find(entry => entry.mex.kind === "procedure");
     expect(procedure?.text).toBe(text);
     expect(procedure?.mex.scope).toEqual(["**"]);
@@ -922,6 +953,60 @@ jobs:
     expect(verdict()).toBe("broken");
     write(f.root, { [file]: workflow("tools"), [script]: "console.log('replacement')\n" });
     expect(verdict()).toBe("changed");
+  });
+
+  it("keeps each CI manager distinct, pins both steps, and refreshes the same local check", { timeout: 120_000 }, async () => {
+    const file = ".github/workflows/package-manager-ci.yml";
+    const workflow = (first = "pnpm", second = "yarn", branch = "main") => `on:
+  push:
+    branches: [${branch}]
+jobs:
+  first:
+    steps:
+      - run: |
+          ${first} run test:ci
+  second:
+    steps:
+      - run: |
+          ${second} run test:ci
+`;
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { "test:ci": "node --test" } }),
+      [file]: workflow(),
+    });
+    const refresh = async () => {
+      await prepare(f, binary);
+      const { facts } = await mine(f);
+      await proposeCodeFacts({ checkout: f.root, projectId: f.projectId, location: f.location, facts },
+        { env: { ...process.env, MEX_HOOK_BINARY: binary } });
+      const entries = active(f).filter(entry => entry.mex.source.ref === file);
+      expect(entries).toHaveLength(1);
+      return entries[0]!;
+    };
+    const entry = await refresh();
+    expect(entry.text).toContain("CI runs `pnpm run test:ci` and `yarn run test:ci` on pushes to `main`");
+    expect(entry.text).toContain("Locally, run `npm run test:ci`.");
+    expect(entry.mex.one_line).toBe(entry.text);
+    expect(entry.mex.checks).toMatchObject([
+      { kind: "key", target: { file, pointer: "/on/push" } },
+      { kind: "command", target: { file: "package.json", pointer: "/scripts/test:ci", run: "npm run test:ci" } },
+      ...["first", "second"].map(job => ({ kind: "command", role: "complete", target: {
+        file, pointer: `/jobs/${job}/steps/0/run`, run: "npm run test:ci", checkScript: true,
+      } })),
+    ]);
+    const verdict = () => runNative(binary, { action: "evaluate", checkout: f.root, project_id: f.projectId, mex_home: f.location.home,
+      record_directory: f.location.directory, store: false }).items?.find(item => item.id === entry.mex.id)?.verdict;
+    expect(verdict()).toBe("held");
+    for (const change of [workflow("npm"), workflow("pnpm", "npm"), workflow("pnpm", "yarn", "release")]) {
+      write(f.root, { [file]: change });
+      expect(verdict()).toBe("broken");
+    }
+    commit(f.root, { [file]: workflow("pnpm", "npm", "release") }, "Change one package manager and the trigger");
+    const updated = await refresh();
+    expect(updated.mex.id).toBe(entry.mex.id);
+    expect(updated.text).toContain("CI runs `pnpm run test:ci` and `npm run test:ci` on pushes to `release`");
+    expect(updated.text).not.toContain("yarn");
+    expect(verdict()).toBe("held");
   });
 
   it("tracks the exact CI invocation even when the trigger and package script survive", { timeout: 120_000 }, async () => {

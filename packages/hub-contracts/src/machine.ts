@@ -159,6 +159,7 @@ export const MachineKnowledgeDetailSchema = MachineKnowledgeItemSchema.merge(kno
   sourceUrl: z.string().url().startsWith("https://").optional(),
   trialWrong: z.boolean().optional(),
   checkNotSaved: z.boolean().optional(),
+  checkConflict: z.string().min(1).max(1024).optional(),
   checks: z.array(z.object({
     kind: z.enum(["key", "command", "section", "source", "value", "symbol", "legacy-grounding", "pattern", "relation", "scope", "until", "quote", "fixture"]),
     target: z.string().min(1).max(2048),

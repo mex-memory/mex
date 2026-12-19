@@ -20,15 +20,18 @@ const MaxEntryBytes = 64 * 1024
 
 // Entry is the part of an entry file the evaluator needs.
 type Entry struct {
-	OneLine string            `yaml:"one_line"`
-	ID      string            `yaml:"id"`
-	Kind    string            `yaml:"kind"`
-	Scope   []string          `yaml:"scope"`
-	Checks  []Check           `yaml:"checks"`
-	Status  string            `yaml:"status"`
-	When    []entries.Trigger `yaml:"when"`
-	Fix     *entries.Fix      `yaml:"fix"`
-	Source  entries.Source    `yaml:"source"`
+	// Derived only in the private parse cache. Never trust entry YAML for these.
+	ReviewCall   string            `yaml:"-" json:"review_call,omitempty"`
+	ReviewModule string            `yaml:"-" json:"review_module,omitempty"`
+	OneLine      string            `yaml:"one_line"`
+	ID           string            `yaml:"id"`
+	Kind         string            `yaml:"kind"`
+	Scope        []string          `yaml:"scope"`
+	Checks       []Check           `yaml:"checks"`
+	Status       string            `yaml:"status"`
+	When         []entries.Trigger `yaml:"when"`
+	Fix          *entries.Fix      `yaml:"fix"`
+	Source       entries.Source    `yaml:"source"`
 }
 
 // Check is one stored check: {kind, role, target, saw, files}.

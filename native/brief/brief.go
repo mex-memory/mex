@@ -502,6 +502,14 @@ func Build(opts Options) (result Result, buildErr error) {
 			v = check.Broken
 			if !evaluator.MissingScope(c.entry.Scope) {
 				res := evaluator.EvaluateItem(c.entry)
+				// Setup's generated marker must still be in a header comment.
+				// This exact-file check needs no index, even after a body edit.
+				if res.Verdict != check.Broken && check.SetupHeader(c.entry) {
+					res.Verdict = check.Unknown
+					if evaluator.HeaderHolds(c.entry) {
+						res.Verdict = check.Held
+					}
+				}
 				// Personal facts may survive sibling edits. Share a single
 				// optional index budget across the brief, even on manual reads.
 				if c.level == "personal" && c.entry.Kind == "fact" && !c.entry.Learned() && res.SymbolFilesChanged() {

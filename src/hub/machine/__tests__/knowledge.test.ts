@@ -1118,6 +1118,11 @@ it("Check now distinguishes a matching reference from a checked value without sc
   save(repo, "onlyYou", entry("mx_limited", "Use the config file.", { checks: [
     { kind: "source", role: "supporting", target: { file }, saw: { hash: hash(raw) }, files: { [file]: hash(raw) } },
   ] }));
+  const learned = "mx_deepabcdef0123456789abcdef0123456789";
+  save(repo, "onlyYou", entry(learned, "Use the config file for ports.", {
+    source: { type: "review", producer: "learn-deeper", ref: "https://github.com/acme/api/pull/32", quote: "Use the config file for ports." },
+    checks: [scope],
+  }));
   save(repo, "onlyYou", entry("mx_onlyscope", "Prefer explicit configuration.", { checks: [scope] }));
   save(repo, "onlyYou", entry("mx_marker", "Avoid the experimental flag.", { checks: [scope,
     { kind: "pattern", role: "supporting", target: { scope: file, pattern: "--experimental", match: "literal", expect: "exact" },
@@ -1132,6 +1137,10 @@ it("Check now distinguishes a matching reference from a checked value without sc
       expect(reply.status, JSON.stringify(data)).toBe(200);
       return MachineKnowledgeDetailSchema.parse(data);
     };
+    writeFileSync(join(repo.path, "AGENTS.md"), "Revoked rule: Use the config file for ports.\n");
+    expect(await run(learned)).toMatchObject({ status: "codeChanged", checkConflict: expect.stringContaining("AGENTS.md") });
+    writeFileSync(join(repo.path, "AGENTS.md"), "");
+    expect((await run(learned)).checkConflict).toBeUndefined();
     expect(await run("mx_checked")).toMatchObject({ status: "upToDate", checks: [{ exact: true, result: "held" }] });
     expect(await run("mx_limited")).toMatchObject({ status: "limited", checks: [{ exact: false, result: "held" }] });
     // A file on disk cannot establish indexed scope membership on its own.

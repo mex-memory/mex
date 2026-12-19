@@ -50,6 +50,7 @@ type shapeEnv struct {
 	checkout        string
 	index           *index.Reader
 	indexTried      bool
+	layerBudget     index.LayerBudget
 	rules           *rulechange.Snapshot
 	rulesTried      bool
 	hooks           *record.Hooks
@@ -166,6 +167,26 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	}
 	if learned {
 		return shapeLearned(s, env, withhold)
+	}
+	// An inferred boundary is a claim about today's imports. The ordinary
+	// live evaluator has no index, so an unknown must not fall through to
+	// the personal-note path and repeat an old zero count.
+	if check.SetupLayer(it.Entry) {
+		if verdict != held || env == nil || env.hooks == nil || env.evaluator() == nil {
+			return withhold()
+		}
+		v, ok, err := env.hooks.VerdictOf(env.project, env.checkout, it.Entry.ID)
+		if err != nil || !ok || v.Verdict != held || !env.live.SetupLayerHolds(it, v.InputsHash, c.rel, env.reader(), &env.layerBudget) {
+			s.verdict = unknown
+			return withhold()
+		}
+	}
+	// A stored changed verdict cannot make a removed header safe to repeat.
+	if check.SetupHeader(it.Entry) && (verdict == broken || env.evaluator() == nil || !env.live.HeaderHolds(it.Entry)) {
+		if verdict != broken {
+			s.verdict = changed
+		}
+		return withhold()
 	}
 	// Generated commands require a live check. A script with the same
 	// name cannot restore a failed workspace selector or CI invocation.

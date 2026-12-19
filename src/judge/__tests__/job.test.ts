@@ -13,7 +13,7 @@ import { REFERENCE_BATCH } from "../../model-runner/budget-prices.js";
 import { parseEntry, serializeEntry, type EntryCheck } from "../../knowledge/entry.js";
 import { entry } from "../../knowledge/__tests__/fixtures.js";
 import type { NativeReport } from "../../knowledge/check.js";
-import { createJudgeKind, readJudgement, type JudgeDependencies } from "../job.js";
+import { createJudgeKind, judgeCandidates, readJudgement, type JudgeDependencies } from "../job.js";
 import { entryFiles, hash, nextBatch, position, uncommittedRules, type Candidate } from "../evidence.js";
 import { realPath, shortHash } from "../../record/project.js";
 
@@ -199,6 +199,27 @@ describe("judge job and queue", () => {
     deps.model = vi.fn(async request => { report.results![0]!.checks[0]!.now = 12; return answer(request); });
     const id = queue(); await run(id);
     expect(row(id).results).toBe(0); expect(readJudgement(writer, projectId, root, "mx_index00")).toBeUndefined();
+  });
+  it("withholds a conflicted claim without buying another confirmation", async () => {
+    add("mx_clash00");
+    report.items![0]!.conflict = "repository instructions withdraw this guidance in AGENTS.md";
+    await finish(queue());
+    expect(deps.model).not.toHaveBeenCalled();
+  });
+  it("skips spare work for an unchanged pinned Setup command only", () => {
+    const path = add("mx_setupabcdef", "package.json", "held", "complete");
+    source("package.json", JSON.stringify({ scripts: { test: "vitest" }, version: "2" }));
+    const check: EntryCheck = { kind: "command", role: "complete", target: { file: "package.json", pointer: "/scripts/test",
+      run: "npm run test", checkScript: true }, saw: { exists: true, hash: hash("vitest") }, files: { "package.json": hash("old") } };
+    writeFileSync(path, serializeEntry(entry("mx_setupabcdef", { kind: "recipe", checks: [check], one_line: "Test with npm run test.",
+      source: { type: "config", ref: "package.json", producer: "setup-recipe" } }, "Test with npm run test.")));
+    report.items![0]!.kind = "recipe";
+    report.results![0]!.checks[0]!.kind = "command";
+    const pending = () => judgeCandidates(evaluated(), { checkout: root, agent: "claude", near: [] }, home, projectId, writer);
+    expect(pending()).toHaveLength(0);
+    report.items![0]!.verdict = "changed";
+    report.results![0]!.checks[0]!.status = "fail";
+    expect(pending()).toHaveLength(1);
   });
   it("requires one file common to every member of a batch", () => {
     const candidate = (id: string, files: string[]) => ({ item: { id }, files, spare: false }) as Candidate;

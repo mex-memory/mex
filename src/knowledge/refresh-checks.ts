@@ -22,6 +22,12 @@ export async function maintainKnowledge(
       upgraded = await upgradeLearnedChecks(writer, project, checkout, signal);
     }
   } catch { /* A later refresh can retry the original pin. */ }
+  try {
+    if (!signal?.aborted && writer.db.prepare("SELECT 1 FROM settings WHERE scope=? AND (key GLOB 'knowledge.gate.mx_setup*' OR key GLOB 'knowledge.gate.mx_fact*') LIMIT 1").get(project)) {
+      const { upgradeSetupChecks } = await import("./upgrade-setup.js");
+      upgraded += await upgradeSetupChecks(writer, project, checkout, signal);
+    }
+  } catch { /* Keep the old checks if original inputs or the recorder are unavailable. */ }
   if (upgraded) await check();
 }
 

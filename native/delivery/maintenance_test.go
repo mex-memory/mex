@@ -163,14 +163,14 @@ func TestGeneratedRecipeNeverRestoredByScriptExistence(t *testing.T) {
 func TestLegacyCIProcedureWithholdsChangedWorkflowOnLiveRead(t *testing.T) {
 	f := newFixture(t)
 	const workflow = ".github/workflows/api.yml"
-	const text = "on:\n  pull_request:\n    paths: ['packages/api/**']\njobs:\n  a:\n    steps:\n      - run: npm test\n"
+	const text = "on:\n  pull_request:\n    paths: ['packages/api/**']\njobs:\n  a:\n    steps:\n      - run: npm run -w packages/api test\n"
 	f.file(workflow, text)
 	f.file("packages/api/package.json", `{"scripts":{"test":"vitest"}}`)
 	s := ciObligationSpec("mx_factci001", "packages/api", workflow)
 	s.checks[0] = strings.Replace(s.checks[0], "files: {}", fmt.Sprintf("files: {%q: \"sha256:%x\"}", workflow, sha256.Sum256([]byte(text))), 1)
 	f.entry(s)
 	mustHave(t, shapeDirect(t, f, held), "npm run -w packages/api test")
-	f.file(workflow, strings.Replace(text, "npm test", "echo skipped", 1))
+	f.file(workflow, strings.Replace(text, "npm run -w packages/api test", "echo skipped", 1))
 	for _, v := range []string{held, changed, unknown, broken} {
 		if got := shapeDirect(t, f, v); got != "withheld" {
 			t.Fatalf("%s restored changed procedure: %q", v, got)

@@ -24,7 +24,7 @@ export type Verdict = "held" | "changed" | "broken" | "unknown";
 type Level = "team" | "personal" | "hint";
 
 export interface CheckResult { index: number; kind: string; role: string; status: "pass" | "fail" | "gone" | "floor"; reason?: string; missing_direct_call?: boolean; now?: unknown; files_changed?: string[]; }
-export interface NativeItem { id: string; level: Level; path: string; kind: string; status: string; verdict: Verdict; entry_hash?: string; rule_evidence?: string[]; rule_evidence_pending?: boolean; label?: "checked by model"; }
+export interface NativeItem { conflict?: string; id: string; level: Level; path: string; kind: string; status: string; verdict: Verdict; entry_hash?: string; rule_evidence?: string[]; rule_evidence_pending?: boolean; label?: "checked by model"; }
 export interface NativeReport {
   ok: true; stored: boolean; items: NativeItem[] | null;
   results: Array<{ entry_id: string; verdict: Verdict; checks: CheckResult[]; inputs?: Record<string, string>; evaluation_hash?: string }> | null;
@@ -32,6 +32,7 @@ export interface NativeReport {
 }
 
 export interface CheckedEntry {
+  conflict?: string;
   id: string; level: Level; path: string; kind: string; verdict: Verdict; one_line: string;
   checks: CheckResult[];
 }
@@ -376,6 +377,7 @@ export function formatCheck(report: CheckReport, root: string): string {
   for (const e of report.entries.filter(e => e.verdict !== "held").sort((a, b) => a.verdict.localeCompare(b.verdict))) {
     // 0.8 notes link symbols as [`name()`](mex://function:<hash>): show the name, not the hash.
     lines.push(`  ${MARK[e.verdict].padEnd(13)} ${e.id} [${e.level}] ${e.one_line.replace(/\[([^\]\n]*)\]\(mex:\/\/[^)\s]*\)/gu, "$1")}`);
+    if (e.conflict) lines.push(`      ${e.conflict}`);
     for (const c of e.checks.filter(c => c.status !== "pass" && c.reason)) lines.push(`      ${c.role} ${c.kind}: ${c.reason}`);
   }
   for (const kind of ["store", "conformance", "diff"] as const) {

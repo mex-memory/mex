@@ -70,12 +70,13 @@ type StageReport struct {
 
 // StageItem is one entry as the run left it.
 type StageItem struct {
-	ID      string `json:"id"`
-	Level   string `json:"level"`
-	Path    string `json:"path"`
-	Kind    string `json:"kind"`
-	Status  string `json:"status"`
-	Verdict string `json:"verdict"`
+	Conflict string `json:"conflict,omitempty"`
+	ID       string `json:"id"`
+	Level    string `json:"level"`
+	Path     string `json:"path"`
+	Kind     string `json:"kind"`
+	Status   string `json:"status"`
+	Verdict  string `json:"verdict"`
 	// EntryHash binds a consumer to the exact entry this evaluator parsed.
 	EntryHash           string   `json:"entry_hash"`
 	RuleEvidence        []string `json:"rule_evidence,omitempty"`
@@ -122,6 +123,7 @@ func RunStage(opts StageOptions) (StageReport, error) {
 		if ix, err := index.Open(opts.RecordDirectory, opts.ProjectID, opts.Checkout); err == nil {
 			defer ix.Close()
 			ev.UseIndex(ix)
+			ev.layers = &layerStage{deadline: opts.Deadline}
 			asOf = ix.AsOf()
 		}
 		// Calls relations read the code graph when the checkout has one.
@@ -195,6 +197,7 @@ func RunStage(opts StageOptions) (StageReport, error) {
 			continue
 		}
 		inputs := ev.inputsHash(l, asOf)
+		item.Conflict = ev.conflict(l.Entry).reason
 		var signal *rulechange.Signal
 		learned := item.Learned
 		if l.Level != Hint {
@@ -296,7 +299,7 @@ type checkoutCrossings struct {
 // rule change. Both the stage and live delivery use the original results
 // here, including the link observations that a file-only recheck lacks.
 func (x *checkoutCrossings) keeps(e *Entry, learned bool, res Result, signal *rulechange.Signal) bool {
-	if x.directory == "" || signal != nil || (res.Verdict != Broken && res.Verdict != Changed) || res.CompleteGone() {
+	if res.Conflict != "" || x.directory == "" || signal != nil || (res.Verdict != Broken && res.Verdict != Changed) || res.CompleteGone() {
 		return false
 	}
 	var files []string
@@ -372,7 +375,7 @@ func settle(res *Result, signal *rulechange.Signal, learned, modelHeld bool) {
 			readable = false
 		}
 	}
-	if modelHeld && readable && res.Verdict == Changed && !(signal != nil && signal.Pending) {
+	if modelHeld && readable && res.Conflict == "" && res.Verdict == Changed && !(signal != nil && signal.Pending) {
 		res.Verdict = Held
 		res.Label = "checked by model"
 	}
@@ -446,6 +449,9 @@ func ReadTouchesEntries(opts StageOptions) bool {
 		if l.Err != nil {
 			continue
 		}
+		if policyTouched(l.Entry, wanted) {
+			return true
+		}
 		if rel, err := filepath.Rel(opts.Checkout, l.Path); err == nil && wanted[filepath.ToSlash(rel)] {
 			return true
 		}
@@ -472,10 +478,20 @@ func ReadTouchesEntries(opts StageOptions) bool {
 
 // touches says whether an entry reads one of the changed paths, or is one.
 func touches(l Loaded, checkout string, changed map[string]bool) bool {
+	if policyTouched(l.Entry, changed) {
+		return true
+	}
 	if rel, err := filepath.Rel(checkout, l.Path); err == nil && changed[filepath.ToSlash(rel)] {
 		return true
 	}
 	for _, c := range l.Entry.Checks {
+		if c.Kind == "relation" && c.Target["query"] == "imports" {
+			for p := range changed {
+				if matchScope(str(c.Target, "from"), p) {
+					return true
+				}
+			}
+		}
 		if c.Kind == "pattern" || c.Kind == "symbol" || c.Kind == "scope" {
 			// A pattern's scope or a moved symbol can involve any file.
 			scope := str(c.Target, "scope")
@@ -571,14 +587,35 @@ func (ev *Evaluator) scopeInput(e *Entry, glob, asOf string) string {
 // index's snapshot when a check reads the index.
 func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 	lines := []string{"entry " + l.Hash}
+	// Only the conflict changes the key. Unrelated prose edits cannot
+	// invalidate every learned verdict or trigger a new paid confirmation.
+	if conflict := ev.conflict(l.Entry); conflict.reason != "" {
+		lines = append(lines, "counterevidence v1 "+conflict.file+" "+conflict.hash)
+	}
 	if l.Entry.directCall() != "" {
 		// Do not reuse a confirmation made before direct calls were checked.
 		lines = append(lines, "direct call evidence v1")
+	}
+	if l.Entry.headerCheck() {
+		lines = append(lines, "generated header v1")
+	}
+	for _, c := range l.Entry.Checks {
+		if ev.unindexedLayer(l.Entry, c) {
+			lines = append(lines, "unverified import scope "+l.Entry.Source.Ref)
+			break
+		}
+		if legacyScript(l.Entry, c) {
+			lines = append(lines, "legacy manifest v1")
+			break
+		}
 	}
 	// Previous builds rejected a notice on any final-newline change.
 	// Re-evaluate those entries on upgrade without flushing other verdicts.
 	if l.Entry.Kind == "rule" && l.Entry.Source.PackageNotice(l.Entry.ID) {
 		lines = append(lines, "package notice proof v2")
+	}
+	if len(workflowClaims(l.Entry)) > 0 {
+		lines = append(lines, "workflow package invocation v1")
 	}
 	// Invalidate pre-upgrade holds even when the changed selector, workflow
 	// or moved declaration was already present during the last evaluation.

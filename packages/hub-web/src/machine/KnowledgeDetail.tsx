@@ -459,6 +459,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                         {item.checks.length ? "Check now" : "Find checks"}
                       </Button>}
                       {item.checks.length > 0 && <p>Check now runs locally without using a model.</p>}
+                      {checked?.checkConflict && <p role="status">mex withheld this guidance because {checked.checkConflict}.</p>}
                       {checked?.checkNotSaved && <p>This result is shown here. mex couldn’t save it to the repo’s check history.</p>}
                     </DetailSection>}
                     <DetailSection narrow={narrow} title="History">

@@ -196,7 +196,8 @@ export function judgeCandidates(report: NativeReport, params: JudgeParams, home:
   for (const item of report.items ?? []) {
     if (ids.has(item.id)) duplicates.add(item.id);
     ids.add(item.id);
-    if (item.status !== "active" || item.level === "hint" || item.rule_evidence_pending || (item.verdict === "unknown" && !item.rule_evidence?.length)
+    // Re-reading the original evidence cannot overturn a live conflict.
+    if (item.status !== "active" || item.level === "hint" || item.conflict || item.rule_evidence_pending || (item.verdict === "unknown" && !item.rule_evidence?.length)
       || writer.setting(projectId, `knowledge.retired.${item.id}`) || writer.setting(projectId, learnedRefusalKey(item.id))) continue;
     const found = readCandidate(item, params.checkout, home, projectId);
     if (!found) continue;
@@ -208,6 +209,16 @@ export function judgeCandidates(report: NativeReport, params: JudgeParams, home:
     // Native acceptance already re-proved this exact model confirmation. It
     // needs no second paid check merely because complete checks also passed.
     if (spare && item.label === "checked by model") continue;
+    // A generated package recipe only names its script and, where needed,
+    // a workspace. An unrelated manifest edit is not an unresolved claim.
+    // Require live passes for every pinned input, including the selector.
+    const { mex } = found.entry;
+    if (spare && mex.kind === "recipe" && mex.source.producer === "setup-recipe"
+      && observation?.checks.length === mex.checks.length && observation.checks.every(c => c.status === "pass")
+      && mex.checks.some(c => c.kind === "command") && mex.checks.every(c =>
+        c.kind === "command" ? c.target.checkScript === true && /(?:^|\/)package\.json$/u.test(c.target.file)
+          && c.target.pointer?.startsWith("/scripts/") && c.saw.hash
+          : c.kind === "key" && c.target.pointer === "/name")) continue;
     if (spare && !found.entry.mex.checks.some(c => c.role === "complete"
       && !(c.kind === "quote" && isLearnedEntry(found.entry.mex)) && Object.entries(c.files).some(([file, baseline]) => {
       try { const current = readSource(params.checkout, file); return current === null || hash(current) !== baseline; } catch { return false; }

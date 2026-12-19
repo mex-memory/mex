@@ -71,9 +71,10 @@ func (r Result) CompleteGone() bool {
 
 // Result is one entry's verdict and why.
 type Result struct {
-	EntryID string        `json:"entry_id"`
-	Verdict string        `json:"verdict"`
-	Checks  []CheckResult `json:"checks"`
+	Conflict string        `json:"conflict,omitempty"`
+	EntryID  string        `json:"entry_id"`
+	Verdict  string        `json:"verdict"`
+	Checks   []CheckResult `json:"checks"`
 	// Inputs maps every file the evaluation read to its hash today
 	// ("missing" or "unreadable" when it couldn't be read).
 	Inputs         map[string]string `json:"inputs"`
@@ -83,6 +84,9 @@ type Result struct {
 
 // Evaluator evaluates entries against one checkout. It reads each file once.
 type Evaluator struct {
+	layers       *layerStage
+	policies     []policyText
+	conflicts    map[*Entry]counterEvidence
 	files        *files
 	scopeMissing map[string]bool
 	scopeFiles   map[string]Status
@@ -192,6 +196,11 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	// were weighted.
 	scriptsGone := len(e.Checks) > 0
 	legacyWorkflow := workflowWithoutSteps(e)
+	claims := workflowClaims(e)
+	unsupportedCI := len(claims) > 0 && !ev.supportsWorkflowClaims(e, claims)
+	if unsupportedCI {
+		raise(Changed)
+	}
 	learned := e.pinsSymbols()
 	for i, c := range e.Checks {
 		if ev.overdue() {
@@ -199,7 +208,15 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 			return res
 		}
 		var r CheckResult
-		if c.Kind == "symbol" && learned {
+		if e.headerCheck() {
+			if ev.headerMatches(e.Source.Ref, c) {
+				r = CheckResult{Status: Pass, Now: c.Saw["count"]}
+			} else if _, miss, ok := ev.readTarget(e.Source.Ref); !ok {
+				r = miss
+			} else {
+				r = CheckResult{Status: Fail, Reason: "the generated file marker no longer matches the header"}
+			}
+		} else if c.Kind == "symbol" && learned {
 			// A matching implementation under another name cannot vouch
 			// for prose naming this particular declaration.
 			r = ev.symbolCheck(c, true)
@@ -208,6 +225,10 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 			}
 		} else {
 			r = ev.runWithTriggers(c, e.When)
+		}
+		if r.Status == Pass && ev.unindexedLayer(e, c) {
+			r = CheckResult{Status: Floor, Reason: "the file index has not verified the current source directory"}
+			raise(Unknown)
 		}
 		r.Index, r.Kind, r.Role = i, c.Kind, c.Role
 		if c.Kind == "symbol" && r.Status == Fail {
@@ -219,11 +240,18 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 		if c.Kind != "legacy-grounding" && c.Kind != "fixture" {
 			r.FilesChanged = ev.floor(c, res.Inputs)
 		}
+		if r.Status == Pass && legacyScript(e, c) && (c.Files[str(c.Target, "file")] == "" || len(r.FilesChanged) > 0) {
+			r.Status, r.Reason = Floor, "the manifest changed before the original script could be verified"
+			raise(Changed)
+		}
 		// Older CI procedures only recorded the trigger and a local
 		// script. A changed workflow might have dropped the invocation.
 		// We cannot reconstruct the old steps from a file digest alone.
 		if legacyWorkflow && c.Kind == "key" && str(c.Target, "file") == e.Source.Ref && r.Status == Pass && len(r.FilesChanged) > 0 {
 			r.Status, r.Reason = Floor, "workflow changed since its commands were observed"
+		}
+		if unsupportedCI && r.Status == Pass && str(c.Target, "file") == e.Source.Ref && (c.Kind == "key" || legacyWorkflow) {
+			r.Status, r.Reason = Floor, "the workflow does not confirm the stated package command"
 		}
 		// A moved line range is stale even if the words still match. A
 		// learned locator must pass the same exact check during recall.
@@ -259,6 +287,10 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	}
 	if scriptsGone {
 		raise(Broken)
+	}
+	if evidence := ev.conflict(e); evidence.reason != "" {
+		res.Conflict = evidence.reason
+		raise(Changed)
 	}
 	res.Verdict = verdict
 	if ev.overdue() {
@@ -419,6 +451,21 @@ func (ev *Evaluator) key(c Check) CheckResult {
 
 func (e *Entry) pinsSymbols() bool {
 	return e.Source.Learned(e.ID) || entries.LearnedID(e.ID)
+}
+
+// An existence-only Setup check predates script hashes. It can be
+// upgraded only from the original bytes. A changed manifest cannot be
+// the source of both the new baseline and the proof that nothing changed.
+func legacyScript(e *Entry, c Check) bool {
+	if c.Kind != "command" || c.Target["checkScript"] != nil {
+		return false
+	}
+	setup := e.Kind == "recipe" && e.Source.Producer == "setup-recipe"
+	ci := e.Kind == "procedure" && e.Source.Type == "ci" && (e.Source.Producer == "code-facts" ||
+		(e.Source.Producer == "" && strings.HasPrefix(e.ID, "mx_fact") && c.Files[str(c.Target, "file")] != ""))
+	file, pointer := str(c.Target, "file"), str(c.Target, "pointer")
+	return (setup || ci) && (path.Base(file) == "package.json" && strings.HasPrefix(pointer, "/scripts/") ||
+		file == "tox.ini" && strings.HasSuffix(pointer, "/commands"))
 }
 
 // workflowWithoutSteps detects the legacy trigger-only workflow check.
