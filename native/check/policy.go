@@ -3,6 +3,8 @@ package check
 import (
 	"strings"
 	"unicode"
+
+	pathscope "github.com/mex-memory/mex/native/internal/scope"
 )
 
 // Limit authority discovery to repository-wide instruction locations. Never
@@ -21,6 +23,35 @@ func policyTouched(e *Entry, changed map[string]bool) bool {
 		}
 		for _, file := range policyFiles {
 			if changed[file] {
+				return true
+			}
+		}
+		// Counterevidence can live outside the files an entry's checks name.
+		// Each test parses the claim first, so other reviews stay untouched.
+		if e.Source.Type == "review" {
+			return behaviorTouched(e, changed) || exceptionTouched(e, changed) || propertyTouched(e, changed)
+		}
+	}
+	return false
+}
+
+// propertyTouched reports an edit to a file that could declare an exception
+// to a decorator claim, under the same path limits as propertyException.
+func propertyTouched(e *Entry, changed map[string]bool) bool {
+	claim, ok := parsePropertyClaim(e.OneLine)
+	if !ok {
+		return false
+	}
+	for _, c := range e.Checks {
+		if c.Kind != "scope" {
+			continue
+		}
+		inScope, err := pathscope.CompileGlob(str(c.Target, "glob"))
+		if err != nil {
+			continue
+		}
+		for file := range changed {
+			if languageOf(file) == langJS && inScope.MatchString(file) && namesEach(file, claim.subject) {
 				return true
 			}
 		}
@@ -181,6 +212,12 @@ func (ev *Evaluator) conflict(e *Entry) counterEvidence {
 	}
 	if result.file == "" && e.Source.Type == "review" {
 		result = ev.reviewConflict(e)
+	}
+	if result.file == "" && e.Source.Type == "review" {
+		result = ev.behaviorConflict(e)
+	}
+	if result.file == "" && e.Source.Type == "review" {
+		result = ev.exceptionConflict(e)
 	}
 	ev.conflicts[e] = result
 	return result

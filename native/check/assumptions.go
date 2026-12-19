@@ -13,6 +13,30 @@ var requiredFlag = lazy("\\b(?:behind|gated by|guarded by) (?:the (?:feature )?f
 var readPresence = lazy("(?i)\\b(?:treat|assume) `([a-z_$][a-z0-9_$]*)` (?:as |is )(?:always )?present\\b")
 var unsetFlag = lazy(`(?i)\bflag is (?:unset|missing|absent), (?:treat|consider) it (?:as )?(enabled|disabled)\b`)
 
+// A heading can identify a review but supply no evidence for the particular
+// guidance. Apply this only to a single heading with no subject in common,
+// never to ordinary prose or an entry with an independent implementation check.
+var reviewTitle = lazy(`^(?:#{1,6}\s+\S.*|\*\*[^*]+\*\*|__[^_]+__)$`)
+var temporarySubset = lazy(`(?i)\b(?:these|those)\b[^.!?]*\buntil\b`)
+var sunset = lazy(`(?i)\buntil\b`)
+
+func unsupportedReview(line, quote string) counterEvidence {
+	quote = strings.TrimSpace(quote)
+	if sunset().MatchString(line) && temporarySubset().MatchString(quote) && !temporarySubset().MatchString(line) {
+		return counterEvidence{"review", "subset", "the review limits temporary advice to a particular set, and the checks do not establish the broader rule"}
+	}
+	if strings.ContainsAny(quote, "\r\n") || !reviewTitle().MatchString(quote) {
+		return counterEvidence{}
+	}
+	terms := subjectWords(line)
+	for word := range subjectWords(quote) {
+		if terms[word] {
+			return counterEvidence{}
+		}
+	}
+	return counterEvidence{"review", "heading", "the review heading does not identify the subject of this guidance and there is no independent check"}
+}
+
 func (ev *Evaluator) reviewAssumptions(e *Entry) counterEvidence {
 	if pendingChange().MatchString(e.OneLine) {
 		// A local feature flag remaining off says nothing about issue state.
@@ -34,6 +58,9 @@ func (ev *Evaluator) reviewAssumptions(e *Entry) counterEvidence {
 		}
 	}
 	if weak {
+		if missing := unsupportedReview(e.OneLine, e.Source.Quote); missing.reason != "" {
+			return missing
+		}
 		if runtimeDefault().MatchString(e.OneLine) {
 			return counterEvidence{"review", "default", "the review has no implementation check for this default"}
 		}

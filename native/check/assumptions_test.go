@@ -52,6 +52,33 @@ func TestReviewAssumptionScope(t *testing.T) {
 	}
 }
 
+func TestReviewNeedsSupportForTheClaim(t *testing.T) {
+	for _, tc := range []struct {
+		line, quote string
+		weak        bool
+	}{
+		{"Convert dates to timestamps.", "**A regression in this PR**", true},
+		{"Convert dates to timestamps.", "## Incompatible output", true},
+		{"Convert dates to timestamps.", "**Preserve dates**", false},
+		{"Convert dates to timestamps.", "**A regression**\nUse epoch seconds.", false},
+		{"Convert dates to timestamps.", "The previous conversion still works.", false},
+		{"Keep new helpers private until approved.", "Keep these helpers private until approved.", true},
+		{"Keep these helpers private until approved.", "Keep these helpers private until approved.", false},
+		{"Keep new helpers private until approved.", "Keep all helpers private until approved.", false},
+		{"Keep helpers private.", "Keep those helpers private.", false},
+	} {
+		ev := evaluator(t, t.TempDir())
+		e := Entry{OneLine: tc.line, Source: entries.Source{Type: "review", Producer: "learn-deeper", Quote: tc.quote}, Checks: []Check{{Kind: "source"}, {Kind: "scope"}}}
+		if got := ev.reviewAssumptions(&e); (got.reason != "") != tc.weak {
+			t.Errorf("%q against %q: %+v", tc.line, tc.quote, got)
+		}
+		e.Checks = append(e.Checks, Check{Kind: "quote"})
+		if got := ev.reviewAssumptions(&e); got.reason != "" {
+			t.Errorf("independent check ignored: %+v", got)
+		}
+	}
+}
+
 func TestReviewedAssumptionInsideOneCurrentDefinition(t *testing.T) {
 	const field = "When reading a result, treat `status` as present."
 	const flag = "When the rollout flag is unset, treat it as enabled."

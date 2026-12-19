@@ -123,6 +123,142 @@ func TestReviewedImplementationCounterevidence(t *testing.T) {
 	}
 }
 
+func TestPolicyTouchedReviewDependencies(t *testing.T) {
+	const ci = "Keep randomized test runs in CI opt-in."
+	const property = "When a DTO has a `Buffer` property, annotate it with `@Exclude()`."
+	const once = "Perform the session-origin lookup once, not for existing conversations."
+	for _, tt := range []struct {
+		claim, scope, source, path string
+		want                       bool
+	}{
+		{ci, "tests/**", "review", ".github/workflows/test.yml", true},
+		{ci, "tests/**", "review", ".github/workflows/test.yaml", true},
+		{ci, "tests/**", "review", ".github/dependabot.yml", false},
+		{ci, "tests/**", "review", "docs/test.yml", false},
+		{ci, "tests/**", "docs", ".github/workflows/test.yml", false},
+		{ci, "tests/**", "person", ".github/workflows/test.yml", false},
+		{"Keep each test small.", "tests/**", "review", ".github/workflows/test.yml", false},
+		{property, "src/**", "review", "src/account/account.dto.ts", true},
+		{property, "src/**", "review", "src/account/account.service.ts", false},
+		{property, "src/**", "review", "src/account/account.dto.md", false},
+		{property, "src/**", "review", "lib/account/account.dto.ts", false},
+		{property, "src/**", "person", "src/account/account.dto.ts", false},
+		{once, "src/chat.ts", "review", "src/session-origin.ts", true},
+		{once, "src/chat.ts", "review", "lib/origin/session-origin.service.ts", true},
+		{once, "src/chat.ts", "review", "src/session.ts", false},
+		{once, "src/chat.ts", "review", "docs/session-origin.md", false},
+		{once, "src/chat.ts", "person", "src/session-origin.ts", false},
+		{"Keep handlers small.", "src/chat.ts", "review", "src/session-origin.ts", false},
+	} {
+		e := &Entry{OneLine: tt.claim, Source: entries.Source{Type: tt.source, Producer: "learn-deeper"},
+			Checks: []Check{{Kind: "scope", Role: Complete, Target: map[string]any{"glob": tt.scope}}}}
+		if got := policyTouched(e, map[string]bool{"unrelated.txt": true, tt.path: true}); got != tt.want {
+			t.Errorf("%s (%s) after %s: %v", tt.claim, tt.source, tt.path, got)
+		}
+	}
+}
+
+const delegatingCaller = `import { resolveOrigin } from './session-origin'
+export function handle(request, existingConversation) {
+  encode(request);
+  return resolveOrigin(request, existingConversation);
+}
+`
+
+const onceOnlyModule = `export async function resolveOrigin(request, existingConversation) {
+  if (existingConversation) return existingConversation.origin;
+  return lookup(request);
+}
+`
+
+const repeatingModule = `export async function resolveOrigin(request, existingConversation) {
+  // Re-check the origin on each later turn.
+  if (existingConversation && existingConversation.origin) return existingConversation.origin;
+  return lookup(request);
+}
+`
+
+func TestReviewConflictPrecedence(t *testing.T) {
+	const line = "Call `encode()` and perform the session-origin lookup once, not for existing conversations."
+	for _, tt := range []struct {
+		name, source     string
+		withdrawn, calls bool
+		want             string
+	}{
+		{"instructions come first", "review", true, false, "CONTRIBUTING.md"},
+		{"then the reviewed operation", "review", false, false, "src/chat.ts"},
+		{"then a deliberate exception", "review", false, true, "src/session-origin.ts"},
+		{"documentation is not a review", "docs", false, true, ""},
+		{"a person decides", "person", true, false, ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			root := t.TempDir()
+			caller := delegatingCaller
+			if !tt.calls {
+				caller = strings.Replace(caller, "  encode(request);\n", "", 1)
+			}
+			write(t, root, "src/chat.ts", caller)
+			write(t, root, "src/session-origin.ts", repeatingModule)
+			if tt.withdrawn {
+				write(t, root, "CONTRIBUTING.md", "- Withdrawn rule: "+line+"\n")
+			}
+			e := &Entry{OneLine: line, Source: entries.Source{Type: tt.source, Producer: "learn-deeper", Quote: "Please call `encode()` here"},
+				Checks: []Check{{Kind: "scope", Role: Complete, Target: map[string]any{"glob": "src/chat.ts"}}}}
+			if got := evaluator(t, root).conflict(e); got.file != tt.want || (got.reason != "") != (tt.want != "") {
+				t.Fatalf("want %q: %+v", tt.want, got)
+			}
+		})
+	}
+}
+
+// The delegated module is no target of the entry's checks. An edit to it must
+// still replace a stored verdict, including when the entry comes from cache.
+func TestDelegatedExceptionInvalidatesStoredVerdict(t *testing.T) {
+	root := t.TempDir()
+	const id = "mx_deepfedcba9876543210fedcba9876543210"
+	const module = "src/session-origin.ts"
+	write(t, root, "package.json", pkg)
+	write(t, root, "src/chat.ts", delegatingCaller)
+	write(t, root, module, onceOnlyModule)
+	teamEntry(t, root, id, record(t, root, "key", Complete, map[string]any{"file": "package.json", "pointer": "/scripts/test"}))
+	file := ".mex/learned/" + id + ".md"
+	data, err := os.ReadFile(root + "/" + file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, root, file, strings.NewReplacer("one_line: x", "one_line: 'Perform the session-origin lookup once, not for existing conversations.'",
+		"type: config", "type: review, producer: learn-deeper, quote: 'One lookup is enough'",
+		"  checks:\n", "  checks:\n    - {kind: scope, role: complete, target: {glob: src/chat.ts}, saw: {count: 1}, files: {}}\n").Replace(string(data)))
+	old := time.Now().Add(-time.Minute)
+	if err := os.Chtimes(root+"/"+file, old, old); err != nil {
+		t.Fatal(err)
+	}
+	opts := StageOptions{Checkout: root, RecordDirectory: t.TempDir(), ProjectID: "p", Store: &memoryStore{rows: map[string]localrecord.Verdict{}}}
+	run := func(want string, reused int) {
+		t.Helper()
+		r, err := RunStage(opts)
+		if err != nil || len(r.Items) != 1 || r.Items[0].Verdict != want || r.Reused != reused || (r.Items[0].Conflict != "") != (want == Changed) {
+			t.Fatalf("want %s, reused %d: %+v %v", want, reused, r, err)
+		}
+	}
+	// Without a file index, the scope alone is unknown.
+	run(Unknown, 0)
+	run(Unknown, 1)
+	opts.Paths = []string{"src/unrelated.ts"}
+	if ReadTouchesEntries(opts) {
+		t.Fatal("an unrelated file rechecks the entry")
+	}
+	opts.Paths = []string{module}
+	if !ReadTouchesEntries(opts) {
+		t.Fatal("the delegated module was skipped")
+	}
+	write(t, root, module, repeatingModule)
+	run(Changed, 0)
+	run(Changed, 1)
+	write(t, root, module, onceOnlyModule)
+	run(Unknown, 0)
+}
+
 func TestLegacyScriptBeforeUpgrade(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "package.json", `{"scripts":{"build":"compiler"}}`)
