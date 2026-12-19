@@ -15,7 +15,7 @@ import { runGit } from "../../git-run.js";
 import type { Proposal, ProposedCheck } from "../../knowledge/gate.js";
 import type { EntryCheck } from "../../knowledge/entry.js";
 import type { RuleScan } from "../../knowledge/rule-files.js";
-import { primaryTestRecipe, type RecipesFile } from "../recipes/index.js";
+import { primaryTestRecipe, recipeChecks, type RecipesFile } from "../recipes/index.js";
 import type { CodeFactsFile } from "../history/job.js";
 import { preciseName } from "../history/entries.js";
 import { HAND_EDITS_FINE, type GapType } from "./answers.js";
@@ -156,7 +156,7 @@ function testCommands(input: GapInput): Gap[] {
       text: `${also ? "Tests also" : "Tests"}${pkg ? ` in ${pkg}` : ""}: ${code(r.command)}`,
       source: personSource(date, question, answer),
       anchors: { scope: [pkg ? `${pkg}/**` : "**"] },
-      checks: [{ kind: "command", role: "complete", target: { run: r.command, file: r.origin[0]!.file, pointer: r.origin[0]!.pointer } }],
+      checks: recipeChecks(r),
     });
     const suggested = priority(one) > priority(two) ? "1" : priority(two) > priority(one) ? "2" : undefined;
     out.push({

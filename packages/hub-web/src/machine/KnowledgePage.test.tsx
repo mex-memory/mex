@@ -173,11 +173,11 @@ describe("Knowledge fixtures", () => {
     await user.click(await screen.findByRole("button", { name: "Code changed 3" }));
     expect(params().get("status")).toBe("code-changed");
     expect(list().getAllByRole("link")).toHaveLength(3);
-    expect(screen.getByText(/Review the source to see if the guidance still applies/)).toBeVisible();
+    expect(screen.getByText(/mex will recheck eligible items in the background/)).toBeVisible();
     const status = screen.getByRole("combobox", { name: "Status" });
     await user.selectOptions(status, "not-checked");
     expect(list().getAllByRole("link")).toHaveLength(4);
-    expect(screen.getByText(/Open the item to run it/)).toBeVisible();
+    expect(screen.getByText(/no conclusive result yet/)).toBeVisible();
     await user.selectOptions(status, "no-check");
     expect(list().getAllByRole("link")).toHaveLength(5);
     expect(screen.getByText(/Review it yourself when the code changes/)).toBeVisible();
@@ -632,8 +632,8 @@ describe("Live Knowledge", () => {
     const { user } = renderLive((url, init) => {
       if (init?.method === "POST") {
         expect(JSON.parse(String(init.body))).toMatchObject({ expectedRevision: note.revision });
-        note = { ...note, revision: "b".repeat(64), status: "upToDate", checkSummary: { status: "upToDate", checkedAt: time },
-          checks: [{ kind: "scope", target: "src/jsx/**", result: null, checkedAt: null }] };
+        note = { ...note, revision: "b".repeat(64), status: "limited", checkSummary: { status: "limited", checkedAt: time },
+          checks: [{ exact: false, kind: "scope", target: "src/jsx/**", result: null, checkedAt: null }] };
       }
       return url.pathname.includes("/items/") ? Response.json(note) : livePage([note]);
     });
@@ -647,6 +647,8 @@ describe("Live Knowledge", () => {
     await user.click(panel.getByRole("button", { name: "Find checks" }));
     expect(await panel.findByText(/only checks whether files match this path/)).toBeVisible();
     expect(panel.getByText("src/jsx/**")).toBeVisible();
+    expect(panel.getAllByText("Limited check").length).toBeGreaterThan(0);
+    expect(panel.getByText(/runs locally without using a model/)).toBeVisible();
     expect(panel.getByRole("button", { name: "Check now" })).toBeVisible();
     expect(panel.queryByRole("button", { name: "Find checks" })).toBeNull();
   });

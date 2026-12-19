@@ -73,7 +73,7 @@ interface KnowledgeView {
   fetching?: boolean;
 }
 
-const emptyCounts = (): KnowledgeStatusCounts => ({ upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 });
+const emptyCounts = (): KnowledgeStatusCounts => ({ upToDate: 0, limited: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 });
 
 interface FilterOption {
   value: string;
@@ -84,7 +84,7 @@ interface FilterOption {
 
 const kindOptions = Object.entries(kindLabels).map(([value, label]) => ({ value, label }));
 const audienceOptions = Object.entries(audienceLabels).filter(([value]) => value !== "hint").map(([value, label]) => ({ value, label }));
-const statusSymbols = { upToDate: "✓", codeChanged: "⚠", outOfDate: "⊗", notChecked: "◌", noCheck: "—" };
+const statusSymbols = { upToDate: "✓", limited: "◐", codeChanged: "⚠", outOfDate: "⊗", notChecked: "◌", noCheck: "—" };
 const sourceOptions = Object.entries(knowledgeSourceLabels).map(([value, label]) => ({ value, label }));
 const statusOptions: readonly FilterOption[] = [
   ...knowledgeStatuses.map(({ key, slug, label }) => ({
@@ -175,7 +175,7 @@ function KnowledgeRow({ item, href, repo, active }: { item: KnowledgeItem; href:
         <Link aria-current={active ? "page" : undefined} className={styles.itemLink} data-item-key={item.key} to={href}><CodeText text={item.oneLine} /></Link>
         <div className={styles.itemMeta}>
           {knowledgeSourceLabels[origin]}{repo && <> · {repo}</>}
-          {item.trial && <span className={styles.trialTag}>{item.status === "upToDate" ? "Live" : "Temporary"}</span>}
+          {item.trial && <span className={styles.trialTag}>{item.status === "upToDate" || item.status === "limited" ? "Live" : "Temporary"}</span>}
         </div>
       </td>
       <td><KnowledgeStatusLabel className={styles.status} status={item.proposal ? "proposed" : item.status} /></td>

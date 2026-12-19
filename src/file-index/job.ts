@@ -56,13 +56,10 @@ registerJobKind<IndexJobParams, { builds: number }>({
       if (params.setup && setupDiskFull(error)) return { checkpoint: checkpoint ?? { builds: 0 }, wait: DISK_FULL, hold: "soon", until: Date.now() + 5_000 };
       throw error;
     }
-    // Deep analysis can finish before the first index (including a build
-    // already queued by the user) or a full recount of learned patterns.
-    // Re-evaluate with those inputs, without scanning on incremental refreshes.
-    if ((result.firstBuild || params.full) && writer.db.prepare(`SELECT 1 FROM jobs
-      WHERE project_id=? AND kind IN ('learn-deeper','learn-deeper-weekly') AND state IN ('done','done with gaps')
-        AND results>0 AND json_extract(params,'$.checkout')=? LIMIT 1`).get(job.project_id, params.checkout)) {
-      await refreshKnowledgeChecks(writer, job.project_id!, params.checkout, signal);
+    // Also cover changes made outside a session, including deleted paths.
+    // An unchanged incremental refresh needs no extra evaluator pass.
+    if (result.inputsChanged || params.full) {
+      await refreshKnowledgeChecks(writer, job.project_id!, params.checkout, signal, result.firstBuild || params.full ? "force" : "incremental");
     }
     const gaps = Object.values(result.notIndexed).reduce((sum, count) => sum + (count ?? 0), 0);
     const reasons = Object.entries(result.notIndexed).map(([reason, count]) =>

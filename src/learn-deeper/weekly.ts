@@ -137,7 +137,7 @@ export async function sweepExpiredTrials({ writer, job }: BatchContext, plan: Le
           if (status !== "active" || !isLearnedEntry(entry.mex) || !source.label?.startsWith(LEARNED_TRIAL_LABEL)
             || now - Date.parse(created) < UNANCHORED_MAX_MS || !unanchored(entry) || tombstone(writer, project, id)) continue;
           // A version-pinned broad rule is never given, so it never had its trial.
-          if (!when?.length && broadScope(scope) && versionPinned(practiceClaim(entry))) continue;
+          if (!when?.length && broadScope(scope) && versionPinned(practiceClaim(entry), scope)) continue;
           if (hooks?.get("SELECT 1 FROM deliveries WHERE project_id=? AND entry_id=? AND action='given' LIMIT 1", project, id)) continue;
           expired.push({ id, created, entryHash: sourceDigest(raw) });
         }

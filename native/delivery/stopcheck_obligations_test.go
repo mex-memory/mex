@@ -68,6 +68,9 @@ func runObligationCases(t *testing.T, commands []string, cases []obligationCase,
 			if r.Decision != contract.Deny {
 				t.Fatalf("not sent back for %v: %+v", c.asks, r)
 			}
+			if strings.Contains(r.Reason, "CI runs") || !strings.Contains(r.Reason, "local CI check") {
+				t.Fatalf("expected local instructions without claiming the exact CI invocation:\n%s", r.Reason)
+			}
 			for _, want := range c.asks {
 				if !strings.Contains(r.Reason, "`"+want+"`") {
 					t.Fatalf("reason lacks %q:\n%s", want, r.Reason)

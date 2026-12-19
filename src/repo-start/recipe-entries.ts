@@ -1,8 +1,8 @@
-import type { KnowledgeEntry } from "../knowledge/entry.js";
+import type { EntryCheck, KnowledgeEntry } from "../knowledge/entry.js";
 import { producerEntryId } from "../knowledge/producers.js";
 import { nativeBinary } from "../knowledge/check.js";
 import { MAX_SETUP_RECIPES, refreshSetupRecipes, type KnowledgeOptions } from "../knowledge/store.js";
-import { primaryTestRecipe, type Recipe, type RecipesFile } from "./recipes/index.js";
+import { primaryTestRecipe, recipeChecks, type Recipe, type RecipesFile } from "./recipes/index.js";
 import { knowledgeProject } from "../knowledge/context.js";
 import { answeredTestCommands } from "./questions/answers.js";
 
@@ -46,9 +46,9 @@ export function saveSetupRecipes(file: RecipesFile, options: KnowledgeOptions): 
   for (const recipe of selected) {
     const origin = recipe.origin[0];
     if (!origin) continue;
-    const check = { kind: "command" as const, role: "complete" as const, target: {
-      run: recipe.command, file: origin.file, pointer: origin.pointer,
-    }, saw: { exists: true }, files: {} };
+    const [command, ...selectors] = recipeChecks(recipe);
+    if (!command.saw) continue;
+    const checks: EntryCheck[] = [{ ...command, saw: command.saw, files: {} }, ...selectors.map(selector => ({ ...selector, files: {} }))];
     const first = file.build_order[0];
     const firstName = file.packages.find(pkg => pkg.path === first)?.name ?? first;
     const order = recipe.package === "" && recipe.purpose === "build" && first !== undefined && file.build_order.length > 1
@@ -56,7 +56,7 @@ export function saveSetupRecipes(file: RecipesFile, options: KnowledgeOptions): 
     const text = `${VERBS[recipe.purpose]}${recipe.package ? ` in ${recipe.package}` : ""}: \`${recipe.command}\`${order}`;
     entries.push({ mex: {
       id: setupRecipeId(recipe.package, recipe.purpose), kind: "recipe", scope: [recipe.package ? `${recipe.package}/**` : "**"],
-      source: { type: "config", ref: origin.file }, evidence: "docs", one_line: text, checks: [check], status: "active",
+      source: { type: "config", ref: origin.file }, evidence: "docs", one_line: text, checks, status: "active",
       created: file.scanned_at.slice(0, 10),
     }, text });
   }

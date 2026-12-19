@@ -157,7 +157,7 @@ describe("Knowledge snapshot", () => {
     const { rows } = result;
     expect(result.partial).toBeUndefined();
     expect(rows.size).toBe(4);
-    expect(rows.get(key(repo, "onlyYou", "mx_personal"))).toMatchObject({ status: "upToDate", scope: ["apps/api/**", "tests/**"], revision: /^[\da-f]{64}$/u });
+    expect(rows.get(key(repo, "onlyYou", "mx_personal"))).toMatchObject({ status: "limited", scope: ["apps/api/**", "tests/**"], revision: /^[\da-f]{64}$/u });
     const personal = rows.get(key(repo, "onlyYou", "mx_personal"))!;
     expect(personal.search).toContain(" hidden search tail api boundaries ");
     expect(personal).not.toHaveProperty("text");
@@ -253,7 +253,7 @@ describe("Knowledge list", () => {
 
     const saved = await page();
     expect(saved.total).toBe(3);
-    expect(saved.counts.status).toEqual({ noCheck: 2, notChecked: 1, upToDate: 0, codeChanged: 0, outOfDate: 0 });
+    expect(saved.counts.status).toEqual({ noCheck: 2, notChecked: 1, upToDate: 0, limited: 0, codeChanged: 0, outOfDate: 0 });
     expect((await page("?status=noCheck")).items.map(item => item.id).sort()).toEqual(["mx_personal", "mx_sharedrule"]);
     expect((await page("?status=no-check&audience=team")).items).toMatchObject([{ id: "mx_sharedrule", status: "noCheck" }]);
     expect((await page("?status=notChecked")).items).toMatchObject([{ id: "mx_firstcheck", status: "notChecked" }]);
@@ -283,7 +283,7 @@ describe("Knowledge list", () => {
 
     const pending = await page("?status=notChecked");
     expect(pending.items.map(item => item.id).sort()).toEqual(["mx_changedfile", "mx_newclaim"]);
-    expect(pending.counts.status).toEqual({ upToDate: 1, notChecked: 2, noCheck: 0, codeChanged: 0, outOfDate: 0 });
+    expect(pending.counts.status).toEqual({ upToDate: 0, limited: 1, notChecked: 2, noCheck: 0, codeChanged: 0, outOfDate: 0 });
     const groups = MachineKnowledgeLandingSchema.parse(await (await get("/landing")).json()).groups;
     expect(groups.byKind[0].statusCounts).toEqual(pending.counts.status);
     for (const item of pending.items) {
@@ -292,7 +292,7 @@ describe("Knowledge list", () => {
         checkSummary: { status: "notChecked", checkedAt: null } });
     }
     expect(await detail(repo, "onlyYou", "mx_sameinstant")).toMatchObject({
-      status: "upToDate", checkSummary: { status: "upToDate", checkedAt: at(-DAY) },
+      status: "limited", checkSummary: { status: "limited", checkedAt: at(-DAY) },
     });
   });
 
@@ -309,7 +309,7 @@ describe("Knowledge list", () => {
     const result = await page(query);
     expect(result.items.map(({ id }) => id)).toEqual(["mx_personal"]);
     expect(result.counts).toEqual({
-      status: { upToDate: 0, codeChanged: 1, outOfDate: 0, notChecked: 0, noCheck: 1 },
+      status: { upToDate: 0, limited: 0, codeChanged: 1, outOfDate: 0, notChecked: 0, noCheck: 1 },
       kind: { rule: 1, fact: 1 }, audience: { onlyYou: 1, team: 1 },
     });
     expect((await page(`?repo=${repo.id}&audience=team`)).items.map(({ id }) => id)).toEqual(["mx_teamrule"]);
@@ -442,7 +442,7 @@ describe("Knowledge detail", () => {
     }));
     const result = await detail(repo, "onlyYou", id);
     expect(result).toMatchObject({
-      oneLine: "A scoped note", text: PRIVATE, evidence: PRIVATE, checkSummary: { status: "upToDate", checkedAt: at(-DAY) },
+      oneLine: "A scoped note", text: PRIVATE, evidence: PRIVATE, checkSummary: { status: "limited", checkedAt: at(-DAY) },
       checks: [{ kind: "section", target: "Install in README.md", result: null }, { kind: "source", target: "docs/setup.md", result: null }],
       source: { type: "note", edited: true }, useCount30Days: 1,
       history: [{ type: "added" }, { type: "edited" }, { type: "learned" }, { type: "evidence", at: "2026-11-20T00:00:00.000Z" }, { type: "model-check", outcome: "still true" }],
@@ -453,13 +453,13 @@ describe("Knowledge detail", () => {
 
   it("reads older counts and preserves saved summaries even when individual results were omitted", async () => {
     const counts = { upToDate: 1, notChecked: 0, codeChanged: 0, outOfDate: 0 };
-    expect(MachineKnowledgeStatusCountsSchema.parse(counts)).toEqual({ ...counts, noCheck: 0 });
+    expect(MachineKnowledgeStatusCountsSchema.parse(counts)).toEqual({ ...counts, limited: 0, noCheck: 0 });
     const repo = project("legacy");
     save(repo, "onlyYou", entry("mx_legacy", "Track README", { checks: recordedChecks() }));
     verdict(repo, "mx_legacy", "held");
     const oldDetail = { ...await detail(repo, "onlyYou", "mx_legacy"), checks: [] };
     expect(MachineKnowledgeDetailSchema.parse(oldDetail)).toMatchObject({
-      status: "upToDate", checks: [], checkSummary: { status: "upToDate", checkedAt: at(-DAY) },
+      status: "limited", checks: [], checkSummary: { status: "limited", checkedAt: at(-DAY) },
     });
   });
 
@@ -1106,3 +1106,62 @@ it("counts what a brief leaves for later and holds back in items, never tokens",
   expect(briefCounts({ items: [item("mx_inbrief1")], lane: [] }, taken, repo.id)).toEqual({ included: 1, later: 2, heldBack: 1 });
   expect(briefCounts({ items: [item("mx_inbrief1")] }, undefined, repo.id)).toEqual({ included: 1 });
 });
+
+it("Check now distinguishes a matching reference from a checked value without scheduling a judge", async () => {
+  const repo = project("verify", true);
+  const file = "config.json", absolute = join(repo.path, file);
+  const raw = '{"port":3000}';
+  writeFileSync(absolute, raw);
+  const scope = { kind: "scope", role: "complete", target: { glob: file }, saw: { count: 1 }, files: {} } as const;
+  const key = { kind: "key", role: "complete", target: { file, pointer: "/port" }, saw: { value: 3000 }, files: { [file]: hash(raw) } } as const;
+  save(repo, "onlyYou", entry("mx_checked", "Use port 3000.", { kind: "fact", checks: [key] }));
+  save(repo, "onlyYou", entry("mx_limited", "Use the config file.", { checks: [
+    { kind: "source", role: "supporting", target: { file }, saw: { hash: hash(raw) }, files: { [file]: hash(raw) } },
+  ] }));
+  const learned = "mx_deepabcdef0123456789abcdef0123456789";
+  save(repo, "onlyYou", entry(learned, "Use the config file for ports.", {
+    source: { type: "review", producer: "learn-deeper", ref: "https://github.com/acme/api/pull/32", quote: "Use the config file for ports." },
+    checks: [scope],
+  }));
+  save(repo, "onlyYou", entry("mx_onlyscope", "Prefer explicit configuration.", { checks: [scope] }));
+  save(repo, "onlyYou", entry("mx_marker", "Avoid the experimental flag.", { checks: [scope,
+    { kind: "pattern", role: "supporting", target: { scope: file, pattern: "--experimental", match: "literal", expect: "exact" },
+      saw: { count: 0 }, files: { [file]: hash(raw) } },
+  ] }));
+  env.MEX_HOOK_BINARY = await behaviorHookBinary(base);
+  try {
+    const run = async (id: string) => {
+      const current = await detail(repo, "onlyYou", id);
+      const reply = await post(itemPath(repo, "onlyYou", id) + "/check", { expectedRevision: current.revision });
+      const data = await reply.json();
+      expect(reply.status, JSON.stringify(data)).toBe(200);
+      return MachineKnowledgeDetailSchema.parse(data);
+    };
+    writeFileSync(join(repo.path, "AGENTS.md"), "Revoked rule: Use the config file for ports.\n");
+    expect(await run(learned)).toMatchObject({ status: "codeChanged", checkConflict: expect.stringContaining("AGENTS.md") });
+    writeFileSync(join(repo.path, "AGENTS.md"), "");
+    expect((await run(learned)).checkConflict).toBeUndefined();
+    expect(await run("mx_checked")).toMatchObject({ status: "upToDate", checks: [{ exact: true, result: "held" }] });
+    expect(await run("mx_limited")).toMatchObject({ status: "limited", checks: [{ exact: false, result: "held" }] });
+    // A file on disk cannot establish indexed scope membership on its own.
+    expect(await run("mx_marker")).toMatchObject({ status: "notChecked" });
+    git(repo.path, "add", file);
+    git(repo.path, "commit", "-m", "Track the test config");
+    const { buildIndex } = await import("../../../file-index/build.js");
+    const { indexDirectory } = await import("../../../file-index/store.js");
+    const recordDirectory = writer.location.directory;
+    mkdirSync(indexDirectory(recordDirectory, repo.id), { recursive: true });
+    await buildIndex({ root: repo.path, projectId: repo.id, recordDirectory, workers: 0 });
+    expect(await run("mx_marker")).toMatchObject({ status: "limited" });
+    writeFileSync(absolute, '{"port":3001}');
+    expect(await run("mx_checked")).toMatchObject({ status: "outOfDate", checks: [{ result: "broken" }] });
+    expect(await run("mx_limited")).toMatchObject({ status: "codeChanged", checks: [{ result: "changed" }] });
+    expect(await run("mx_marker")).toMatchObject({ status: "limited" });
+    writeFileSync(absolute, '{"port":3001,"flag":"--experimental"}');
+    expect(await run("mx_marker")).toMatchObject({ status: "codeChanged" });
+    writeFileSync(absolute, raw);
+    expect(await run("mx_marker")).toMatchObject({ status: "limited" });
+    expect(writer.db.prepare("SELECT 1 FROM jobs WHERE kind='judge' LIMIT 1").get()).toBeUndefined();
+    expect((await detail(repo, "onlyYou", "mx_onlyscope")).status).not.toBe("upToDate");
+  } finally { delete env.MEX_HOOK_BINARY; }
+}, 120_000);

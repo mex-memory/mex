@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { EntryIdSchema, isLearnedEntry, KnowledgeError, type KnowledgeEntry } from "./entry.js";
+import { EntryIdSchema, isLearnedEntry, supportingLiteral, KnowledgeError, type KnowledgeEntry } from "./entry.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { recordVerified } from "./gate.js";
 import { openHooksReadOnly, openRecord, type RecordReader, type RecordWriter } from "../record/index.js";
@@ -88,9 +88,10 @@ export function upkeepAction(action: "restore" | "verify", id: string, options: 
 export function unanchored(entry: KnowledgeEntry): boolean {
   return !entry.mex.checks.some(check => {
     switch (check.kind) {
-      case "fixture": case "pattern": case "symbol": case "quote": case "until": case "key": case "value": case "command": case "section": case "relation": return true;
+      case "pattern": return !supportingLiteral(check);
+      case "fixture": case "symbol": case "quote": case "until": case "key": case "value": case "command": case "section": case "relation": return true;
       case "source": return "file" in check.target;
-      case "scope": return check.target.glob !== "**";
+      case "scope": return false; // Matching a path says nothing about a rule’s continued validity.
       default: return false;
     }
   });

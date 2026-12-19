@@ -96,6 +96,17 @@ it("restores full labelled delivery for a fresh still-true judgment and expires 
     expect(directProbe().form).toBe("withheld");expect((await verdict()).verdict).toBe("changed");
     expect(directProbe().form).toBe("pointer");
     await refreshIndex();
+    // The exact evidence and outline are restored. An index timestamp is
+    // not fresh evidence and must not require another paid confirmation.
+    expect(await verdict()).toMatchObject({verdict:"held",label:"checked by model"});
+    expect(directProbe()).toMatchObject({form:"full",verdict:"held"});
+    expect(writer.setting(projectId,key)).toBe(raw);
+    expect(model).toHaveBeenCalledTimes(1);
+    // A real change to the confirmed file still needs another judgement,
+    // even when the value check and the parsed symbol continue to pass.
+    writeFileSync(source,"export const timeout = 30; // new evidence\n");
+    await refreshIndex();
+    expect(directProbe().form).toBe("pointer");
     expect((await verdict()).verdict).toBe("changed");
     expect((await runJudgeSync({home,projectPath:root},{available:()=>true,write:()=>{}}))?.state).toBe("done");
     expect(model).toHaveBeenCalledTimes(2);raw=writer.setting(projectId,key)!;
@@ -112,8 +123,13 @@ it("restores full labelled delivery for a fresh still-true judgment and expires 
       .run(projectId,id,saved.inputs_hash,saved.result,saved.at);
     expect((await verdict()).verdict).toBe("held");
     writeFileSync(join(root,"unrelated.ts"),"export const other = 1;\n");await refreshIndex();
-    expect(directProbe()).toMatchObject({form:"pointer",verdict:"changed"});
-    expect((await verdict()).verdict).toBe("changed");
+    expect(directProbe()).toMatchObject({form:"full",verdict:"held"});
+    expect(await verdict()).toMatchObject({verdict:"held",label:"checked by model"});
+    expect(model).toHaveBeenCalledTimes(2);
+    // A changed dependency must still invalidate the confirmation after a rebuild.
+    writeFileSync(source,"export const timeout = 60;\n");await refreshIndex();
+    expect(directProbe().form).not.toBe("full");
+    expect((await verdict()).verdict).toBe("broken");
   } finally { writer.close(); }
 });
 

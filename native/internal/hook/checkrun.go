@@ -19,11 +19,13 @@ type checkRequest struct {
 	MexHome         string `json:"mex_home"`
 	RecordDirectory string `json:"record_directory"`
 	// Store writes the verdicts to hooks.db; off in CI and for --diff.
-	Store    bool           `json:"store"`
-	TeamOnly bool           `json:"team_only"`
-	Kind     string         `json:"kind"`
-	Role     string         `json:"role"`
-	Target   map[string]any `json:"target"`
+	// Only periodic maintenance may reuse checks with identical current inputs.
+	Incremental bool           `json:"incremental"`
+	Store       bool           `json:"store"`
+	TeamOnly    bool           `json:"team_only"`
+	Kind        string         `json:"kind"`
+	Role        string         `json:"role"`
+	Target      map[string]any `json:"target"`
 	// Items are the checks a record-batch writes, each against today's code.
 	Items []recordItem       `json:"items"`
 	Entry string             `json:"entry"`
@@ -82,7 +84,7 @@ func checkRun(stdin io.Reader, stdout io.Writer) int {
 	case "evaluate":
 		opts := check.StageOptions{
 			Checkout: req.Checkout, ProjectID: req.ProjectID, MexHome: req.MexHome,
-			RecordDirectory: req.RecordDirectory, Force: true, TeamOnly: req.TeamOnly, Explicit: true,
+			RecordDirectory: req.RecordDirectory, Force: !req.Incremental, TeamOnly: req.TeamOnly, Explicit: true,
 		}
 		if req.Store && req.RecordDirectory != "" && req.ProjectID != "" {
 			// Storing is best effort: a store that can't be opened answers

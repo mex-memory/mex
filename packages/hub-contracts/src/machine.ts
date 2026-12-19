@@ -63,9 +63,11 @@ const isoTimeSchema = z.string().datetime({ offset: true });
 
 export const MachineKnowledgeKindSchema = z.enum(["rule", "recipe", "decision", "pitfall", "procedure", "fact", "hint"]);
 export const MachineKnowledgeAudienceSchema = z.enum(["onlyYou", "team", "hint"]);
-export const MachineKnowledgeStatusSchema = z.enum(["upToDate", "codeChanged", "outOfDate", "notChecked", "noCheck"]);
+/** `limited`: every check held, but none compares the claim's own value or count, so the result is a signal. */
+export const MachineKnowledgeStatusSchema = z.enum(["upToDate", "limited", "codeChanged", "outOfDate", "notChecked", "noCheck"]);
 export const MachineKnowledgeStatusCountsSchema = z.object({
   upToDate: countSchema,
+  limited: countSchema.default(0),
   codeChanged: countSchema,
   outOfDate: countSchema,
   notChecked: countSchema,
@@ -157,11 +159,14 @@ export const MachineKnowledgeDetailSchema = MachineKnowledgeItemSchema.merge(kno
   sourceUrl: z.string().url().startsWith("https://").optional(),
   trialWrong: z.boolean().optional(),
   checkNotSaved: z.boolean().optional(),
+  checkConflict: z.string().min(1).max(1024).optional(),
   checks: z.array(z.object({
     kind: z.enum(["key", "command", "section", "source", "value", "symbol", "legacy-grounding", "pattern", "relation", "scope", "until", "quote", "fixture"]),
     target: z.string().min(1).max(2048),
     result: z.enum(["held", "changed", "broken"]).nullable(),
     checkedAt: isoTimeSchema.nullable(),
+    /** A complete check of the claim's own value or count. Absent from older listeners. */
+    exact: z.boolean().optional(),
   })).max(32),
   checkSummary: z.object({ status: MachineKnowledgeStatusSchema, checkedAt: isoTimeSchema.nullable() }).optional(),
   useCount30Days: countSchema,

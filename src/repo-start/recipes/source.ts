@@ -17,7 +17,7 @@ export interface Origin { file: string; pointer: string; }
 export interface PlannedCheck {
   kind: "key" | "command";
   role: "complete" | "supporting";
-  target: { file: string; pointer: string; run?: string };
+  target: { file: string; pointer: string; run?: string; checkScript?: true };
 }
 /** One reader's find, before CI and config finds are merged. */
 export interface Found {

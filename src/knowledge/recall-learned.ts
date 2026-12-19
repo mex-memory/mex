@@ -8,7 +8,7 @@ import { openRecordReadOnly } from "../record/index.js";
 import { cachedVerdicts, nativeBinary, runNative, type CheckResult, type Verdict } from "./check.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { KnowledgeError } from "./contract.js";
-import type { KnowledgeEntry } from "./entry.js";
+import { reviewGuidanceOnly, type KnowledgeEntry } from "./entry.js";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { practiceDelivery, practiceLine, versionPinned } from "../learn-deeper/practice.js";
 import { hasSecret } from "./gates.js";
@@ -106,7 +106,7 @@ export function describeLearnedRecall(item: StoredEntry, options: KnowledgeOptio
   const mex: KnowledgeEntry["mex"] & { fix?: Fix } = item.entry.mex;
   const label = mex.source.label ? `${item.label} ${mex.source.label}` : item.label;
   const broadScope = learnedScopeClassifier({ checkout: project.root, projectId: project.projectId, recordDirectory: project.location.directory });
-  const canStart = !isPackageNotice(item.entry) && !mex.when?.some(trigger => trigger.type !== "hand-in") && !versionPinned(mex.one_line)
+  const canStart = !isPackageNotice(item.entry) && !mex.when?.some(trigger => trigger.type !== "hand-in") && !versionPinned(mex.one_line, mex.scope)
     && mex.practice?.verdict !== "not-followed" && broadScope(mex.scope);
   const result = { id, level: item.level, label, verdict,
     ...(canStart ? { deliveryReason: BROAD_LEARNED_REASON } : {}) };
@@ -138,10 +138,11 @@ export function describeLearnedRecall(item: StoredEntry, options: KnowledgeOptio
   if (mex.practice?.verdict === "not-followed") {
     return { ...result, action: "withheld", message: `Withheld. The team's recent pull requests do not follow this.${evidence ? " " + evidence : ""}` };
   }
-  if (practiceDelivery(mex.practice, practiceClaim(item.entry)) === "nowhere") {
+  if (practiceDelivery(mex.practice, practiceClaim(item.entry), mex.scope) === "nowhere") {
     return { ...result, action: "withheld", message: "Withheld. A specific release or version needs confirmation from recent pull requests." };
   }
-  return { ...result, action: "given", message: `Current checks hold.${evidence ? " " + evidence : ""}${boundary}`,
+  const status = reviewGuidanceOnly(item.entry) ? "Review guidance. Current behavior is unverified." : "Current checks hold.";
+  return { ...result, action: "given", message: `${status}${evidence ? " " + evidence : ""}${boundary}`,
     claim: mex.one_line, why: item.entry.text, ...(mex.fix ? { fix: mex.fix } : {}),
     ...(item.level === "personal" && mex.source.quote ? { quote: mex.source.quote } : {}),
     sources: sourceLinks(item.entry, item.level, options, project) };

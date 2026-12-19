@@ -23,7 +23,7 @@ import (
 // listing already carries. Text and checks are loaded with Load only when a
 // moment has found a candidate.
 
-const lightVersion = 7
+const lightVersion = 8
 
 type lightFile struct {
 	Version int    `json:"version"`

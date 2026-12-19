@@ -140,9 +140,9 @@ export function Activity({ days, updating }: { days?: HomeOverview["activity"]; 
 }
 
 function sumKnowledge(repos: readonly Knowledge[]): Knowledge {
-  const totals: Knowledge = { total: 0, upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0, onlyYou: 0, team: 0, onTrial: 0, byKind: {} };
+  const totals: Knowledge = { total: 0, upToDate: 0, limited: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0, onlyYou: 0, team: 0, onTrial: 0, byKind: {} };
   for (const repo of repos) {
-    for (const key of ["total", "upToDate", "codeChanged", "outOfDate", "notChecked", "noCheck", "onlyYou", "team"] as const) totals[key] += repo[key] ?? 0;
+    for (const key of ["total", "upToDate", "limited", "codeChanged", "outOfDate", "notChecked", "noCheck", "onlyYou", "team"] as const) totals[key] += repo[key] ?? 0;
     totals.onTrial! += repo.onTrial ?? 0;
     if (repo.updatingSince && !totals.updatingSince) totals.updatingSince = repo.updatingSince;
   }

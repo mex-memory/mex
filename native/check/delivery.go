@@ -2,6 +2,8 @@ package check
 
 import (
 	"strings"
+
+	"github.com/mex-memory/mex/native/delivery/entries"
 )
 
 const (
@@ -37,6 +39,53 @@ func (ev *Evaluator) liveFile(path string) bool {
 	}
 	info, err := ev.files.root.Stat(path)
 	return err == nil && info.Mode().IsRegular()
+}
+
+// SymbolFilesChanged reports a file fallback that warrants opening the
+// index. Never retry unrelated failures or supersede a conflicting check.
+func (r Result) SymbolFilesChanged() bool {
+	if r.Verdict != Changed {
+		return false
+	}
+	found := false
+	for _, c := range r.Checks {
+		if c.Status == Pass {
+			continue
+		}
+		if c.Kind != "symbol" || c.Status != Floor || len(c.FilesChanged) != 1 {
+			return false
+		}
+		found = true
+	}
+	return found
+}
+
+// DeliverySymbolsHold resolves a file-only fallback without widening the
+// live evaluator's other checks. An edit to a sibling declaration is safe
+// only if the index describes the bytes just read, the original qualified
+// symbol still matches, and no other evidence is in doubt.
+func (ev *Evaluator) DeliverySymbolsHold(e *entries.Entry, res Result, ix Index) bool {
+	if ev.deliveryScopes == nil || ix == nil || res.Verdict != Changed || len(e.Checks) != len(res.Checks) {
+		return false
+	}
+	local := *ev
+	local.index = ix
+	verified := false
+	for i, r := range res.Checks {
+		if r.Status == Pass {
+			continue
+		}
+		c := Check(e.Checks[i])
+		if c.Kind != "symbol" || r.Status != Floor || len(r.FilesChanged) != 1 || r.FilesChanged[0] != str(c.Target, "file") {
+			return false
+		}
+		if local.overdue() || len(local.files.read(r.FilesChanged[0]).data) > deliveryFileBytes ||
+			local.symbolCheck(c, true).Status != Pass {
+			return false
+		}
+		verified = true
+	}
+	return verified && !local.overdue()
 }
 
 // Old exact literal counts use the indexer's raw, non-overlapping semantics.

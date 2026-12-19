@@ -6,7 +6,8 @@ import { buildIndex } from "../file-index/build.js";
 import { globToRegExp } from "../file-index/glob.js";
 import { openIndex } from "../file-index/read.js";
 import { indexDirectory } from "../file-index/store.js";
-import { registerLiterals } from "../knowledge/check.js";
+import { currentVerdicts, registerLiterals } from "../knowledge/check.js";
+import { knowledgeProject } from "../knowledge/context.js";
 import { isLearnedEntry, parseEntry, serializeEntry } from "../knowledge/entry.js";
 import { isMirrorRule } from "../knowledge/folder-mirror.js";
 import { isPackageNotice } from "../knowledge/package-notice.js";
@@ -17,6 +18,7 @@ import { learnedRefused, learnedRefusalKey, learnedWaitingKey } from "../knowled
 import { readNotes, snapshotNotes } from "../knowledge/personal-store.js";
 import { producerEntryId } from "../knowledge/producers.js";
 import { claimHash, retiredClaimHashes, tombstone } from "../knowledge/state.js";
+import { teamClaims } from "../knowledge/team.js";
 import { ModelWaitError, type runModel } from "../model-runner/index.js";
 import { modelAgent } from "../model-runner/agents.js";
 import { isModelLaunchError, ModelRunError } from "../model-runner/errors.js";
@@ -32,6 +34,8 @@ import { coverageKey, knownHotPaths, learningProof, makeNoteProof, noteKey, read
 import { dispositionKey, mergeDispositions, readDispositions, type CandidateDisposition } from "./dispositions.js";
 import { partitionKnownNames, scanForTree } from "./known-names.js";
 import { recordPublicationDrops, recordUnknownNames } from "./publication-drops.js";
+import { planMaintenance } from "./maintenance.js";
+import { contradicts, withOptionalWatches, withReviewedTargets, type RecordedChecks } from "./maintenance-targets.js";
 import { withCommandEvidence, withGuideEvidence, withVersionEvidence } from "./instruction-evidence.js";
 import { repositoryNameLookup, rewriteRepositoryNames } from "./repository-names.js";
 import type { WriterModel } from "./entries.js";
@@ -434,6 +438,38 @@ function citedEvidence(sources: readonly Candidate[]): string {
 }
 
 /**
+ * The entries an optional watch must agree with, chosen as the gate chooses them
+ * when it saves the rule. An entry's own earlier copy, the note it replaces and an
+ * entry whose code has already changed don't count, so a stale watch can't keep a
+ * new rule from getting one. Hints hold no checks. Entries are read once, and only
+ * after a watch was added. Verdicts are read only after a mismatch.
+ */
+function recordedChecks({ context, plan }: PipelineInput, proposals: readonly Proposal[]): RecordedChecks {
+  const options = { projectPath: plan.checkout, home: context.writer.location.home };
+  const read = () => {
+    const project = knowledgeProject(options);
+    const entries = [
+      ...[...readNotes(project.location.home, project.projectId).files.values()].map(raw => ({ level: "personal", mex: parseEntry(raw).mex })),
+      ...teamClaims(project.root).entries.map(({ mex }) => ({ level: "team", mex })),
+    ].filter(({ mex }) => mex.status === "active" && !project.retired.has(mex.id));
+    return { project, entries };
+  };
+  let held: ReturnType<typeof read> | undefined;
+  let verdicts: ReturnType<typeof currentVerdicts>;
+  return (i, added) => {
+    const { project, entries } = held ??= read();
+    const proposal = proposals[i]!, own = proposal.id ?? producerEntryId(proposal.producer, proposal.key);
+    const different = entries.filter(({ level, mex }) => mex.id !== own && !(level === "personal" && mex.id === proposal.replaces)
+      && mex.checks.some(other => added.some(check => contradicts(check, other))));
+    if (!different.length) return [];
+    // An unknown verdict still counts as a conflict.
+    verdicts ??= currentVerdicts(options, project) ?? new Map();
+    return different.filter(({ level, mex }) => !["changed", "broken"].includes(verdicts!.get(`${level}/${mex.id}`) ?? "unknown"))
+      .flatMap(({ mex }) => mex.checks);
+  };
+}
+
+/**
  * Every learned entry is screened here, before it is saved. Docs, the norm
  * writer, pattern proof, the gate, and triage publish through publishDrafts.
  * Recent decisions publish through publishRecent. Procedures publish through
@@ -442,7 +478,8 @@ function citedEvidence(sources: readonly Candidate[]): string {
  */
 async function withPublicationChecks<T>(input: PipelineInput, proposals: readonly Proposal[], areas: readonly string[],
   run: (checked: PublicationChecks, kept: Proposal[], nameDrops: NameDrop[]) => Promise<T>,
-  extra?: (proposal: Proposal) => string | undefined): Promise<T> {
+  extra?: (proposal: Proposal) => string | undefined,
+  reviewed?: (proposal: Proposal) => readonly Candidate[] | undefined): Promise<T> {
   const { deps, context, plan } = input;
   const known = new Map<Proposal, ReadonlySet<string>>();
   const originals = new Map<Proposal, Proposal>();
@@ -488,8 +525,10 @@ async function withPublicationChecks<T>(input: PipelineInput, proposals: readonl
     }
     if (witnesses.every(witness => witness.left === 0)) break;
   }
+  const maintenance = planMaintenance(deps.tree, kept);
+  for (const path of maintenance.paths) wanted.add(path);
   const literals = checks.flatMap(check => check.kind === "pattern" && check.target.match === "literal" ? [check.target.pattern] : []);
-  return deps.tree.withPatternCheckTree(context.writer.location.home, context.job.id, [...wanted], maxFiles, async (checkTree, _staged, unreadRules) => {
+  return deps.tree.withPatternCheckTree(context.writer.location.home, context.job.id, [...wanted], maxFiles, async (checkTree, staged, unreadRules) => {
     if (unreadRules.length) input.gaps.add("Some rule files could not be read for duplicate checks.");
     const recordDirectory = join(checkTree, ".mex");
     const projectId = "f-" + shortHash(checkTree);
@@ -497,7 +536,18 @@ async function withPublicationChecks<T>(input: PipelineInput, proposals: readonl
     registerLiterals(recordDirectory, projectId, literals);
     await buildIndex({ root: checkTree, projectId, recordDirectory, workers: 0 });
     const checked = guardEvidence ? withCommandEvidence(kept, checkTree) : kept;
-    return run({ checkTree, checkIndex: { projectId, recordDirectory } }, checked, screened.dropped);
+    const index = { checkout: checkTree, projectId, recordDirectory };
+    const recorded = recordedChecks(input, checked);
+    let maintained = withOptionalWatches(checked, () => maintenance.apply(checked, staged, index), recorded);
+    if (reviewed) {
+      // Every step since screening keeps the order, so a position still names the original proposal.
+      const sources = (i: number) => {
+        const proposal = screened.kept[i]!;
+        return reviewed(originals.get(proposal) ?? proposal);
+      };
+      maintained = await withReviewedTargets(maintained, sources, staged, index, recorded);
+    }
+    return run({ checkTree, checkIndex: { projectId, recordDirectory } }, maintained, screened.dropped);
   });
 }
 
@@ -1173,7 +1223,7 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
   if (proposals.length) await withPublicationChecks(input, proposals, areas, publish, proposal => {
     const item = byProposal.get(proposal);
     return item ? citedEvidence(item.routed.sources) : undefined;
-  });
+  }, proposal => byProposal.get(proposal)?.routed.sources);
   else await publish();
   return saved;
 }

@@ -15,7 +15,7 @@ import type { LocationOptions } from "../../record/location.js";
 import { knowledgeMissing, parseKnowledgeKey, repoMissing } from "./knowledge-list.js";
 import { isRetired, itemChecks, itemOrigin, itemProposal, itemTrial, midnight, registeredCheckout, representativeCheckout } from "./knowledge-snapshot.js";
 import { knowledgePageUsage, noUse, useKey } from "./knowledge-usage.js";
-import { boundedSetting, checkoutCollation, currentKnowledgeVerdict, knowledgeEditedAt, knowledgeStatus, readStore } from "./read.js";
+import { boundedSetting, checkCoverage, exactCheck, checkoutCollation, currentKnowledgeVerdict, knowledgeEditedAt, knowledgeStatus, readStore } from "./read.js";
 
 const git = promisify(execFile);
 const dateTime = z.string().datetime({ offset: true });
@@ -243,7 +243,7 @@ export async function readKnowledgeItem(
     } catch { /* No cached check status is available. */ }
   }
   const saved = currentKnowledgeVerdict(cached, knowledgeEditedAt(mex.source));
-  const status = proposal ? "notChecked" : knowledgeStatus(saved?.verdict, checks.length > 0);
+  const status = proposal ? "notChecked" : knowledgeStatus(saved?.verdict, checkCoverage(checks));
   const checkedAt = dateTime.safeParse(saved?.checked_at);
   const use = knowledgePageUsage(location, [identity], undefined, now);
   const tracked = point.path && target.checkout && await gitHistory(target.checkout, point.path);
@@ -255,7 +255,7 @@ export async function readKnowledgeItem(
     ...identity, key, kind: mex.kind, status, revision: point.revision, checkout: audience === "team" ? target.checkout : undefined,
     oneLine: stripHidden(mex.one_line).trim() || mex.one_line, scope: mex.scope, text: stripHidden(text),
     source: sourceFor(point.entry, target, point, learnedAt), evidence: evidence || undefined, sourceUrl, trial, trialWrong, origin: itemOrigin(point.entry),
-    checks: checks.map((check) => ({ kind: check.kind, target: safeText(checkTarget(check), 2048) || "Saved check",
+    checks: checks.map((check) => ({ kind: check.kind, exact: exactCheck(check), target: safeText(checkTarget(check), 2048) || "Saved check",
       result: null, checkedAt: null })),
     checkSummary: { status, checkedAt: checkedAt.success ? checkedAt.data : null },
     ...(use.items.get(useKey(identity)) ?? noUse),

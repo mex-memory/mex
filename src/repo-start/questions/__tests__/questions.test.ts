@@ -27,7 +27,7 @@ const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.
 /** The evaluator's stand-in: every check passes today with a fixed observation. */
 const observeChecks: ObserveChecks = checks => checks.map(request => ({ check: {
   ...request, files: {},
-  saw: request.kind === "command" ? { exists: true } : request.kind === "key" ? { value: "@acme/db" } : request.kind === "section" ? { hash: `sha256:${"a".repeat(64)}` } : { hash: `sha256:${"b".repeat(64)}` },
+  saw: request.kind === "command" ? { exists: true, ...(request.target.checkScript ? { hash: `sha256:${"d".repeat(64)}` } : {}) } : request.kind === "key" ? { value: "@acme/db" } : request.kind === "section" ? { hash: `sha256:${"a".repeat(64)}` } : { hash: `sha256:${"b".repeat(64)}` },
 } as EntryCheck }));
 
 beforeEach(() => {
@@ -50,7 +50,7 @@ function conflictScan(a: string, b: string): RuleScan {
     review: [{ kind: "conflict", paths: ["AGENTS.md", "CLAUDE.md"], heading: "Testing", message: "" }] };
 }
 function recipe(command: string, file: string, source: "config" | "ci" = "config") {
-  return { package: "", purpose: "test", command, local: "yes", origin: [{ file, pointer: "/scripts/test" }], entry: { mex: { source: { type: source } } } };
+  return { package: "", purpose: "test", command, local: "yes", origin: [{ file, pointer: "/scripts/test" }], entry: { mex: { source: { type: source }, checks: [] } } };
 }
 const recipes = (items: unknown[], packages: unknown[] = []) => ({ version: 1, packages, recipes: items, build_order: [], review: [], partial: false, checks: "recorded" }) as unknown as RecipesFile;
 const facts = (fields: Partial<CodeFactsFile>): CodeFactsFile => ({ version: 1, built_at: "", head: null, commits_read: 100, skipped: null, change_together: [], layer_rules: [], generated: [], ...fields });
@@ -168,7 +168,9 @@ describe("answers", () => {
     write("tox.ini", "[testenv]\ncommands = pytest\n");
     const two = recipes([recipe("npm run test", "package.json"), recipe("tox -e py3", "tox.ini")]);
     const chosen = await runSetupQuestions(input({ recipes: two, ask: always("1") }));
-    expect(saved(chosen.outcomes).mex.checks.map(check => check.kind)).toEqual(["command"]);
+    expect(saved(chosen.outcomes).mex.checks).toMatchObject([
+      { kind: "command", target: { checkScript: true, pointer: "/scripts/test" }, saw: { exists: true, hash: expect.stringMatching(/^sha256:/u) } },
+    ]);
     expect([...answeredTestCommands(location, projectId)]).toEqual([""]);
   });
 

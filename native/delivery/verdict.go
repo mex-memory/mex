@@ -50,6 +50,7 @@ type shapeEnv struct {
 	checkout        string
 	index           *index.Reader
 	indexTried      bool
+	layerBudget     index.LayerBudget
 	rules           *rulechange.Snapshot
 	rulesTried      bool
 	hooks           *record.Hooks
@@ -151,7 +152,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	}
 	learned := it.Entry.Learned()
 	// A release pin can age out even if the original review still holds.
-	if learned && (it.Entry.VersionPinned() && !it.Entry.PracticeFollowed() ||
+	if learned && (it.Entry.VersionPinned() && !it.Entry.PracticeFollowed() && !currentMajorProof(c, env) ||
 		it.Entry.Practice != nil && it.Entry.Practice.Verdict == "not-followed") {
 		// The instruction stays withheld. At an exact read a live guide
 		// can independently answer a compatibility question.
@@ -167,6 +168,43 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	if learned {
 		return shapeLearned(s, env, withhold)
 	}
+	// An inferred boundary is a claim about today's imports. The ordinary
+	// live evaluator has no index, so an unknown must not fall through to
+	// the personal-note path and repeat an old zero count.
+	if check.SetupLayer(it.Entry) {
+		if verdict != held || env == nil || env.hooks == nil || env.evaluator() == nil {
+			return withhold()
+		}
+		v, ok, err := env.hooks.VerdictOf(env.project, env.checkout, it.Entry.ID)
+		if err != nil || !ok || v.Verdict != held || !env.live.SetupLayerHolds(it, v.InputsHash, c.rel, env.reader(), &env.layerBudget) {
+			s.verdict = unknown
+			return withhold()
+		}
+	}
+	// A stored changed verdict cannot make a removed header safe to repeat.
+	if check.SetupHeader(it.Entry) && (verdict == broken || env.evaluator() == nil || !env.live.HeaderHolds(it.Entry)) {
+		if verdict != broken {
+			s.verdict = changed
+		}
+		return withhold()
+	}
+	// Older builds gave a CODEOWNERS file pattern a folder scope. The stored
+	// verdict may predate that check, so a hold here is proven again.
+	if check.SetupOwnerScope(it.Entry) {
+		if verdict == broken || env.evaluator() == nil {
+			return withhold()
+		}
+		if env.live.OwnerScopeMismatch(it.Entry, c.rel, env.reader) {
+			s.verdict = broken
+			return withhold()
+		}
+	}
+	// Generated commands require a live check. A script with the same
+	// name cannot restore a failed workspace selector or CI invocation.
+	strict := requiresCommandProof(it.Entry)
+	if strict && (len(it.Entry.Checks) == 0 || env.evaluator() == nil || verdict == changed || verdict == broken) {
+		return withhold()
+	}
 	// Without a live evaluator (the checkout can't be opened) the stored verdicts
 	// below decide, as before; the recheck only ever tightens them.
 	if live := env.evaluator(); live != nil {
@@ -176,7 +214,25 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 		}
 		if !learned && len(it.Entry.Checks) > 0 {
 			res := live.EvaluateItem(it.Entry)
+			// No stored hold, crossing, pointer or similar script stands in
+			// for a generated claim that was never true.
+			if res.SetupGuarded() {
+				s.verdict = broken
+				return withhold()
+			}
 			current := res.Verdict
+			// Avoid opening the file index on a normal, unchanged read.
+			// Only the live file fallback may be resolved here. A stage
+			// hold is still required and the original target cannot move.
+			if verdict == held && kind == "fact" && res.SymbolFilesChanged() {
+				if ix := env.reader(); ix != nil && live.DeliverySymbolsHold(it.Entry, res, ix) {
+					current = held
+				}
+			}
+			if strict && current != held {
+				s.verdict = current
+				return withhold()
+			}
 			// A deliberate crossing is still the rule until that edit is committed.
 			// Missing scope, above, and a check whose target is gone are not that.
 			bad := current == changed || current == broken || verdict == changed || verdict == broken
@@ -500,14 +556,14 @@ func pointer(e *entries.Entry, env *shapeEnv) (string, bool) {
 						if s.Name != parts[len(parts)-1] || !parentsMatch(out.Symbols, i, parts) {
 							continue
 						}
-						return fmt.Sprintf("MEX has a note on `%s`; the code changed since. Current code: `%s:%d-%d`.", symbol, file, s.Start, s.End), true
+						return fmt.Sprintf("MEX has a note on `%s`. Verify it against `%s:%d-%d` before using it.", symbol, file, s.Start, s.End), true
 					}
 				}
 			}
 			// The symbol can't be placed: point at the file only when the
 			// name is still in it.
 			if data, err := readBounded(filepath.Join(env.checkout, filepath.FromSlash(file)), 2<<20); err == nil && strings.Contains(string(data), parts0(symbol)) {
-				return fmt.Sprintf("MEX has a note on `%s`; the code changed since. Current code: `%s`.", symbol, file), true
+				return fmt.Sprintf("MEX has a note on `%s`. Verify it against `%s` before using it.", symbol, file), true
 			}
 			continue
 		}
@@ -576,6 +632,18 @@ func recipeScript(e *entries.Entry) (file, script, run string) {
 		return
 	}
 	return "", "", ""
+}
+
+func requiresCommandProof(e *entries.Entry) bool {
+	if e.Kind == "procedure" && e.Source.Type == "ci" || e.Kind == "recipe" && (strings.HasPrefix(e.ID, "mx_setup") || e.Source.Type == "mined" && strings.HasPrefix(e.ID, "mx_fact")) {
+		return true
+	}
+	for _, c := range e.Checks {
+		if c.Kind == "command" && c.Target["checkScript"] == true {
+			return true
+		}
+	}
+	return false
 }
 
 func recipeCommandExists(e *entries.Entry, checkout string) bool {

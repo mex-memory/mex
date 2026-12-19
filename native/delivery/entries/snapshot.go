@@ -19,7 +19,7 @@ import (
 
 const maxScanBytes = 8 * 1024 * 1024
 const maxChildren = 10000
-const cacheVersion = 2
+const cacheVersion = 3
 
 type Item struct {
 	Entry                     *Entry `json:"entry"`
@@ -387,6 +387,10 @@ func (e *Entry) TrialReference(level string) string {
 
 // Label is shared by every delivery form, so content hashes agree on resume.
 func Label(e *Entry, level string) string {
+	return strings.TrimSuffix(provenanceLabel(e, level)+" "+e.ReviewQualifier(), " ")
+}
+
+func provenanceLabel(e *Entry, level string) string {
 	// Moving a learned entry into the team's files does not confirm it.
 	if e.LearnedTrial() {
 		return TrialLabel + e.TrialReference(level)

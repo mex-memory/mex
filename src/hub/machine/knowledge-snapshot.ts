@@ -14,7 +14,8 @@ import { absolutePath, realPath } from "../../record/project.js";
 import { registeredProjectIds } from "./home-metrics.js";
 import { knowledgeRanking, useKey, useWindow, USAGE_UNAVAILABLE, type UseWindow } from "./knowledge-usage.js";
 import {
-  activeCheckouts, checkoutCollation, currentKnowledgeVerdict, knowledgeEditedAt, knowledgeKey, knowledgeStatus, mostRecentCheckout, readStore,
+  activeCheckouts, checkCoverage, checkoutCollation, currentKnowledgeVerdict, knowledgeEditedAt, knowledgeKey, knowledgeStatus, mostRecentCheckout, readStore,
+  type CheckCoverage,
 } from "./read.js";
 
 export const PROJECT_ID = /^[gf]-[a-f0-9]{24}$/u;
@@ -41,6 +42,8 @@ export interface KnowledgeRow {
   editedAt?: number;
   checkout?: string;
   status: Status;
+  /** What the item's own checks can show, so a held verdict reads as up to date only with exact evidence. */
+  coverage: CheckCoverage;
   search: string;
   origin: "notes" | "reviews" | "code" | "ruleFiles" | "memory";
   trial: boolean;
@@ -239,7 +242,8 @@ async function projectKnowledge(
           } else assertNoSecrets(entry);
           const proposal = itemProposal(audience, entry);
           if (proposal && learnedRefused(reader, repoId, entry, found.content)) continue;
-          const status = proposal ? "notChecked" : knowledgeStatus(undefined, itemChecks(entry).length > 0);
+          const coverage = checkCoverage(itemChecks(entry));
+          const status = proposal ? "notChecked" : knowledgeStatus(undefined, coverage);
           const oneLine = stripHidden(entry.mex.one_line);
           const search = " " + [...new Set(recallWords(stripHidden([entry.text, oneLine, entry.mex.kind, ...entry.mex.scope].join(" "))))].join(" ") + " ";
           const scope = entry.mex.scope;
@@ -248,7 +252,7 @@ async function projectKnowledge(
           consumed += cost;
           rows.set(key, { key, id, repoId, audience, kind: entry.mex.kind, oneLine, scope, revision: found.revision, created: entry.mex.created,
             editedAt: knowledgeEditedAt(entry.mex.source), ...(proposal ? { proposal: true } : {}),
-            ...(audience === "team" ? { checkout } : {}), status, search, origin: itemOrigin(entry), trial: itemTrial(entry), lastUsedAt: null });
+            ...(audience === "team" ? { checkout } : {}), status, coverage, search, origin: itemOrigin(entry), trial: itemTrial(entry), lastUsedAt: null });
         } catch (error) {
           if (error instanceof KnowledgeError && ["STORE_LIMIT", "STORE_BUSY", "STORE_CHANGED"].includes(error.code)) throw error;
           partial ??= READ_NOTE;
@@ -273,7 +277,7 @@ async function projectKnowledge(
       const verdicts = new Map(saved.map((value) => [value.entry_id, value]));
       for (const row of checkable) {
         const verdict = currentKnowledgeVerdict(verdicts.get(row.id), row.editedAt);
-        row.status = knowledgeStatus(verdict?.verdict);
+        row.status = knowledgeStatus(verdict?.verdict, row.coverage);
       }
     } catch { partial ??= "Recent checks couldn’t be read."; }
   }

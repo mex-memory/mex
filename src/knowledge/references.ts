@@ -284,6 +284,8 @@ export function commandExists(command: string, source: References): boolean {
   if (/[;&|<>$`\r\n]/u.test(command)) return false;
   const trimmed = withoutEnvironment(original);
   if (source.commands.has(trimmed)) return true;
+  const bun = /^bun run --filter ([\w@./-]+) ([\w.:/-]+)$/u.exec(trimmed);
+  if (bun) return !!source.packageScripts.get(bun[1]!)?.has(bun[2]!);
   const runner = RUNNERS.exec(trimmed)?.[1] ?? /^npm (test|start|stop|restart)$/u.exec(trimmed)?.[1];
   if (runner !== undefined && source.scripts.has(runner)) return true;
   const workspace = NPM_WORKSPACE.exec(trimmed);

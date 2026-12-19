@@ -1,6 +1,6 @@
 import { lstatSync } from "node:fs";
 import { z } from "zod";
-import type { KnowledgeEntry } from "../../knowledge/entry.js";
+import type { EntryCheck, KnowledgeEntry } from "../../knowledge/entry.js";
 import type { RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 
@@ -42,7 +42,7 @@ export function mostRecentCheckout(hooks: RecordReader | undefined, project: str
   return paths.find((path) => checkoutCollation ? path.toLowerCase() === last?.checkout.toLowerCase() : path === last?.checkout) ?? paths[0];
 }
 
-export const emptyStatusCounts = () => ({ upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 });
+export const emptyStatusCounts = () => ({ upToDate: 0, limited: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 });
 
 const editTimestamp = z.string().datetime({ offset: true });
 
@@ -59,9 +59,40 @@ export function currentKnowledgeVerdict(saved: { verdict: string; checked_at: st
   return saved && (editedAt === undefined || Date.parse(saved.checked_at) >= editedAt) ? saved : undefined;
 }
 
+/**
+ * A complete check that compares the claim's own value or count in the current checkout. Everything else is a
+ * signal: a file or link hash, a path that still matches, a quotation or section, a symbol fingerprint, a script
+ * name, a version window or a stored fixture shows that what the item points at is unchanged, not that the code
+ * behaves as the item says.
+ */
+export function exactCheck(check: EntryCheck): boolean {
+  if (check.role !== "complete") return false;
+  switch (check.kind) {
+    case "command": return !!check.target.checkScript && !!check.saw.hash;
+    case "key":
+    case "value": return true;
+    // A structural pattern falls back to file hashes; "present" only finds one match.
+    case "pattern": return check.target.match !== "structural" && check.target.expect !== "present";
+    default: return false;
+  }
+}
+
+export type CheckCoverage = "none" | "limited" | "exact";
+/** A legacy CI trigger can still match after the actual invocation was removed. */
+export function coverageOf<T extends { kind: string }>(checks: readonly T[], exact: (check: T) => boolean): CheckCoverage {
+  if (!checks.length) return "none";
+  if (checks.some(check => check.kind === "command")) {
+    return checks.some(check => check.kind === "command" && exact(check)) ? "exact" : "limited";
+  }
+  return checks.some(exact) ? "exact" : "limited";
+}
+export const checkCoverage = (checks: readonly EntryCheck[]) => coverageOf(checks, exactCheck);
+
 const knowledgeStatuses = { held: "upToDate", changed: "codeChanged", broken: "outOfDate", unknown: "notChecked" } as const;
-export function knowledgeStatus(verdict: string | undefined, hasChecks = true) {
+/** Changed, broken and pending verdicts stand as they are. Only a held verdict depends on what the checks can show. */
+export function knowledgeStatus(verdict: string | undefined, coverage: CheckCoverage) {
   // The evaluator can save an aggregate verdict even when there was nothing to check.
-  if (!hasChecks) return "noCheck" as const;
+  if (coverage === "none") return "noCheck" as const;
+  if (verdict === "held" && coverage === "limited") return "limited" as const;
   return Object.hasOwn(knowledgeStatuses, verdict ?? "") ? knowledgeStatuses[verdict as keyof typeof knowledgeStatuses] : "notChecked";
 }

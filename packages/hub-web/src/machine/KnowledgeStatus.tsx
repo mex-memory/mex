@@ -4,9 +4,10 @@ import shared from "./machine.module.css";
 
 export const knowledgeStatuses = [
   { key: "upToDate", slug: "up-to-date", label: "Up to date", help: "The recorded checks passed. Open the item to see what mex checked.", color: "var(--chart-up-to-date)", Icon: Check },
-  { key: "codeChanged", slug: "code-changed", label: "Code changed", help: "The code changed. Review the source to see if the guidance still applies.", color: "var(--chart-code-changed)", Icon: TriangleAlert },
+  { key: "limited", slug: "limited", label: "Limited check", help: "The references still match. The checks can’t confirm the full claim.", color: "var(--muted-foreground)", Icon: CircleHelp },
+  { key: "codeChanged", slug: "code-changed", label: "Code changed", help: "The evidence changed. mex will recheck eligible items in the background.", color: "var(--chart-code-changed)", Icon: TriangleAlert },
   { key: "outOfDate", slug: "out-of-date", label: "Out of date", help: "The check failed. mex keeps this guidance out of agent sessions.", color: "var(--chart-out-of-date)", Icon: CircleX },
-  { key: "notChecked", slug: "not-checked", label: "Not checked", help: "mex has a code check for this item, but no result yet. Open the item to run it.", color: "var(--chart-not-checked)", Icon: CircleDashed },
+  { key: "notChecked", slug: "not-checked", label: "Not checked", help: "mex has a check for this item but no conclusive result yet.", color: "var(--chart-not-checked)", Icon: CircleDashed },
   { key: "noCheck", slug: "no-check", label: "No code check", help: "mex has no automatic check for this item. Review it yourself when the code changes.", color: "var(--muted-foreground)", Icon: FileText },
 ] as const;
 

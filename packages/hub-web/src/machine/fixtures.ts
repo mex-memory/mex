@@ -70,7 +70,7 @@ const projects = [
 const week = { percent: 1.2, capPercent: 3 };
 
 function statuses(upToDate: number, codeChanged = 0, outOfDate = 0, notChecked = 0): KnowledgeStatusCounts {
-  return { upToDate, codeChanged, outOfDate, notChecked, noCheck: 0 };
+  return { upToDate, limited: 0, codeChanged, outOfDate, notChecked, noCheck: 0 };
 }
 
 const knowledge: HomeOverview["knowledge"] = {
@@ -335,7 +335,7 @@ function knowledgeFixture(now: number, generatedAt: string, variant: FixtureVari
       const history: KnowledgeDetail["history"] = audience === "team"
         ? [{ type: "git", action: "added", actor: "Priya", sha: "a1b2c3d", at }]
         : [{ type: "added", at }];
-      const result = { upToDate: "held", codeChanged: "changed", outOfDate: "broken", notChecked: null, noCheck: null } as const;
+      const result = { upToDate: "held", limited: "held", codeChanged: "changed", outOfDate: "broken", notChecked: null, noCheck: null } as const;
       return {
         id, key: `${repoId}:${audience}:${id}`, repoId, kind, audience, status, oneLine, text, scope,
         revision: "r1", source, history,

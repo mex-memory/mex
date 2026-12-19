@@ -37,6 +37,7 @@ export interface BuildOptions {
 
 export interface BuildResult {
   firstBuild: boolean;
+  inputsChanged: boolean;
   pointer: Pointer;
   directory: string;
   key: string;
@@ -138,6 +139,10 @@ export async function buildIndex(options: BuildOptions): Promise<BuildResult> {
     for (const row of rows) if (row.reason) notIndexed[row.reason] = (notIndexed[row.reason] ?? 0) + 1;
     const sum = (field: keyof Omit<BatchOutput, "rows">) => outputs.reduce((total, output) => total + output[field], 0);
     return {
+      inputsChanged: !previous || stored?.head !== head || previousRows.size !== paths.length || paths.some(row => {
+        const before = previousRows.get(row.path);
+        return !before || before.hash !== row.hash || before.reason !== row.reason;
+      }),
       firstBuild: !stored, pointer: written, directory, key, via: discovered.via, files: rows.length,
       indexed: rows.filter((row) => !row.reason).length, notIndexed,
       read: sum("read"), parsed: sum("parsed"), reused: sum("reused"), unchanged: sum("unchanged"),
