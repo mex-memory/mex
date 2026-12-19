@@ -98,6 +98,8 @@ function proposeRelink(candidate: Candidate) {
     const observed = candidate.checks.find(check => check.index === i && check.status === "pass") as { relink?: Relink } | undefined;
     const relink = observed?.relink;
     if (typeof relink?.file !== "string" || typeof relink?.symbol !== "string" || relink.file === c.target.file) return c;
+    // Moving the evidence cannot repair an explicit reference in the guidance.
+    if (entry.text.includes(c.target.file) || entry.mex.one_line.includes(c.target.file)) return c;
     moves.set(c.target.file, relink);
     renew.push(i);
     return { ...c, target: relink };

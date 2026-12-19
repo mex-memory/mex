@@ -174,6 +174,41 @@ func (ev *Evaluator) symbolCheck(c Check, pinned bool) CheckResult {
 	return res
 }
 
+// A complete scope still breaks when its file disappears. Give background
+// maintenance a repair candidate only for a unique, byte-identical move.
+// Delivery must wait until the new scope and symbol have both been recorded.
+func (ev *Evaluator) learnedMove(e *Entry, c Check, missing CheckResult) CheckResult {
+	file, symbol := str(c.Target, "file"), str(c.Target, "symbol")
+	if e.Kind != "rule" || c.Role != Supporting || c.Files[file] == "" ||
+		strings.Contains(e.OneLine, file) || ev.files.read(file).err != errMissing {
+		return missing
+	}
+	scoped := false
+	for _, check := range e.Checks {
+		if check.Kind == "scope" && check.Role == Complete && str(check.Target, "glob") == file {
+			scoped = true
+			break
+		}
+	}
+	if !scoped || strings.ContainsAny(file, "*?[]{}") || ev.indexBehindHead() {
+		return missing
+	}
+	hits, err := ev.index.SymbolsNamed(symbol[strings.LastIndex(symbol, ".")+1:])
+	if err != nil || len(hits) != 1 {
+		return missing
+	}
+	to := hits[0].Path
+	if ev.files.read(to).hash != c.Files[file] {
+		return missing
+	}
+	want := str(c.Saw, "fingerprint")
+	if fp, _, ok := ev.fingerprint(to, symbol, want, true); !ok || fp != want {
+		return missing
+	}
+	return CheckResult{Status: Pass, Reason: fmt.Sprintf("%s moved to %s", symbol, to), Now: want,
+		Relink: &SymbolRelink{File: to, Symbol: symbol}}
+}
+
 // fingerprint finds a symbol in a file through the index and fingerprints
 // its current text. A fingerprint recorded in a checkout with CRLF line endings
 // before they were left out still matches there.

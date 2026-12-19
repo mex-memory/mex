@@ -322,6 +322,56 @@ func TestLearnedSymbolsRequireCurrentNamedDeclaration(t *testing.T) {
 	test(Changed, Gone)
 }
 
+func TestLearnedRuleOnlyRepairsUniqueUnchangedFileMovesInBackground(t *testing.T) {
+	root := t.TempDir()
+	const from, to = "api/router.ts", "api/moved.ts"
+	write(t, root, from, router)
+	ix := routerIndex(from, 5, 8)
+	info := &index.FileInfoAnswer{Hash: strings.TrimPrefix(hashBytes([]byte(router)), "sha256:")[:32]}
+	ix.infos = map[string]*index.FileInfoAnswer{from: info}
+	symbol, err := indexed(t, root, ix).Record("symbol", Supporting, map[string]any{"file": from, "symbol": "Router.match"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope := Check{Kind: "scope", Role: Complete, Target: map[string]any{"glob": from}}
+	e := Entry{ID: "mx_deep" + strings.Repeat("a", 32), Kind: "rule", Status: "active", Scope: []string{from}, Checks: []Check{symbol, scope}}
+	if err := os.Rename(filepath.Join(root, from), filepath.Join(root, to)); err != nil {
+		t.Fatal(err)
+	}
+	ix = routerIndex(to, 5, 8)
+	ix.infos = map[string]*index.FileInfoAnswer{to: info}
+	got := indexed(t, root, ix).Evaluate(&e)
+	move := got.Checks[0].Relink
+	if got.Verdict != Broken || got.Checks[0].Status != Pass || move == nil || move.File != to || move.Symbol != "Router.match" ||
+		got.Inputs[to] != symbol.Files[from] || got.Inputs[from] != "missing" {
+		t.Fatalf("only the symbol should be repairable until the scope is updated: %+v", got)
+	}
+	reject := func(reason string, ev *Evaluator) {
+		t.Helper()
+		if r := ev.Evaluate(&e); r.Verdict == Held || r.Checks[0].Relink != nil || r.Checks[0].Status == Pass {
+			t.Fatalf("%s: %+v", reason, r)
+		}
+	}
+	delivery := indexed(t, root, ix)
+	delivery.LimitDelivery(time.Now().Add(time.Second))
+	reject("delivery cannot repair", delivery)
+	e.OneLine = "Add the handler in " + from
+	reject("guidance names old path", indexed(t, root, ix))
+	e.OneLine = ""
+	e.Checks = []Check{symbol}
+	reject("unscoped dependency", indexed(t, root, ix))
+	e.Checks = []Check{symbol, scope}
+	write(t, root, "copy.ts", router)
+	ix.outlines["copy.ts"], ix.infos["copy.ts"] = ix.outlines[to], info
+	reject("ambiguous copy", indexed(t, root, ix))
+	delete(ix.outlines, "copy.ts")
+	ix.outlines[to][0].Name = "Different"
+	reject("different parent", indexed(t, root, ix))
+	ix.outlines[to][0].Name = "Router"
+	write(t, root, to, router+"\n// changed elsewhere\n")
+	reject("changed bytes outside the symbol", indexed(t, root, ix))
+}
+
 func TestSupportingLiteralCountsLiveBeforeAnIndexRefresh(t *testing.T) {
 	root := t.TempDir()
 	const file = "src/build.ts"

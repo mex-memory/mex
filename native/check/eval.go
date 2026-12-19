@@ -203,6 +203,9 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 			// A matching implementation under another name cannot vouch
 			// for prose naming this particular declaration.
 			r = ev.symbolCheck(c, true)
+			if r.Status == Gone && ev.deliveryScopes == nil {
+				r = ev.learnedMove(e, c, r)
+			}
 		} else {
 			r = ev.runWithTriggers(c, e.When)
 		}
