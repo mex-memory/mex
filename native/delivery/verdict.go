@@ -556,14 +556,14 @@ func pointer(e *entries.Entry, env *shapeEnv) (string, bool) {
 						if s.Name != parts[len(parts)-1] || !parentsMatch(out.Symbols, i, parts) {
 							continue
 						}
-						return fmt.Sprintf("Verify the MEX note on `%s` against `%s:%d-%d` before using it.", symbol, file, s.Start, s.End), true
+						return fmt.Sprintf("MEX has a note on `%s`. Verify it against `%s:%d-%d` before using it.", symbol, file, s.Start, s.End), true
 					}
 				}
 			}
 			// The symbol can't be placed: point at the file only when the
 			// name is still in it.
 			if data, err := readBounded(filepath.Join(env.checkout, filepath.FromSlash(file)), 2<<20); err == nil && strings.Contains(string(data), parts0(symbol)) {
-				return fmt.Sprintf("Verify the MEX note on `%s` against `%s` before using it.", symbol, file), true
+				return fmt.Sprintf("MEX has a note on `%s`. Verify it against `%s` before using it.", symbol, file), true
 			}
 			continue
 		}

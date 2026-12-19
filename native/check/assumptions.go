@@ -151,3 +151,47 @@ func (ev *Evaluator) installerConflict(e *Entry) counterEvidence {
 	}
 	return counterEvidence{}
 }
+
+var removedAPI = lazy("`([A-Za-z_$][A-Za-z0-9_.$]*)(?:\\(\\))?` (?i:(?:is|was|has been) (?:now )?removed)\\b")
+
+// A changed quotation may still support most of the recommendation while
+// disagreeing about the availability of a named API. Match the same name
+// in the current section, not a historical mention in another section.
+func (ev *Evaluator) removalConflict(e *Entry) counterEvidence {
+	if !strings.Contains(strings.ToLower(e.OneLine), "removed") {
+		return counterEvidence{}
+	}
+	for _, c := range e.Checks {
+		if c.Kind != "quote" || c.Role != Complete {
+			continue
+		}
+		exact := normalizeQuote(str(c.Target, "exact"))
+		match := removedAPI().FindStringSubmatch(exact)
+		if match == nil || !strings.Contains(e.OneLine, "`"+match[1]+"`") {
+			continue
+		}
+		file := str(c.Target, "file")
+		r := ev.files.read(file)
+		if r.err != nil {
+			continue
+		}
+		sections := quoteSections(string(r.data), file, str(c.Target, "heading"))
+		if len(sections) != 1 || strings.Contains(sections[0], exact) {
+			continue
+		}
+		text := sections[0]
+		name := "`" + match[1] + "` "
+		for {
+			_, tail, found := strings.Cut(text, name)
+			if !found {
+				break
+			}
+			lower := strings.ToLower(tail[:min(len(tail), 64)])
+			if strings.HasPrefix(lower, "is deprecated") || strings.HasPrefix(lower, "will be removed") || strings.HasPrefix(lower, "is still available") {
+				return counterEvidence{file, r.hash, "the current documentation does not confirm removal of " + match[1] + " in " + file}
+			}
+			text = tail
+		}
+	}
+	return counterEvidence{}
+}

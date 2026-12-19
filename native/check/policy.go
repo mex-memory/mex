@@ -173,6 +173,9 @@ func (ev *Evaluator) conflict(e *Entry) counterEvidence {
 	if result.file == "" {
 		result = ev.installerConflict(e)
 	}
+	if result.file == "" && e.Source.Type == "docs" {
+		result = ev.removalConflict(e)
+	}
 	if result.file == "" && e.Source.Type == "review" {
 		result = ev.reviewAssumptions(e)
 	}
