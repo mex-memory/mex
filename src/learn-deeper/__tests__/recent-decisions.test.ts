@@ -65,6 +65,17 @@ describe("recent decision evidence", () => {
     expect(review(instruction, [...paths, "test/filter.ts"]).paths).toEqual(paths.slice(0, 8));
     expect(review("Keep `src/filter.ts` outside the request lock.", [...paths, "test/filter.ts"]).paths).toContain("src/filter.ts");
 
+    const files = [...paths.slice(0, 7), "Makefile", "README.md"];
+    expect(review("Keep `Makefile` in sync with `README.md`.", files).paths)
+      .toEqual(["Makefile", "README.md", ...paths.slice(0, 6)]);
+    const duplicates = [...paths, "Makefile", "test/Makefile"];
+    expect(review("Check `Makefile`.", duplicates).paths).toEqual(paths.slice(0, 8));
+    expect(review("Check ./Makefile.", duplicates).paths).toEqual(["Makefile", ...paths.slice(0, 7)]);
+    expect(review("Check `test/Makefile`.", duplicates).paths).toEqual(["test/Makefile", ...paths.slice(0, 7)]);
+    expect(review("Always run tests.", [...paths, "bin/run"]).paths).toEqual(paths.slice(0, 8));
+    expect(review("Check ./filter.ts.", paths).paths).toEqual(paths.slice(0, 8));
+    expect(review("Check `Dockerfile`.", [...paths, "ci/Dockerfile"]).paths[0]).toBe("ci/Dockerfile");
+
     // A second citation can put the named file beyond the combined limit again.
     const input = recentInput([pull(3)], [], until);
     const id = [...input.sources.values()].find(source => source.cite)!.id;
