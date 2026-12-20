@@ -259,6 +259,8 @@ describe.skipIf(process.env.MEX_ARM_RUN_DRY !== "1")("release harness dry chain"
     }
   }, 45_000);
 
+  // Four checkouts now run two additional CLI processes each. Allow the
+  // offline fixture time for that setup without changing any agent deadline.
   it.each(["claude", "codex"])("runs MEX in both %s arms and seeds the learned entries into one", async agent => {
     const root = fixtureRoot();
     const options = fixtureOptions(root, agent);
@@ -279,7 +281,7 @@ describe.skipIf(process.env.MEX_ARM_RUN_DRY !== "1")("release harness dry chain"
       expect(notes(event.homes.MEX_HOME).includes(entry)).toBe(row.arm === "mex");
     }
     checkCredentialCleanup(options);
-  }, 60_000);
+  }, 90_000);
 
   it.each(["claude", "codex"])("unlinks the %s copies in both homes when a resumed turn fails", async agent => {
     const options = fixtureOptions(fixtureRoot(), agent, "fail");
