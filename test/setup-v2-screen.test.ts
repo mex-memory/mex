@@ -25,6 +25,7 @@ const { readAnswers } = await import("../src/repo-start/questions/answers.js");
 const { recordLocation } = await import("../src/record/location.js");
 const { readNotes } = await import("../src/knowledge/personal-store.js");
 type Ask = NonNullable<Parameters<typeof runRepoStart>[0]>["answer"];
+const stockSetup = readFileSync(resolve("templates", "SETUP.md"), "utf8");
 
 // Fixture commits must not leave background maintenance racing the copies of .git below.
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" }).trim();
@@ -86,7 +87,7 @@ describe("the setup screen's states", () => {
   it.each([false, true])("shows a read-only 0.8 upgrade summary (rich %s)", async forceRich => {
     const root = repo("legacy", {
       ".mex/ROUTER.md": "# Old router\n",
-      ".mex/SETUP.md": "# Old setup\n",
+      ".mex/SETUP.md": stockSetup,
       "AGENTS.md": "<!-- mex-agent:skills:start -->\nOld instructions.\n<!-- mex-agent:skills:end -->\n",
     });
     put(root, { ".mex/graph.db": "old cache" });
@@ -103,6 +104,22 @@ describe("the setup screen's states", () => {
     expect(existsSync(recordLocation().record)).toBe(false);
     expect(git(root, "status", "--porcelain")).toBe(before);
     expect(git(root, "worktree", "list", "--porcelain")).toBe(worktrees);
+  }, 30_000);
+
+  it("counts only the managed root when .mex/SETUP.md is customized", async () => {
+    const customSetup = `${stockSetup}Human setup note.\n`;
+    const root = repo("legacy-custom-setup", {
+      ".mex/ROUTER.md": "# Old router\n",
+      ".mex/SETUP.md": customSetup,
+      "AGENTS.md": "<!-- mex-agent:skills:start -->\nOld instructions.\n<!-- mex-agent:skills:end -->\n",
+    });
+    const { text, result } = await setup(root, { ask: async () => { throw new Error("unexpected prompt"); } });
+    const visible = text.replace(/\s+/gu, " ");
+    expect(visible).toContain("Upgrade changes at least 1 tracked file on a new branch and pushes nothing.");
+    expect(readFileSync(join(root, ".mex/SETUP.md"), "utf8")).toBe(customSetup);
+    expect(result.turnedOn).toBe(false);
+    expect(existsSync(recordLocation().record)).toBe(false);
+    expect(git(root, "status", "--porcelain")).toBe("");
   }, 30_000);
 
   it("reports the same file coverage in setup, status and jobs", async () => {
