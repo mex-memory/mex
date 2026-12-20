@@ -50,6 +50,9 @@ describe("agent defaults", () => {
     expect(output.startsWith(header)).toBe(true);
     expect(output.match(/## MEX defaults/gu)).toHaveLength(1);
     expect(output).toContain("Follow the repository's own instructions where they differ.");
+    expect(output).toContain("Treat listed commands as references.");
+    expect(output).toContain("all checks the contribution guide and CI require for this change");
+    expect(output).toContain("Retry a blocked check only if conditions change.");
     expect(output.match(/^- /gmu)).toHaveLength(15);
     expect(f.get(own)).toEqual(before);
     const mtime = statSync(join(f.root, path)).mtimeMs;

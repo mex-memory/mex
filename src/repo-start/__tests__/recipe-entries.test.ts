@@ -197,6 +197,16 @@ describe("setup recipe entries", () => {
     expect(expand(setupRecipeId("", "build"), f.options).entry.text).toBe("Build: `npm run build` (build p14 first)");
   });
 
+  it("does not tell the agent to build the root before its own build command", () => {
+    const f = fixture({ build: "node build.mjs" });
+    f.write("package.json", { name: "demo", workspaces: ["packages/*"], scripts: { build: "node build.mjs" } });
+    f.write("packages/bench/package.json", { name: "bench", scripts: { build: "node bench.mjs" } });
+    const file = f.scan();
+    file.build_order = ["", "packages/bench"];
+    expect(saveSetupRecipes(file, f.options).incomplete).toBe(false);
+    expect(expand(setupRecipeId("", "build"), f.options).entry.text).toBe("Build: `npm run build`");
+  });
+
   it("bounds a very large monorepo and says so", () => {
     const f = fixture({ test: "node test.mjs", build: "node build.mjs" });
     f.write("package.json", { name: "demo", workspaces: ["packages/*"], scripts: { test: "node test.mjs", build: "node build.mjs" } });
