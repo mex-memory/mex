@@ -13,6 +13,7 @@ import { runModel } from "../index.js";
 import { acquireModelAdmission, cancelModelBatch, claimModelBatch, enqueueModelBatch, modelBudgetSnapshot, recoverModelBatches, settleModelBatch, type BatchRequest, type ModelBatchRow } from "../budget-queue.js";
 import { modelWeights, REFERENCE_BATCH, REFERENCE_BATCH_UNITS } from "../budget-prices.js";
 import { weightedTokens } from "../budget-policy.js";
+import { readModelUse } from "../model-use.js";
 import { recordedModelSpend, tokenReservation } from "../consent.js";
 import { setSetting } from "../../settings/index.js";
 
@@ -108,6 +109,20 @@ describe("durable model admissions", () => {
     settleModelBatch(writer, admitted, measured);
     expect(modelBudgetSnapshot(reader(), NOW).spentUnits).toBe(weightedTokens(measured, modelWeights("opus", measured)));
     expect(claimModelBatch(writer, enqueueModelBatch(writer, automatic(51), NOW), NOW)).toBe("cap");
+  });
+
+  it("estimates the displayed share per call and falls back only for unreported model names", () => {
+    setting("own-usage", "status.codex", JSON.stringify({ agent: "codex", status: "readable" }));
+    writer.db.prepare("INSERT INTO own_usage VALUES(?,?,?,?,?,?,0)").run("2026-11-14", "codex", 1_000_000, 0, 0, 0);
+    const batch = enqueueModelBatch(writer, request({ agent: "codex", model: "gpt-6-luna" }), NOW);
+    const call = { agent: "codex", purpose: "filter", input: 150_000, cache_write: 0, cache_read: 0, output: 0,
+      estimated: false, timestamp: iso(NOW), batchId: batch.id };
+    for (const model of ["unknown", "gpt-6.1-sol", "gpt-6.1-sol"]) {
+      expect(recordModelCall({ ...call, model })).toBe(true);
+    }
+    // Two separate short Sol calls plus one short Luna call. Never pool their contexts.
+    const expected = 100 * (150_000 * 100 + 300_000 * 2000) / (550_000 * 2000);
+    expect(readModelUse(reader(), NOW)).toMatchObject({ runs: 3, percent: expected, estimated: true });
   });
 
   it("uses the saved cap for a batch that was queued before the setting changed", () => {
