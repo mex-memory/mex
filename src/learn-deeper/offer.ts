@@ -35,7 +35,7 @@ import { savedCursor } from "./harvest/cursor.js";
 import { knownHotPaths } from "./coverage.js";
 import { dismissLearning, learningDismissed, queueLearning, saveLearningAgent } from "./queue.js";
 import { saveScreenRead } from "./screen-read.js";
-import { recentInput, recentReservation } from "./recent-decisions.js";
+import { newestRecentPulls, recentInput, recentReservation } from "./recent-decisions.js";
 import { reviewReadNotice, startReviewRead, type ReviewProgress, type ReviewResult, type ReviewRun, type ReviewSnapshot } from "./review-read.js";
 
 /** Shown when the offer cannot become a plan and the failure is not a source error. */
@@ -574,13 +574,27 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // `harvest` is reassigned when the runner changes. Closures keep a binding that stays defined.
     let current = harvest;
     const census = current.census!;
+    // A recent decision can be the only work, even with no ordinary review
+    // or document batches. Use the same evidence and reservation as previewHarvest.
+    const cursor = preview?.cursor;
+    const pullsRead = cursor?.recentPulls ?? [];
+    const prompt = preview && current.recentDecisions && recentInput(pullsRead, preview.candidates, current.until, true, true, true).prompt;
+    const reserveRecent = current.recentDecisions && (prompt || cursor?.recentRefs?.length || cursor?.recentLocal?.length);
+    // A saved coordinate can require a reread before we have a prompt. Skip
+    // expired or already loaded PRs. Contributor docs alone only supply context.
+    const pendingDecision = () => {
+      if (!reserveRecent) return false;
+      const since = reviewWindow(new Date(current.until)).since;
+      if (cursor?.recentLocal?.some(ref => ref.source !== "doc" && ref.point.at >= since && ref.point.at < current.until)) return true;
+      const seen = new Set(pullsRead.map(pull => pull.point.id));
+      return newestRecentPulls([...pullsRead, ...(cursor?.recentRefs ?? [])], current.until)
+        .some(pull => !pull.reverted && !seen.has(pull.point.id));
+    };
     // Changing agents reprices the same work without changing coverage.
     const inventoryFor = (chosen: LearningPlan["agent"]) => {
       if (deferred) return deferredHarvest(current, chosen);
       const { total, ceiling } = estimateCensus(census, chosen);
-      const cursor = preview?.cursor;
-      const prompt = preview && current.recentDecisions && recentInput(cursor?.recentPulls ?? [], preview.candidates, current.until, true, true, true).prompt;
-      const recent = current.recentDecisions && (prompt || cursor?.recentRefs?.length || cursor?.recentLocal?.length)
+      const recent = reserveRecent
         ? recentReservation(chosen, prompt || undefined) : { estimate: 0, ceiling: 0 };
       return { ...current, agent: chosen, estimate: total + recent.estimate, ceiling: ceiling + recent.ceiling };
     };
@@ -590,7 +604,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const fixes = local.revert.length + local.cause.length;
     const docs = local.adr.length + local.doc.length;
     const procedures = reader.setting(projectId, "learning.procedures") === "true";
-    const hasSources = deferred || census.triageBatches > 0 || census.docBatches > 0 || procedures;
+    const hasSources = deferred || census.triageBatches > 0 || census.docBatches > 0 || procedures || !!prompt || pendingDecision();
     const forecast = () => {
       const extra = procedures ? procedureEstimate(agent) : 0;
       return {
