@@ -161,9 +161,9 @@ const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time"
 const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
 const NOT_STARTED = "Deep analysis not started · `mex learn` starts it any time";
 
-/** Agents with a model runner that this beta does not offer for deep analysis. */
+/** Agents with a model runner that this version does not offer for deep analysis. */
 const LATER_AGENTS = ["cursor", "antigravity", "gemini", "copilot", "opencode", "kiro", "devin"] as const;
-export const COMING_SOON = "Deep analysis with more agents comes in MEX 0.9.0.";
+export const COMING_SOON = "Deep analysis runs with Claude Code and Codex.";
 
 export function comingSoonAgent(id: string): boolean {
   return (LATER_AGENTS as readonly string[]).includes(id);
@@ -386,7 +386,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !options.confirm && !options.read && !options.dryRun) return;
     const agents = detectAgents();
     if (options.agent && comingSoonAgent(options.agent)) { write(COMING_SOON); return; }
-    // Gemini CLI and Copilot CLI have runners, but this beta offers only Claude Code and Codex.
+    // Gemini CLI and Copilot CLI have runners, but this version offers only Claude Code and Codex.
     const available = runnableAgents(agents).filter(status => status.id === "claude-code" || status.id === "codex");
     const preferred = options.agent ?? configuredAgent(reader, projectId);
     let selected = available.find(status => status.id === preferred) ?? available[0];

@@ -1,3 +1,61 @@
+# MEX 0.9.0
+
+Draft notes for the 0.9.0 candidate. Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.17 or newer.
+
+## What's in 0.9.0
+
+- Deep analysis is optional. `mex learn --dry-run` shows what it would read and an estimate, and spends nothing. A run uses your Claude Code or Codex plan only after you approve it. The offer names what it will read, which agent it uses, and the estimate. `mex cancel` stops a run. `mex learn --review` lists the rules it learned so you can keep or drop them.
+- Run `mex` to open the dashboard on this computer. It shows setup, notes, review, jobs, agents, settings, and deep analysis for your repos.
+- Setup still reads the repo for free: repo commands, rule files, code facts, and a code map. It asks a few questions when it needs your help.
+- Stop checks can send your agent back once for a missed CI step, an untested change, a hand-edited generated file, or the wrong lockfile.
+- MEX adds a small set of agent defaults about keeping changes focused and following the repo's conventions. Run `mex config set agent.defaults off` to remove them.
+
+## Deep analysis consent
+
+Deep analysis stays off until you start it. The first screen shows the sources, the agent, and the estimate. Enter on the confirm screen starts the run on your own plan. Skip leaves it for later; `mex learn` starts it any time. Nothing is spent before that approval.
+
+## Dashboard
+
+Bare `mex` opens the local dashboard by default. Use `mex --terminal` when you want setup in the terminal. The dashboard is served on this computer and covers Home, Knowledge, Activity, Settings, and the deep analysis offer.
+
+## Upgrading from MEX 0.8
+
+The 0.9 workflow uses checked notes in place of the wiki. It drops the wiki commands and the Inbox and Relay skills. Your existing human-written docs stay available.
+
+Update the CLI and run `mex` in the old repo. Run `mex upgrade` to preview the import and cleanup, then use the exact apply command it prints. Review and merge the local upgrade branch when your team is ready. Applying pushes nothing. Everyone working in the repo needs MEX 0.9 before that branch merges. See the [README](README.md#upgrading-from-mex-08) for the full steps.
+
+## Maintenance
+
+Maintenance stays explicit. `mex check` and **Check now** re-check notes against the code locally, without a model. `mex sync` runs the knowledge judge. `mex doctor` lists recorded problems and a fix for each. After a deep analysis run, weekly refresh can look for new reviews and docs every 7–14 days when idle, within the usage cap. Pause those refreshes with `mex config set learning.weekly off --project`. `mex jobs` lists background work.
+
+## Unsigned binaries and fallback
+
+The native hook and graph binaries in this release are unsigned.
+
+If the native hook binary is missing or fails its self-test, install uses a Node fallback that fails open and delivers nothing. Reinstall with the platform package, then run `mex install`, to switch to the native hook.
+
+If the native graph binary is unavailable, the code map uses the WASI fallback shipped with the package.
+
+## Tested scope
+
+This release supports Claude Code and Codex.
+
+## Known limits
+
+- Learned rules mostly reach the agent as text. In some cases a rule can pause an edit.
+- Deep analysis needs a GitHub remote, `gh` signed in, and the Claude Code or Codex command-line tool.
+
+## Going back to 0.8.5
+
+Run `mex uninstall` before replacing the CLI, so the current version can remove the hooks that point to it. Then run `npm i -g mex-agent@0.8.5`.
+
+## Earlier 0.9 betas
+
+- [0.9.0-beta.2.1](https://github.com/mex-memory/mex/releases/tag/v0.9.0-beta.2.1)
+- [0.9.0-beta.2](https://github.com/mex-memory/mex/releases/tag/v0.9.0-beta.2)
+- [0.9.0-beta.1.1](https://github.com/mex-memory/mex/releases/tag/v0.9.0-beta.1.1)
+- [0.9.0-beta.1](https://github.com/mex-memory/mex/releases/tag/v0.9.0-beta.1)
+
 # MEX 0.9.0-beta.2.1
 
 A fix release for 0.9.0-beta.2. Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.17 or newer.

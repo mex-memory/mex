@@ -77,9 +77,9 @@ describe("agent status for mex doctor", () => {
     const f = setup();
     const rows = agentStatuses({ ...f, onPath: program => ["copilot", "opencode", "cursor-agent"].includes(program) });
     expect(rows.map(row => [row.agent, row.ok, row.detail])).toEqual([
-      ["copilot", true, "found · full support comes in MEX 0.9.0"],
-      ["opencode", true, "found · full support comes in MEX 0.9.0"],
-      ["cursor", true, "found · full support comes in MEX 0.9.0"],
+      ["copilot", true, "found · not supported"],
+      ["opencode", true, "found · not supported"],
+      ["cursor", true, "found · not supported"],
     ]);
   });
 

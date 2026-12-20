@@ -9,7 +9,6 @@ import {
   readFileSync,
   realpathSync,
   readdirSync,
-  rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -22,6 +21,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { createBenchmarkEnvironment } from "./release-benchmark/environment.mjs";
+import {
+  removeFixtureRoot,
+  trackChildClose,
+  waitForChildClose,
+} from "../test/fixture-home-cleanup.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OFFICIAL_SKILLS = ["mex-statechart"];
@@ -116,10 +120,11 @@ try {
   process.stdout.write("Packed MEX dashboard and official agent-skills smoke test passed.\n");
 } finally {
   if (child && child.exitCode === null) child.kill("SIGKILL");
+  if (child) await waitForChildClose(child);
   if (retainWorkspace || process.env.MEX_KEEP_SMOKE_WORK === "1") {
     process.stdout.write(`Retained packed smoke workspace: ${work}\n`);
   } else {
-    rmSync(work, { recursive: true, force: true });
+    await removeFixtureRoot(work);
   }
 }
 
@@ -450,6 +455,7 @@ async function verifyBackgroundHub({ cli, project, home, version }) {
   try {
     const link = await readMachineBootstrapUrl(child);
     assertCleanExit(await waitForMachineExit(child), "The background launcher");
+    await waitForChildClose(child);
     const hello = await verifyHello(link.origin, "background", version);
     const lease = readLease(home);
     assert(lease.owner && Number.isSafeInteger(lease.pid) && lease.pid > 0 && lease.pid !== child.pid,
@@ -477,10 +483,10 @@ function startPackagedHub(cli, project, home, args, { background = false } = {})
   const windows = process.platform === "win32";
   const signalBridge = "process.on('message', message => { if (message === 'SIGTERM') { process.emit('SIGTERM'); process.disconnect(); } }); process.channel?.unref();";
   const preload = windows ? ["--import", `data:text/javascript,${encodeURIComponent(signalBridge)}`] : [];
-  return spawn(process.execPath, [...preload, cli, "hub", ...args], {
+  return trackChildClose(spawn(process.execPath, [...preload, cli, "hub", ...args], {
     cwd: project, env, windowsHide: true,
     stdio: windows ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
-  });
+  }));
 }
 
 async function freePort() {
@@ -630,13 +636,16 @@ async function waitForMachineExit(child) {
 }
 
 async function stopPackagedHub(child) {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  if (!child.pid) return;
   try {
-    if (process.platform === "win32") child.send("SIGTERM");
-    else child.kill("SIGTERM");
-    assertCleanExit(await waitForMachineExit(child), "The packaged Hub");
+    if (child.exitCode === null && child.signalCode === null) {
+      if (process.platform === "win32") child.send("SIGTERM");
+      else child.kill("SIGTERM");
+      assertCleanExit(await waitForMachineExit(child), "The packaged Hub");
+    }
   } finally {
     if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+    await waitForChildClose(child);
   }
 }
 

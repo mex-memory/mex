@@ -306,7 +306,7 @@ it.each([false, true])("only names Cursor in the Agents row when setup detects i
     expect(line).not.toContain("Cursor");
     const rows = text.split("\n").filter(value => value.includes("Cursor found"));
     expect(rows).toHaveLength(installed ? 1 : 0);
-    if (installed) expect(rows[0]).toContain("full support comes in MEX 0.9.0");
+    if (installed) expect(rows[0]).toContain("not supported");
   } finally { detection.mockRestore(); }
 }, 60_000);
 
@@ -369,8 +369,8 @@ it("shows one next action and one undo line when there are no agents", async () 
     const visible = text.replace(/\s+/gu, " ");
     expect(answers.map(answer => answer.choice)).toEqual(["1"]);
     expect(visible.match(/no supported agent found/gu)).toHaveLength(1);
-    expect(visible.match(/full support comes in MEX 0\.9\.0/gu)).toHaveLength(1);
-    const later = text.split("\n").find(line => line.includes("full support comes in MEX 0.9.0"));
+    expect(visible.match(/not supported/gu)).toHaveLength(1);
+    const later = text.split("\n").find(line => line.includes("not supported"));
     for (const agent of ["Cursor", "Copilot CLI", "OpenCode"]) expect(later).toContain(agent);
     expect(existsSync(join(root, ".github", "instructions"))).toBe(false);
     expect(visible.match(/To undo:/gu)).toHaveLength(1);

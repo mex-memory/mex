@@ -1,17 +1,21 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn, type ChildProcess } from "node:child_process";
+import { mkdirSync, mkdtempSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { removeFixtureRoot, trackChildClose, waitForChildClose } from "../fixture-home-cleanup.mjs";
 import { freePort, signIn, stop } from "./live-mex.js";
 
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
-function removeTestHome(root: string) {
-  // Windows can hold the child’s working directory briefly after process exit.
-  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+async function stopHub(child: ChildProcess) {
+  try {
+    await stop(child);
+  } finally {
+    await waitForChildClose(child);
+  }
 }
 
 test("B2 opens mex, keeps bookmarks signed in across restarts, and rejects a used link", async ({ page, browser }) => {
@@ -96,7 +100,7 @@ test("B2 opens mex, keeps bookmarks signed in across restarts, and rejects a use
     await expect(brief.getByRole("alert")).toHaveText("The native check evaluator is missing. Reinstall mex or set MEX_HOOK_BINARY.");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
-    await stop(hub.child);
+    await stopHub(hub.child);
     hub = await startHub(root, env, port);
     expect(new URL(hub.link).origin).toBe(origin);
     await page.goto(`${origin}/`);
@@ -118,8 +122,8 @@ test("B2 opens mex, keeps bookmarks signed in across restarts, and rejects a use
       await freshContext.close();
     }
   } finally {
-    try { if (hub) await stop(hub.child); }
-    finally { removeTestHome(root); }
+    try { if (hub) await stopHub(hub.child); }
+    finally { await removeFixtureRoot(root); }
   }
 });
 
@@ -226,8 +230,8 @@ test("reads every main page from a real empty mex home with no accessibility vio
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     expect(fonts.some(url => /\/assets\/[^/]+-[A-Za-z0-9_-]+\.woff2$/u.test(url))).toBe(true);
   } finally {
-    try { if (hub) await stop(hub.child); }
-    finally { removeTestHome(root); }
+    try { if (hub) await stopHub(hub.child); }
+    finally { await removeFixtureRoot(root); }
   }
 });
 
@@ -275,8 +279,8 @@ test("R1 R5 R9 finds first-install session repos through the production routes a
     await expect(row).toBeChecked();
     expect(logs.join("\n")).not.toContain(canary);
   } finally {
-    try { if (hub) await stop(hub.child); }
-    finally { removeTestHome(root); }
+    try { if (hub) await stopHub(hub.child); }
+    finally { await removeFixtureRoot(root); }
   }
 });
 
@@ -300,11 +304,11 @@ test("recovers after an interrupted stream and recognizes when the listener stop
     restored = true;
     await expect.poll(() => refreshed).toBeGreaterThan(0);
     await expect(page.getByText(/^Reconnecting to mex…/u)).toBeHidden();
-    await stop(hub.child);
+    await stopHub(hub.child);
     await expect(page.getByText(/mex stopped running/u)).toBeVisible({ timeout: 10_000 });
   } finally {
-    try { if (hub) await stop(hub.child); }
-    finally { removeTestHome(root); }
+    try { if (hub) await stopHub(hub.child); }
+    finally { await removeFixtureRoot(root); }
   }
 });
 
@@ -321,8 +325,8 @@ test("polls a reachable dashboard when only the event stream is blocked", async 
     expect(poll.status()).toBe(200);
     await expect(page.getByText(/mex stopped running/u)).toBeHidden();
   } finally {
-    try { if (hub) await stop(hub.child); }
-    finally { removeTestHome(root); }
+    try { if (hub) await stopHub(hub.child); }
+    finally { await removeFixtureRoot(root); }
   }
 });
 
@@ -354,10 +358,14 @@ async function startHub(root: string, env: NodeJS.ProcessEnv, port: number) {
   const child = spawn(process.execPath, [cli, "hub", "--foreground", "--no-open", "--port", String(port)], {
     cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
+  trackChildClose(child);
   try {
-    return { child, link: await signIn(child, 10_000) };
+    const link = await signIn(child, 10_000);
+    child.stdout?.resume();
+    child.stderr?.resume();
+    return { child, link };
   } catch (error) {
-    await stop(child);
+    await stopHub(child);
     throw error;
   }
 }

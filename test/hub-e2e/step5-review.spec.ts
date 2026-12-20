@@ -100,7 +100,7 @@ async function mount(page: Page, state: State, path = review) {
     const failure = (status: number, code: string, extra = {}) => json({
       status, code, title: code, detail: "Try again in a moment.", requestId: "review-test", ...extra,
     }, status);
-    if (path === "session") return json({ csrfToken: csrf, mode: "background", version: "0.9.0-beta.2.1", expiresAt: at(365) });
+    if (path === "session") return json({ csrfToken: csrf, mode: "background", version: "0.9.0", expiresAt: at(365) });
     if (path === "session/heartbeat") return route.fulfill({ status: 204 });
     if (path === "projects") return json({ projects: [{ ...repo, checkouts: [{ ...repo.checkouts[0], exists: !state.missing }] }] });
     if (path === "jobs") return json([]);

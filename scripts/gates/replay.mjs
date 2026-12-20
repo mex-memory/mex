@@ -10,7 +10,7 @@ import { replayEvents, sendEvents } from './replay-events.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const corpusDir = join(root, 'scripts', 'gates', 'replay-corpus');
-export const REPLAY_CORPUS_SHA256 = '292c38c5751b40a6c20f598f92510d7dea10388d8838519a3f401d226e10d605';
+export const REPLAY_CORPUS_SHA256 = '35029247d6d8623ca16de5bcd225ef9f0c725a16325fbc8201ffaee007c2d31f';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const maxFileBytes = 8 << 20;
 const fail = (condition, message) => { if (!condition) throw new Error(message); };

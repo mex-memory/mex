@@ -116,7 +116,8 @@ test('the send-back session pins a Stop that sends the agent back once', () => {
   const stops = stop.expected.filter(({ event }) => event === 'Stop');
   assert.equal(stops.length, 2);
   assert.equal(stops[0].reply.decision, 'block');
-  assert.match(stops[0].reply.reason, /You edited `src\/total\.mjs`\. CI runs `npm test` in `\.github\/workflows\/ci\.yml`.*\(mx_cicheck01\)/);
+  assert.match(stops[0].reply.reason, /^- You edited `src\/total\.mjs`\. The local CI check from `\.github\/workflows\/ci\.yml` has not run since your last edit there\. Run `npm test` now\. \(mx_cicheck01\)$/m);
+  assert.doesNotMatch(stops[0].reply.reason, /CI runs/);
   assert.equal(stops[0].reply.systemMessage, 'MEX · asked the agent to run npm test before finishing · type mex what to see more');
   // The continuing Stop is never sent back again.
   assert.deepEqual(stops[1], { event: 'Stop', reply: {} });

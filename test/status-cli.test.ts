@@ -28,7 +28,7 @@ it("doctor reads a read-only JSON view without a legacy scaffold, and mex status
   const plainDoctor = formatStatus(view, { ascii: true });
   for (const agent of ["Cursor", "Copilot CLI", "OpenCode"]) {
     expect(plainDoctor.split(/\r?\n/u).filter(line => line.includes(agent)).map(line => line.trim())).toEqual([
-      `${agent} found - full support comes in MEX 0.9.0`,
+      `${agent} found - not supported`,
     ]);
   }
   expect(problems).toContain("Hook binary missing: run mex install");

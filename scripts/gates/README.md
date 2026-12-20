@@ -41,11 +41,15 @@ publish overlays and all 94 comparisons must agree.
 
 Run `npm run build:node`, build the native engine with
 `cargo build --locked --release` from `native/engine`, and build the hook
-with `go build -trimpath -o bin/mex-hook ./cmd/mex-hook` from `native`
-(use `bin/mex-hook.exe` on Windows). Bundle `refresh-replay.ts` to
+with `go build -trimpath -o .scratch/mex-hook ./cmd/mex-hook` from `native`
+(use `.scratch/mex-hook.exe` on Windows). That directory is already ignored,
+so the binary does not dirty the checkout. Set `MEX_HOOK_BINARY` to
+`native/.scratch/mex-hook` relative to the repository root
+(`native/.scratch/mex-hook.exe` on Windows) so the graph gates use that
+reader. Bundle `refresh-replay.ts` to
 `dist/graph-refresh-replay.mjs` using the esbuild options in the release
-workflow. `MEX_GRAPH_ENGINE` and `MEX_HOOK_BINARY` can select other
-locations. The first run fetches the pins into `MEX_GATE_CACHE` and later
+workflow. `MEX_GRAPH_ENGINE` can select another engine location.
+The first run fetches the pins into `MEX_GATE_CACHE` and later
 runs reuse the verified shallow history. The report records check counts.
 
 Hook timing runs the real Go no-op process test, with its existing 17 ms p95

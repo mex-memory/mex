@@ -129,7 +129,7 @@ async function serve(request: IncomingMessage, response: ServerResponse) {
     return;
   }
   if (resource === "/session") return send(response, MachineSessionSchema, {
-    csrfToken: csrf, expiresAt: "2031-01-01T00:00:00Z", version: "0.9.0-beta.2.1", mode: "background",
+    csrfToken: csrf, expiresAt: "2031-01-01T00:00:00Z", version: "0.9.0", mode: "background",
   });
   if (resource === "/session/heartbeat") { response.writeHead(204).end(); return; }
   if (resource === "/projects") return send(response, MachineProjectsSchema, { projects });

@@ -1,6 +1,6 @@
 {
   "name": "mex-agent",
-  "version": "0.9.0-beta.2.1",
+  "version": "0.9.0",
   "description": "Persistent project memory and deterministic local code graphs for AI coding agents. To set up MEX in a repo, run mex.",
   "type": "module",
   "main": "./dist/index.js",

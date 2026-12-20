@@ -77,10 +77,10 @@ describe("machine-wide hook installation", () => {
     }
     const result = await installAgents({ ...f.options, available: undefined, env: { PATH: bin } });
     expect(result.agents).toEqual(["claude-code", "codex"]);
-    expect(result.notices.filter(line => line.includes("full support"))).toEqual([
-      "Cursor found · full support comes in MEX 0.9.0",
-      "Copilot CLI found · full support comes in MEX 0.9.0",
-      "OpenCode found · full support comes in MEX 0.9.0",
+    expect(result.notices.filter(line => line.includes("not supported"))).toEqual([
+      "Cursor found · not supported",
+      "Copilot CLI found · not supported",
+      "OpenCode found · not supported",
     ]);
     expect(existsSync(f.copilot)).toBe(false);
     expect(existsSync(join(f.user, ".config"))).toBe(false);
