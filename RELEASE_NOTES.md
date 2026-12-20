@@ -4,15 +4,15 @@ Draft notes for the 0.9.0 candidate. Install with `npm i -g mex-agent` and run `
 
 ## What's in 0.9.0
 
-- Deep analysis is optional. `mex learn --dry-run` shows what it would read and an estimate, and spends nothing. A run uses your Claude Code or Codex plan only after you approve it. The offer names what it will read, which agent it uses, and the estimate. `mex cancel` stops a run. `mex learn --review` lists the rules it learned so you can keep or drop them.
+- Deep analysis is optional. `mex learn --dry-run` shows source counts for what it would read and makes no model calls. A run uses your Claude Code or Codex plan only after you approve it. The offer shows those source counts and which agent it uses. `mex cancel` asks before stopping live jobs in this repo. `mex jobs cancel <n>` stops one job. `mex learn --review` lists the rules it learned so you can keep or drop them.
 - Run `mex` to open the dashboard on this computer. It shows setup, notes, review, jobs, agents, settings, and deep analysis for your repos.
 - Setup still reads the repo for free: repo commands, rule files, code facts, and a code map. It asks a few questions when it needs your help.
-- Stop checks can send your agent back once for a missed CI step, an untested change, a hand-edited generated file, or the wrong lockfile.
+- Stop checks can send your agent back once for a missed CI step, an untested change, or a missing required file such as a changeset.
 - MEX adds a small set of agent defaults about keeping changes focused and following the repo's conventions. Run `mex config set agent.defaults off` to remove them.
 
 ## Deep analysis consent
 
-Deep analysis stays off until you start it. The first screen shows the sources, the agent, and the estimate. Enter on the confirm screen starts the run on your own plan. Skip leaves it for later; `mex learn` starts it any time. Nothing is spent before that approval.
+Deep analysis stays off until you start it. The first screen shows the source counts and the agent. Enter on the confirm screen starts the run on your own plan. Skip leaves it for later. `mex learn` starts it any time. Nothing is spent before that approval.
 
 ## Dashboard
 
@@ -22,7 +22,7 @@ Bare `mex` opens the local dashboard by default. Use `mex --terminal` when you w
 
 The 0.9 workflow uses checked notes in place of the wiki. It drops the wiki commands and the Inbox and Relay skills. Your existing human-written docs stay available.
 
-Update the CLI and run `mex` in the old repo. Run `mex upgrade` to preview the import and cleanup, then use the exact apply command it prints. Review and merge the local upgrade branch when your team is ready. Applying pushes nothing. Everyone working in the repo needs MEX 0.9 before that branch merges. See the [README](README.md#upgrading-from-mex-08) for the full steps.
+Update the CLI and run `mex` in the old repo. Run `mex upgrade` to preview the import and cleanup, then use the exact apply command it prints. `mex upgrade --diff` shows the tracked changes. When the preview has tracked changes, applying commits to a local branch and pushes nothing. Review and merge that branch when your team is ready. Local-only imports commit nothing. Everyone working in the repo needs MEX 0.9 before a tracked upgrade branch merges. See the [README](README.md#upgrading-from-mex-08) for the full steps.
 
 ## Maintenance
 
@@ -43,7 +43,7 @@ This release supports Claude Code and Codex.
 ## Known limits
 
 - Learned rules mostly reach the agent as text. In some cases a rule can pause an edit.
-- Deep analysis needs a GitHub remote, `gh` signed in, and the Claude Code or Codex command-line tool.
+- Deep analysis needs a GitHub or GitLab remote and the Claude Code or Codex command-line tool. GitHub reviews also need `gh` signed in. Other projects can still use local docs and history.
 
 ## Going back to 0.8.5
 

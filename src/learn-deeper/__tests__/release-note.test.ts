@@ -3,7 +3,7 @@ import { expect, it } from "vitest";
 
 it("describes 0.9.0 for people installing it from npm, with its limits and the way back to 0.8.5", () => {
   const notes = readFileSync(new URL("../../../RELEASE_NOTES.md", import.meta.url), "utf8");
-  expect(notes.startsWith("# MEX 0.9.0\n")).toBe(true);
+  expect(/^# MEX 0\.9\.0(?:\r\n|\n)/.test(notes)).toBe(true);
   expect(notes).toContain("npm i -g mex-agent");
   expect(notes).toContain("Deep analysis");
   expect(notes).toContain("after you approve");

@@ -5,11 +5,11 @@ All notable changes to this project will be documented in this file.
 ## [0.9.0] (unreleased)
 
 - Bare `mex` opens the local dashboard. It covers Home, Knowledge, Activity, Setup, and Settings, including the Deep Analysis offer. `mex --terminal` keeps setup in the terminal.
-- Deep Analysis (`mex learn`) stays optional. `mex learn --dry-run` shows what it would read and an estimate, and spends nothing. A run uses the Claude Code or Codex plan only after approval. `mex cancel` stops a run. `mex learn --review` lists the rules it learned so you can keep or drop them. `mex learn --no-weekly` runs once; `mex config set learning.weekly off --project` pauses later refreshes.
+- Deep Analysis (`mex learn`) stays optional. `mex learn --dry-run` shows source counts for what it would read and makes no model calls. A run uses the Claude Code or Codex plan only after approval. `mex cancel` asks before stopping live jobs in this repo. `mex jobs cancel <n>` stops one job. `mex learn --review` lists the rules it learned so you can keep or drop them. `mex learn --no-weekly` runs once. `mex config set learning.weekly off --project` pauses later refreshes.
 - Setup still reads the repo without a model call: commands, rule files, code facts, and a code map. It asks a few questions when it needs help.
-- Stop checks can send the agent back once for a missed CI step, an untested change, a hand-edited generated file, or the wrong lockfile.
+- Stop checks can send the agent back once for a missed CI step, an untested change, or a missing required file such as a changeset.
 - Agent defaults cover keeping changes focused and following the repo's conventions. Turn them off with `mex config set agent.defaults off`.
-- Upgrade from 0.8 with `mex upgrade` for a preview. `mex upgrade --diff` shows every line. Apply the exact revision with `mex upgrade --apply --expect <revision>`. Applying commits to a local branch and pushes nothing unless `--pr` is given.
+- Upgrade from 0.8 with `mex upgrade` for a preview. `mex upgrade --diff` shows the tracked changes. Apply the exact revision with `mex upgrade --apply --expect <revision>`. Tracked changes commit to a local branch and push nothing unless `--pr` is given. Local-only imports commit nothing.
 - This release supports Claude Code and Codex.
 
 ## [0.9.0-beta.2.1]
