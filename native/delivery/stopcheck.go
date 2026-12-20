@@ -838,7 +838,7 @@ func stopMessage(found []stopFinding) string {
 	}
 	// The person decides, through the agent: only the agent can tell
 	// whether they asked to skip a chore, in whatever words they used.
-	b.WriteString("\n\nDo these unless the person asked you not to. If they did, or a command can't run here, say in one line what you skipped and why. MEX won't send you back for these again.")
+	b.WriteString("\n\nDo these unless the person asked you not to. Retry a blocked check only if conditions change. Report failures and say what you skipped and why. MEX won't send you back for these again.")
 	return b.String()
 }
 

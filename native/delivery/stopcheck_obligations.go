@@ -164,6 +164,8 @@ func stopObligation(e *entries.Entry) bool {
 	return e.Kind == "procedure" && (e.Source.Type == "ci" || e.Source.Type == "rule-file")
 }
 
+// Missing proof can mean a failed, interrupted or narrower run. Keep the
+// obligation without telling the agent it never tried the command.
 func obligationLine(e *entries.Entry, edited, commands []string, by editor) string {
 	run := make([]string, len(commands))
 	for i, c := range commands {
@@ -174,15 +176,15 @@ func obligationLine(e *entries.Entry, edited, commands []string, by editor) stri
 		if file == "" {
 			file = "the repo instructions"
 		}
-		return fmt.Sprintf("%s %s. `%s` says to run %s before you finish, and %s not run since %s. Run %s now. (%s)",
-			by.edited("edited"), namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "it has", "they have"), by.lastEdit(), joinOr(run, "and"), e.ID)
+		return fmt.Sprintf("%s %s. `%s` says to run %s before you finish. %s unverified since %s. (%s)",
+			by.edited("edited"), namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "It remains", "They remain"), by.lastEdit(), e.ID)
 	}
 	where := ""
 	if e.Source.Ref != "" {
 		where = " from `" + e.Source.Ref + "`"
 	}
-	return fmt.Sprintf("%s %s. %s%s %s not run since %s there. Run %s now. (%s)",
-		by.edited("edited"), namedFiles(edited), pick(len(run), "The local CI check", "The local CI checks"), where, pick(len(run), "has", "have"), by.lastEdit(), joinOr(run, "and"), e.ID)
+	return fmt.Sprintf("%s %s. %s%s %s unverified since %s. Run %s. (%s)",
+		by.edited("edited"), namedFiles(edited), pick(len(run), "The local CI check", "The local CI checks"), where, pick(len(run), "remains", "remain"), by.lastEdit(), joinOr(run, "and"), e.ID)
 }
 
 // ── One command ──

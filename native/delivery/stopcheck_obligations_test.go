@@ -119,6 +119,33 @@ func TestStopUnavailableRunnerPreservesOtherChecks(t *testing.T) {
 	}
 }
 
+func TestStopUnverifiedCheckKeepsObligationWithoutBlindRetry(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		run  string
+		exit int
+	}{
+		{"failed", "bun run test", 1},
+		{"interrupted", "bun run test", 130},
+		{"narrower wrapped run", "env -u NO_COLOR bun run test --project main --coverage.enabled=false", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			bundleObligation(f, "mx_factbundle", "**", "bun run test", "npm run build")
+			f.start("startup")
+			f.journal(editRow("src/app.ts"), commandRow(tc.run, tc.exit))
+			r := stopNow(f)
+			if r.Decision != contract.Deny || !strings.Contains(r.Reason, "bun run test") || !strings.Contains(r.Reason, "npm run build") {
+				t.Fatalf("lost a required check: %+v", r)
+			}
+			if strings.Contains(r.Reason, "not run since") || !strings.Contains(r.Reason, "unverified") ||
+				!strings.Contains(r.Reason, "blocked") || !strings.Contains(r.Reason, "conditions change") {
+				t.Fatalf("the agent needs to distinguish unfinished checks from a blocked retry: %+v", r)
+			}
+		})
+	}
+}
+
 func runObligationCases(t *testing.T, commands []string, cases []obligationCase, setup ...func(*fixture)) {
 	t.Helper()
 	for _, c := range cases {
