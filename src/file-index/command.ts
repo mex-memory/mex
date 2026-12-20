@@ -43,7 +43,12 @@ export async function runIndexOutline(file: string, options: { json?: boolean })
   writer.close();
   const { openIndex } = await import("./read.js");
   const index = openIndex({ recordDirectory: directory, projectId, checkout });
-  if (!index) { console.log("This checkout has no index yet. Run `mex index` to build it."); process.exitCode = 1; return; }
+  if (!index) {
+    if (options.json) console.log(JSON.stringify({ path: file, not_indexed: "not in the index" }));
+    else console.log("This checkout has no index yet. Run `mex index` to build it.");
+    process.exitCode = 1;
+    return;
+  }
   try {
     const answer = index.outline(file);
     if (options.json) { console.log(JSON.stringify(answer, null, 2)); return; }
