@@ -26,7 +26,13 @@ Personal notes are stored on this machine in the MEX home folder. MEX has no hos
 
 `mex share` is unavailable in 0.9. Team sharing uses files already tracked in the repository. Existing shared files and branches stay as they are. Use `mex note` for personal notes. MEX still reads repository notes already tracked in `.mex/learned/` and committed rule files.
 
-When MEX delivers notes or rules, the agent sees the relevant context for that work. Deep analysis and some background work can use your Claude Code or Codex agent plan after you approve a run.
+When MEX delivers notes or rules, the agent sees the relevant context for that work.
+
+Setup is free and local. Deep analysis uses your Claude Code or Codex agent plan after you approve a run.
+
+Some automatic background work uses that installed agent plan by default. After a session starts, or after edits sit idle, MEX can check whether a note is still current. It can also prepare checks for a saved note that has none yet. These calls run when MEX is on in this repo, background work is on, the agent command is available, and the usage cap still has room. Preparing checks for a saved note also needs capture on. Learning from what you type stays off until you run `mex config set learning.statements on`.
+
+Run `mex config set background.enabled off` to hold automatic background work on this computer. Work you start yourself can run. The dashboard can stay open.
 
 Telemetry is on by default and sends usage counts. After an upgrade from 0.8, MEX shows the telemetry notice once. A pre-existing opt-out stays in force. Reports use a random installation ID, which is pseudonymous. Reports leave out code, file paths, prompts, and repo names. Turn it off with `mex telemetry off` or `DO_NOT_TRACK=1`. `mex telemetry inspect` shows what is sent. Details are in [TELEMETRY.md](https://github.com/mex-memory/mex/blob/v0.9.0/TELEMETRY.md).
 
@@ -70,6 +76,7 @@ In Codex, review and trust MEX's hooks once with `/hooks` in the Codex CLI, or *
 ## Known limits
 
 - Learned rules mostly reach the agent as text. In some cases a rule can pause an edit.
+- Reviewed guidance can be wrong when repo docs conflict with the code.
 - Deep analysis needs a GitHub or GitLab remote and the Claude Code or Codex command-line tool. GitHub reviews also need `gh` signed in. This version leaves GitLab merge requests unread. Other projects can still use local docs and history.
 - A second deep analysis run can return a different set of rules. Extra verification can increase token use on your Claude Code or Codex plan. Token use also varies with the repo, the sources, and the agent.
 
