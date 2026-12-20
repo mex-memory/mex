@@ -9,6 +9,7 @@ import type { ModelRequest, ModelResult } from "../src/model-runner/index.js";
 import { openRecord } from "../src/record/index.js";
 import { realPath } from "../src/record/project.js";
 import { buildIndex } from "../src/file-index/build.js";
+import { removeFixtureRoot } from "./fixture-home-cleanup.mjs";
 
 import REVIEW from "../scripts/knowledge-bench/reviewed-v2.json";
 
@@ -31,7 +32,7 @@ beforeAll(async () => {
 }, 300_000);
 beforeEach(() => { vi.stubEnv("MEX_HOME", join(base, `isolated-${serial++}`)); vi.stubEnv("MEX_OFF", "0"); });
 afterEach(() => vi.unstubAllEnvs());
-afterAll(() => {
+afterAll(async () => {
   // Remove only known temporary fixture worktrees through Git, without force.
   if (base) {
     const trees = git("worktree", "list", "--porcelain").split(/\r?\n/u).filter(l => l.startsWith("worktree ")).map(l => realPath(l.slice(9)));
@@ -40,7 +41,7 @@ afterAll(() => {
       rmSync(join(tree, ".mex"), { recursive: true });
       git("worktree", "remove", tree);
     }
-    rmSync(base, { recursive: true });
+    await removeFixtureRoot(base);
   }
 });
 const options = () => ({ plan: makePlan(corpus, subject, "b".repeat(40)), corpus, subject, binary, work: join(base, `run-${serial++}`), refreshIndex: () => {} });

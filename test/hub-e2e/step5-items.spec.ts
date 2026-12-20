@@ -448,7 +448,8 @@ test("personal edits replace old checks and recover an older scoped note without
     expect(recovered.mex.checks).toMatchObject([{ kind: "scope", role: "supporting", target: { glob: "src/jsx/**" } }]);
     expect({ ...recovered, mex: { ...recovered.mex, checks: [] } }).toEqual(before);
     await expect(original.getByText(/only checks whether files match this path/)).toBeVisible();
-    await expect(original.getByText("Up to date", { exact: true }).first()).toBeVisible();
+    await expect(original.getByText("Limited check", { exact: true }).first()).toBeVisible();
+    await expect(original.getByText("Up to date", { exact: true })).toHaveCount(0);
     await page.reload();
     await expect(original.getByRole("button", { name: "Check now" })).toBeVisible();
     await original.getByRole("button", { name: "Edit", exact: true }).click();
@@ -456,17 +457,23 @@ test("personal edits replace old checks and recover an older scoped note without
     await saveEdit(page, revised, revised);
     const updated = panel(page, revised);
     await expect(updated.getByText("Saved", { exact: true })).toBeVisible(afterWrite);
-    expect(saved().mex.checks).toMatchObject([{ kind: "key", target: { file: "package.json", pointer: "/scripts/test" } }]);
+    expect(saved().mex.checks).toMatchObject([{ kind: "key", role: "supporting", target: { file: "package.json", pointer: "/scripts/test" } }]);
     await expect(updated.getByText(/Last checked/).first()).toBeVisible();
     await expect(updated.getByText(/only checks whether/)).toHaveCount(0);
     await page.reload();
-    await expect(updated.getByText("Up to date", { exact: true }).first()).toBeVisible();
+    await expect(updated.getByText("Limited check", { exact: true }).first()).toBeVisible();
+    await expect(updated.getByText("The references still match. These checks can’t confirm the full claim.", { exact: true })).toBeVisible();
+    await expect(updated.getByText("Up to date", { exact: true })).toHaveCount(0);
     const terminal = "Run npm run lint after changing components.";
     f.command(repo, "edit", id, terminal, "--one-line", terminal);
-    expect(saved().mex.checks).toMatchObject([{ kind: "key", target: { file: "package.json", pointer: "/scripts/lint" } }]);
+    expect(saved().mex.checks).toMatchObject([{ kind: "key", role: "supporting", target: { file: "package.json", pointer: "/scripts/lint" } }]);
     await page.reload();
     await expect(panel(page, terminal).getByText(/Last checked/).first()).toBeVisible();
     await expect(panel(page, terminal).getByRole("button", { name: "Check now" })).toBeVisible();
+    await expect(panel(page, terminal).getByText("Limited check", { exact: true }).first()).toBeVisible();
+    await expect(panel(page, terminal).getByText("The references still match. These checks can’t confirm the full claim.", { exact: true })).toBeVisible();
+    await expect(panel(page, terminal).getByText("Up to date", { exact: true })).toHaveCount(0);
+    await expect(panel(page, terminal).getByText(/only checks whether/)).toHaveCount(0);
   } finally { await f.close(); }
 });
 
