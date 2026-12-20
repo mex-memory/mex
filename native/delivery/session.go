@@ -241,7 +241,9 @@ func resumeCorrections(h *record.Hooks, ev contract.Event, env Environment) (str
 	var plan []planned
 	used := 0
 	for _, g := range given {
-		if g.EntryID == startMarker {
+		// Synthetic receipts (startup, locations, caller cards, etc.) are
+		// not stored notes. Their absence from byID is never a deletion.
+		if strings.HasPrefix(g.EntryID, "mex:") {
 			continue
 		}
 		it := k.byID[g.EntryID]
@@ -259,6 +261,13 @@ func resumeCorrections(h *record.Hooks, ev contract.Event, env Environment) (str
 				text = it.Full
 			}
 			if matchesGiven(it, text, g.ContentHash) {
+				continue
+			}
+			// Older hooks marked some one-line moments as full. Trust the
+			// short form only when its hash also proves the entire entry
+			// is unchanged, including any edits confined to the body.
+			legacyLine := g.Moment == momentDigest || g.Moment == momentEdit && it.Entry.Kind == "procedure"
+			if g.Form == "full" && legacyLine && it.Hash != "" && matchesGiven(it, it.OneLine, g.ContentHash) {
 				continue
 			}
 			s, ok := k.oneLine(g.EntryID, "correction")

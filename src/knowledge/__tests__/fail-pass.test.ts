@@ -238,6 +238,69 @@ describe("the fail-pass job", () => {
     expect(Number(writer.setting(project, cursorKey(checkout)))).toBe(edit.at(-1));
   });
 
+  it("keeps named test runs on the observed files, even when siblings share the same runner", async () => {
+    const run = "pnpm run test --run test/parse.test.ts";
+    const first = record("parse", [["command", "CI=1 " + run, 1], ["edit", "src/parse.ts"], ["command", "CI=1 " + run, 0]]);
+    const sibling = run.replace("parse", "format");
+    record("format", [["command", "CI=1 " + sibling, 1], ["edit", "src/format.ts"], ["command", "CI=1 " + sibling, 0]]);
+    expect(await runJob()).toMatchObject({ state: "done" });
+    const saved = entries().sort((a, b) => a.mex.one_line.localeCompare(b.mex.one_line));
+    expect(saved.map(e => [e.mex.scope, e.mex.one_line])).toEqual([
+      [["src/format.ts"], "After changes to `src/format.ts`, run `pnpm run test --run test/format.test.ts` with `CI=1` set; it caught a failure here."],
+      [["src/parse.ts"], "After changes to `src/parse.ts`, run `pnpm run test --run test/parse.test.ts` with `CI=1` set; it caught a failure here."],
+    ]);
+    expect(JSON.parse(writer.setting(project, `knowledge.gate.${saved[1]!.mex.id}`)!).evidence).toEqual(first);
+  });
+
+  it("narrows an old observation in place and refreshes its scope from the latest matching run", async () => {
+    const run = "pytest tests/test_parse.py::test_empty";
+    const evidence = record("legacy", [["command", run, 1], ["edit", "lib/parse.py"], ["command", run, 0]]);
+    const legacy = "After changes in `lib`, run `pytest tests/test_parse.py::test_empty`; it caught a failure here.";
+    expect(await propose([{ producer: "fail-pass", key: JSON.stringify(["edit", [run], "lib"]), kind: "procedure",
+      text: legacy, oneLine: legacy, source: { type: "observed", ref: "capture journal" }, model: "none",
+      anchors: { scope: ["lib/**"] }, evidence }], { projectPath: root, home })).toMatchObject([{ status: "accepted" }]);
+    const id = entries()[0]!.mex.id;
+    await runJob();
+    expect(entries().map(e => [e.mex.id, e.mex.scope])).toEqual([[id, ["lib/parse.py"]]]);
+    // Interleaved sessions. The latest pass wins, even if that session started first.
+    record("next", [["command", run, 1]]);
+    record("short", [["command", run, 1], ["edit", "lib/short.py"], ["command", run, 0]]);
+    record("next", [["edit", "lib/lexer.py"], ["command", run, 0]]);
+    await runJob();
+    expect(entries().map(e => [e.mex.id, e.mex.scope])).toEqual([[id, ["lib/lexer.py"]]]);
+  });
+
+  it("uses distinct literal paths across folders and never widens invalid paths into globs", async () => {
+    const run = 'npx vitest run "./test/foo.spec.ts"';
+    record("multi", [["command", run, 1], ["edit", "src/foo.ts"], ["edit", "src/foo.ts"], ["edit", "test/foo.spec.ts"], ["command", run, 0]]);
+    for (const [index, path] of ["src/*.ts", "src/[id].ts", "src/a?.ts", "src/{a,b}.ts", "../src/a.ts", "C:/src/a.ts", "/src/a.ts", "src/a`.ts"].entries()) {
+      const single = `npx vitest run test/unsafe${index}.test.ts`;
+      record(`unsafe${index}`, [["command", single, 1], ["edit", path], ["command", single, 0]]);
+    }
+    expect(readFailPass(writer, project, checkout)?.proposals).toHaveLength(1);
+    await runJob();
+    expect(entries().map(e => e.mex.scope)).toEqual([["src/foo.ts", "test/foo.spec.ts"]]);
+  });
+
+  it("does not treat a config, suite, or environment value as a named test file", async () => {
+    for (const [index, run] of ["npx vitest run --config test/vitest.config.ts", "pnpm test", "CONFIG=test/date.test.ts npm test", "go test ./..."].entries()) {
+      record(`suite${index}`, [["command", run, 1], ["edit", "src/date.ts"], ["command", run, 0]]);
+    }
+    expect(readFailPass(writer, project, checkout)?.proposals.map(p => p.anchors?.scope)).toEqual(Array(4).fill(["src/**"]));
+  });
+
+  it("keeps evidence for every targeted file or declines to learn a broader recipe", () => {
+    const run = "go test parse.go parse_test.go";
+    const repeated = Array.from({ length: 16 }, (): Step => ["edit", "parse.go"]);
+    const ids = record("repeated", [["command", run, 1], ...repeated, ["edit", "parse_test.go"], ["command", run, 0]]);
+    const many = Array.from({ length: 17 }, (_, i): Step => ["edit", `src/file${i}.ts`]);
+    record("bulk", [["command", "vitest test/date.test.ts", 1], ...many, ["command", "vitest test/date.test.ts", 0]]);
+    const proposals = readFailPass(writer, project, checkout)!.proposals;
+    expect(proposals).toHaveLength(1);
+    expect(proposals[0]!.anchors?.scope).toEqual(["parse.go", "parse_test.go"]);
+    expect(proposals[0]!.evidence).toEqual([ids[0], ...ids.slice(-3)]);
+  });
+
   it("gives none for pass-only, fail-only, other-command, destructive-prep and scripted sessions", async () => {
     record("pass", [["command", "npm test", 0], ["command", "npm test", 0]]);
     record("fail", [["command", "npm test", 1], ["edit", "a.ts"], ["command", "npm test", 1]]);

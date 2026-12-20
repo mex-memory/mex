@@ -179,6 +179,11 @@ func packInto(items []shaped, companions func(string) *shaped, reserveBudget int
 		fullCost, lineCost := s.fullTok+overhead, s.lineTok+overhead
 		if s.fullTok > 0 && fullCost <= limit-*spent && (*spent+fullCost <= momentTarget || *spent == 0 || s.reserve || s.action == "replaced") {
 			p.form, p.text, p.tokens = "full", s.full, fullCost
+			// A procedure at first edit or a digest can put the one-line
+			// text in both slots. Resume needs the form actually delivered.
+			if s.lineOnly && s.action == "given" && p.text == s.oneLine {
+				p.form = "one-line"
+			}
 		} else if s.lineTok > 0 && lineCost <= limit-*spent {
 			p.form, p.text, p.tokens = "one-line", s.oneLine, lineCost
 		} else {

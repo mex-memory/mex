@@ -112,6 +112,58 @@ func TestResumeCorrections(t *testing.T) {
 	mustBeEmpty(t, f.start("resume"))
 }
 
+func TestResumeOneLineProcedure(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			f := newFixture(t)
+			f.agent = "codex"
+			note := spec{id: "mx_fix11111111111111111111111111111111", kind: "procedure", level: "personal", scope: "src/**",
+				source: "observed", producer: "fail-pass", evidence: "observed", ref: "capture journal", label: "found by Codex",
+				oneLine: "After changes in src, run npm test.", text: "After changes in src, run npm test. This caught a missing import."}
+			f.entry(note)
+			f.start("startup")
+			out := f.send(f.event(contract.PostTool, editDone(f, "src/a.ts", "y")))
+			mustHave(t, out, note.oneLine)
+			if strings.Contains(out, "missing import") {
+				t.Fatalf("expected only the one-line procedure: %q", out)
+			}
+			if legacy {
+				// Earlier hooks recorded the one-line text hash but labelled it full.
+				db, err := sqlOpen(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err := db.Exec("UPDATE deliveries SET form='full' WHERE entry_id=? AND action='given'", note.id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustBeEmpty(t, f.start("resume"))
+			// For the legacy receipt change only the body. The identical
+			// summary alone must not suppress the update.
+			if !legacy {
+				note.oneLine = "After changes in src, run npm run test:unit."
+			}
+			note.text = note.oneLine + " The test script changed."
+			f.entry(note)
+			mustHave(t, f.start("resume"), "Updated:", note.oneLine)
+			mustBeEmpty(t, f.start("resume"))
+		})
+	}
+}
+
+func TestResumeFullBodyChanged(t *testing.T) {
+	f := newFixture(t)
+	note := spec{id: "mx_bodychange", kind: "pitfall", scope: "src/a.ts", oneLine: "Check the import order.", text: "Check the import order. Load A before B."}
+	f.entry(note)
+	f.start("startup")
+	mustHave(t, f.send(f.event(contract.PostToolBatch, read(f.file("src/a.ts", "a"), "a"))), "Load A before B.")
+	mustBeEmpty(t, f.start("resume"))
+	note.text = note.oneLine + " Load the helper before B."
+	f.entry(note)
+	mustHave(t, f.start("resume"), "Updated:", note.oneLine)
+}
+
 // transcript writes a Claude Code-shaped JSONL transcript.
 func transcript(t *testing.T, path string, lines []map[string]any) {
 	t.Helper()

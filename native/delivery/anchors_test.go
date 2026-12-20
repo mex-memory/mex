@@ -137,6 +137,11 @@ func TestPromptAnchorOnByDefaultAndNoIndexSilence(t *testing.T) {
 	if !record.Acted("prompt-anchor", record.SurfaceTarget{Paths: []string{"src/pool.ts"}}, record.SurfaceTool{Paths: []string{"src/pool.ts"}, Open: true, Success: true}) {
 		t.Fatal("acted")
 	}
+	// A live location has a delivery receipt but no stored note to retract.
+	mustBeEmpty(t, f.start("resume"))
+	if got := f.rows("moment='correction'"); len(got) != 0 {
+		t.Fatalf("location was mistaken for a removed note: %v", got)
+	}
 }
 
 func TestLaterPromptArmsAnotherFileWithoutRewritingTheEarlierTarget(t *testing.T) {
