@@ -2,6 +2,9 @@ package delivery
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -45,6 +48,75 @@ type obligationCase struct {
 	asks []string
 	// files are the edits the send-back names.
 	files []string
+}
+
+func TestStopUnavailablePackageManager(t *testing.T) {
+	const run = "bun run test"
+	for _, tc := range []struct {
+		name             string
+		attempt          record.JournalRow
+		installed, quiet bool
+	}{
+		{"shell could not find runner", commandRow(run, 127), false, true},
+		{"Codex reports exit through the transcript", record.JournalRow{Kind: "command", Text: run, CallID: "unavailable"}, false, true},
+		{"an installed runner can return 127 for a missing child", commandRow(run, 127), true, false},
+		{"an actual failure", commandRow(run, 1), false, false},
+		{"no attempt", commandRow("git status", 0), false, false},
+		{"a different check", commandRow("bun run lint", 127), false, false},
+		{"ambiguous compound exit", commandRow(run+" && missing", 127), false, false},
+		{"a path override", commandRow("PATH=/empty "+run, 127), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			bundleObligation(f, "mx_factbundle", "**", run)
+			f.start("startup")
+			f.journal(editRow("src/app.ts"), tc.attempt)
+			bin := t.TempDir()
+			t.Setenv("PATH", bin)
+			addRunner := func() {
+				name := "bun"
+				if runtime.GOOS == "windows" {
+					name += ".exe"
+				}
+				if err := os.WriteFile(filepath.Join(bin, name), []byte("not invoked"), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.installed {
+				addRunner()
+			}
+			env := f.env()
+			env.HostExit = func(id, at string) (int, bool) { return 127, id == "unavailable" }
+			r := StopChecks(f.event(contract.Stop), env)
+			if !tc.quiet {
+				if r.Decision != contract.Deny || !strings.Contains(r.Reason, run) {
+					t.Fatalf("lost a required check: %+v", r)
+				}
+				return
+			}
+			if r.Decision == contract.Deny || !strings.Contains(r.PersonLine, "bun") || !strings.Contains(r.PersonLine, "unverified") {
+				t.Fatalf("expected an unavailable runner notice without a retry: %+v", r)
+			}
+			// An unavailable runner must not burn this rule's one send-back.
+			addRunner()
+			f.journal(editRow("src/next.ts"))
+			if next := stopNow(f); next.Decision != contract.Deny || !strings.Contains(next.Reason, run) {
+				t.Fatalf("missed a later check: %+v", next)
+			}
+		})
+	}
+}
+
+func TestStopUnavailableRunnerPreservesOtherChecks(t *testing.T) {
+	f := newFixture(t)
+	bundleObligation(f, "mx_factbundle", "**", "bun run test", "npm run build")
+	f.start("startup")
+	f.journal(editRow("src/app.ts"), commandRow("bun run test", 127))
+	t.Setenv("PATH", t.TempDir())
+	r := stopNow(f)
+	if r.Decision != contract.Deny || strings.Contains(r.Reason, "bun run test") || !strings.Contains(r.Reason, "npm run build") {
+		t.Fatalf("wrong local checks: %+v", r)
+	}
 }
 
 func runObligationCases(t *testing.T, commands []string, cases []obligationCase, setup ...func(*fixture)) {

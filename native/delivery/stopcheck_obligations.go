@@ -23,9 +23,11 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -44,8 +46,9 @@ import (
 // whose commands check an edit of this turn and did not run, or anything
 // that settles them, after the last such edit.
 func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState, broadLearned func(*entries.Entry) bool,
-	supported func(*entries.Item, string) bool, tests *editTests, checkout string) []stopFinding {
+	supported func(*entries.Item, string) bool, tests *editTests, checkout string) ([]stopFinding, string) {
 	var out []stopFinding
+	var unavailable string
 	for i := range snap.Items {
 		it := &snap.Items[i]
 		e := it.Entry
@@ -67,6 +70,7 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 		}
 		sort.Strings(edited)
 		var missing, files []string
+		var skipped, skippedFile string
 		for _, run := range commands {
 			c := parseObligationCommand(run, checkout)
 			if c.opaque {
@@ -84,12 +88,19 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 					continue
 				}
 				if !contains(missing, run) {
+					if manager := turn.missingManager(run); manager != "" {
+						skipped, skippedFile = manager, rel
+						break
+					}
 					missing = append(missing, run)
 				}
 				if !contains(files, rel) {
 					files = append(files, rel)
 				}
 			}
+		}
+		if skipped != "" && !broadLearned(e) && supported(it, skippedFile) {
+			unavailable = skipped
 		}
 		if len(missing) == 0 {
 			continue
@@ -104,7 +115,33 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].rule < out[j].rule })
-	return out
+	return out, unavailable
+}
+
+// A missing runner is not a passing check. Avoid a pointless retry only for a
+// standalone package command attempted this turn. An installed manager may
+// itself return 127 for a missing dependency, so require both signals. Never
+// look up a path supplied by the repository or execute the command.
+func (t stopTurn) missingManager(run string) string {
+	words := shellparse.Words(run)
+	if len(words) < 2 || !scriptManagers[words[0]] || os.Getenv("PATH") == "" {
+		return ""
+	}
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		row := t.rows[i]
+		if row.Kind != "command" || strings.TrimSpace(row.Text) != run {
+			continue
+		}
+		c := t.command(row)
+		if !c.exit127 || len(c.parts) != 1 || row.RunnerPart != 0 || row.RunnerParts != "" {
+			return ""
+		}
+		if _, err := exec.LookPath(words[0]); errors.Is(err, exec.ErrNotFound) {
+			return words[0]
+		}
+		break
+	}
+	return ""
 }
 
 // obligationCommands are the commands an obligation's command checks name.
