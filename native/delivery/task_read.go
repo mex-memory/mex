@@ -371,13 +371,37 @@ func deferRecentRead(it *entries.Item, work string, words, prose, excluded map[s
 		return false
 	}
 	shared := 0
+	var match string
 	for term := range subject {
 		if words[term] {
+			match = term
 			shared++
 		}
 	}
-	return (shared == 0 || framed && shared == 1) &&
+	return (shared == 0 || shared == 1 && (framed || onlyReceiverMatch(condition, match))) &&
 		!asksAboutAction(work, e.OneLine, phrases, "", false) && !actionSupport(e.OneLine, subject, prose, excluded)
+}
+
+// A shared local receiver in a qualified API isn't independent evidence
+// of the same operation. Keep member names and ordinary prose as evidence.
+func onlyReceiverMatch(line, word string) bool {
+	receiver := false
+	for _, span := range backticked(line) {
+		name, _, _ := strings.Cut(span, "(")
+		root, member, ok := strings.Cut(name, ".")
+		if !ok || !trialSymbol().MatchString(name) {
+			continue
+		}
+		if contains(rank.Tokens(member), word) {
+			return false
+		}
+		if root[0] >= 'a' && root[0] <= 'z' {
+			tokens := rank.Tokens(root)
+			receiver = receiver || len(tokens) == 1 && tokens[0] == word
+		}
+		line = strings.ReplaceAll(line, "`"+span+"`", ",")
+	}
+	return receiver && !subjectTerms(line)[word]
 }
 
 // Words inside a quoted wildcard such as @acme/event-* identify a
