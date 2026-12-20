@@ -45,12 +45,17 @@ Private or historical entries are not promoted to the team by default. Original
 log files stay immutable. Personal imports and approved local cleanup apply
 immediately after explicit application. Local cleanup runs before the tracked
 commit. An untracked `.mex/config.json` is removed from this checkout in that
-local step. The review branch receives the 0.9 config built from it. Before
-scratch creation, parsed `.mex/config.json` is checked with the existing secret
-gate. A match blocks upgrade, names that path, and asks to move private
-settings out first. The value is not printed. Malformed JSON still uses the
-existing invalid-config finding. The gate is that existing detector, so a
-private field it does not match can still be missed. Tracked
+local step. The review branch receives the 0.9 config built from it. When a
+review branch would be written and the preview would otherwise be ready, the
+current `.mex/config.json` and, if it differs or is dirty or staged, the
+committed `HEAD` bytes are checked before scratch creation. Existing detectors
+run on the raw text, the parsed object, and the decoded JSON text. Duplicate
+keys, including escaped aliases, block as ambiguous. A match or ambiguity
+blocks upgrade, names that path, and does not print the value. Unreadable
+committed config fails closed. Malformed current JSON still uses the existing
+invalid-config finding. A private field those detectors do not match can still
+be missed. Personal-only previews that write no review branch skip this gate.
+Tracked
 changes are committed to a separate `mex/upgrade-YYYY-MM-DD` branch. Only
 `--pr` pushes and opens a pull request.
 

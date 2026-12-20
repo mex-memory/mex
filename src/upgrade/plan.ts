@@ -3,9 +3,10 @@ import { existsSync, mkdtempSync, rmdirSync } from "node:fs";
 import { gitMissSentence, runGit } from "../git-run.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { settingsDocument } from "../install/settings-document.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { KnowledgeError, serializeEntry } from "../knowledge/entry.js";
-import { assertNoSecrets, commandChecks, gateEntry } from "../knowledge/gates.js";
+import { assertNoSecrets, commandChecks, gateEntry, hasSecret } from "../knowledge/gates.js";
 import { containedDirectory } from "../knowledge/files.js";
 import { references } from "../knowledge/references.js";
 import { defaultBase, git } from "../knowledge/share-plan.js";
@@ -103,17 +104,37 @@ function headFile(root: string, commit: string, path: string): string | null {
   return result.kind === "ok" ? result.stdout : null;
 }
 
-/** True when parsed config would fail the existing secret gate. Malformed JSON stays with the reader. */
-function configHoldsSecret(text: string): boolean {
-  let parsed: unknown;
-  try { parsed = JSON.parse(text.replace(/^\uFEFF/u, "")); }
-  catch { return false; }
-  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+const CONFIG_PATH = ".mex/config.json";
+
+/** Strict JSON.parse remains the validity check. Malformed current config stays with the reader. */
+function parseConfigObject(text: string): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(text.replace(/^\uFEFF/u, ""));
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed as Record<string, unknown> : undefined;
+  } catch { return undefined; }
+}
+
+/** Duplicate keys, including escaped aliases and nested copies, make the document ambiguous. */
+function configAmbiguous(text: string): boolean {
+  try { settingsDocument(Buffer.from(text)); return false; }
+  catch { return true; }
+}
+
+/** Existing detectors only: raw text, parsed keys/values, then decoded stringify. */
+function configHoldsSecret(text: string, parsed: unknown): boolean {
+  if (hasSecret(text) || hasSecret(JSON.stringify(parsed))) return true;
   try { assertNoSecrets(parsed); return false; }
   catch (error) {
     if (error instanceof KnowledgeError && error.code === "SECRET_FOUND") return true;
     throw error;
   }
+}
+
+function inspectUpgradeConfig(text: string): "ok" | "secret" | "ambiguous" | "invalid" {
+  const parsed = parseConfigObject(text);
+  if (!parsed) return "invalid";
+  if (configAmbiguous(text)) return "ambiguous";
+  return configHoldsSecret(text, parsed) ? "secret" : "ok";
 }
 
 function branch(root: string, date: string): string {
@@ -229,11 +250,25 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
     } catch { plan.issues.push({ code: "ENTRY_GATE_REVIEW", path: candidate.source.path }); }
   }
   if (snapshot.log) plan.log = summarizeUpgradeLog(snapshot, tracked(snapshot.log.path), conversion, plan);
-  // Config that would enter the review branch is checked before any scratch worktree.
-  if (snapshot.config && configHoldsSecret(snapshot.config.text)) {
-    plan.issues.push({ code: "CONFIG_SECRET", path: ".mex/config.json", blocking: true });
-  }
   if (plan.issues.some(i => i.blocking)) plan.ready = false;
+  // Config that would enter the review branch is checked before any scratch worktree.
+  if (plan.ready && (team.length || plan.tracked.length)) {
+    const block = (code: "CONFIG_SECRET" | "CONFIG_AMBIGUOUS") => {
+      plan.issues.push({ code, path: CONFIG_PATH, blocking: true });
+    };
+    const consider = (text: string, committed: boolean) => {
+      const verdict = inspectUpgradeConfig(text);
+      if (verdict === "secret") block("CONFIG_SECRET");
+      else if (verdict === "ambiguous" || (committed && verdict === "invalid")) block("CONFIG_AMBIGUOUS");
+    };
+    if (snapshot.config) consider(snapshot.config.text, false);
+    if (inHead.has(CONFIG_PATH)) {
+      const committed = headFile(root, head, CONFIG_PATH);
+      if (committed === null) block("CONFIG_AMBIGUOUS");
+      else if (!snapshot.config || snapshot.config.text !== committed || dirty.has(CONFIG_PATH)) consider(committed, true);
+    }
+    if (plan.issues.some(i => i.blocking)) plan.ready = false;
+  }
   if (plan.ready && (team.length || plan.tracked.length)) {
     const parent = mkdtempSync(join(tmpdir(), "mex-upgrade-preview-")), worktree = join(parent, "repo");
     let completed = false;

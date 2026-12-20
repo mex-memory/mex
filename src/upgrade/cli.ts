@@ -24,6 +24,7 @@ export function blockerLine(issue: UpgradeIssue): string {
     case "LEGACY_DUPLICATE_ENTITY_ID": return `${issue.path} repeats an entry id used in another 0.8 file. Remove the copy, then run mex upgrade again.`;
     case "LEGACY_INVALID_CONFIG": return `${issue.path} isn't valid JSON. Fix it, then run mex upgrade again.`;
     case "CONFIG_SECRET": return `${issue.path} holds private settings. Move them out of that file before upgrade, then run mex upgrade again.`;
+    case "CONFIG_AMBIGUOUS": return `${issue.path} has duplicate or unreadable settings. Fix that file, then run mex upgrade again.`;
     case "LEGACY_UNSAFE_PATH": return `${issue.path} is a link or special file, which MEX won't follow. Replace or remove it, then run mex upgrade again.`;
     case "LEGACY_CHANGED": return `${issue.path} changed while MEX read it. Run mex upgrade again.`;
     case "LEGACY_LIMIT": return `${issue.path} is too large to read. Move large files out of .mex, then run mex upgrade again.`;
