@@ -9,6 +9,7 @@ import { clearCredentials, useOAuthToken } from "../lib/arms.mjs";
 import { buildReport, renderReport } from "../lib/report.mjs";
 import { loadSuite } from "../lib/suite.mjs";
 import { records, sessionUsage } from "../lib/usage.mjs";
+import { linkDependencies, unlinkDependencies } from "../lib/workspace.mjs";
 import { built, fixtureOptions, fixtureRoot, learnedFixture } from "./demo.mjs";
 
 const fixture = name => fileURLToPath(new URL("./fixtures/" + name, import.meta.url));
@@ -172,6 +173,33 @@ describe("release harness suites", () => {
     expect(() => loadSuite(file)).toThrow("Invalid or duplicate task");
     unlinkSync(file);
     rmdirSync(dir);
+  });
+});
+
+describe("shared dependency cache isolation", () => {
+  it.each(["bun.lock", "bun.lockb", "pnpm-workspace.yaml"])("keeps %s tool caches private to each checkout", lock => {
+    const root = fixtureRoot();
+    const { subjectRoot } = fixtureOptions(root, "codex");
+    const deps = join(root, "node_modules");
+    const local = join(subjectRoot, "node_modules");
+    const caches = [".vite", ".vite-temp", ".vitest", ".cache", ".tmp"];
+    writeFileSync(join(root, lock), "");
+    for (const dir of [...caches, "vite"]) {
+      mkdirSync(join(deps, dir), { recursive: true });
+      writeFileSync(join(deps, dir, "original"), "shared");
+    }
+    for (let pass = 0; pass < 2; pass++) {
+      linkDependencies(subjectRoot, deps);
+      expect(readFileSync(join(local, "vite", "original"), "utf8")).toBe("shared");
+      for (const cache of caches) {
+        expect(existsSync(join(local, cache))).toBe(false);
+        mkdirSync(join(local, cache));
+        writeFileSync(join(local, cache, "compiled"), "private");
+      }
+      unlinkDependencies(subjectRoot);
+      expect(existsSync(local)).toBe(false);
+      for (const cache of caches) expect(readdirSync(join(deps, cache))).toEqual(["original"]);
+    }
   });
 });
 

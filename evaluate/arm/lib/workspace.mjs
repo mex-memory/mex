@@ -21,11 +21,14 @@ function dependencyPaths(workspace) {
 }
 
 const DEPENDENCY_OVERLAY = ".arm-shared-dependencies.json";
+const LOCAL_CACHES = new Set([".vite", ".vite-temp", ".vitest", ".cache", ".tmp"]);
 
 // Keep local package imports bound to this checkout while sharing external modules.
 function dependencyOverlay(source, target, installRoot, workspace) {
   mkdirSync(target, { recursive: true });
   for (const entry of readdirSync(source, { withFileTypes: true })) {
+    // Vite writes its compiled config here even when the packages are read-only.
+    if (LOCAL_CACHES.has(entry.name)) continue;
     const from = join(source, entry.name), to = join(target, entry.name);
     if (entry.name.startsWith("@") && entry.isDirectory()) dependencyOverlay(from, to, installRoot, workspace);
     else if (statSync(from).isDirectory()) {
@@ -48,13 +51,14 @@ function removeDependencyOverlay(path, workspace) {
 export function linkDependencies(workspace, depsDir) {
   if (!depsDir) return;
   const multiPackage = existsSync(join(dirname(depsDir), "pnpm-workspace.yaml"));
+  const overlay = multiPackage || ["bun.lock", "bun.lockb"].some(name => existsSync(join(dirname(depsDir), name)));
   for (const path of multiPackage ? dependencyPaths(workspace) : ["node_modules"]) {
     const source = path === "node_modules" ? depsDir : join(dirname(depsDir), path);
     if (!existsSync(source)) continue;
     const target = join(workspace, path);
     if (existsSync(target)) throw new Error(`${target} already exists`);
     mkdirSync(dirname(target), { recursive: true });
-    if (multiPackage) {
+    if (overlay) {
       dependencyOverlay(source, target, dirname(depsDir), workspace);
       writeFileSync(join(target, DEPENDENCY_OVERLAY), JSON.stringify({ source }));
     } else symlinkSync(source, target, process.platform === "win32" ? "junction" : "dir");

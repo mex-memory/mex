@@ -45,7 +45,12 @@ or a Node executable and CLI entry script when the default is a batch shim.
 `--cli` can point to a different built `dist/cli.js`. The manifest also records its
 hash, the Node version, OS release and architecture. `--deps` can point to an
 already installed, read-only `node_modules` for the subject. Prepare dependencies
-outside the run. The sampler defaults to one second. Set `--sample-ms 0` to
+outside the run. For a Bun install or pnpm workspace, keep the lockfile or
+`pnpm-workspace.yaml` next to that directory. Each checkout then gets its own
+writable tool caches. Verify that the pinned package manager can run the
+project's commands offline, that the MEX profile can write its own store,
+and that any required local services work equally in both arms. The sampler
+defaults to one second. Set `--sample-ms 0` to
 disable it for fixture checks. `--timeout-ms` limits each agent turn and each grader run.
 It defaults to five minutes, which a long task can exceed; a timeout stops the
 chain. The manifest records the limit, so use the same value for every chain
