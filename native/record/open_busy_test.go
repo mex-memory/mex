@@ -3,11 +3,39 @@ package record
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"testing"
 	"time"
 )
+
+// Model a rollback journal arriving between the filesystem check and the
+// SQLite read. Its original page count of zero belongs to a new database.
+// A writable probe could apply it to the damaged database being archived.
+func TestCurrentProbeDoesNotReplayReplacementJournal(t *testing.T) {
+	location := testLocation(t)
+	junk := bytes.Repeat([]byte("junk "), 2000)
+	journal := make([]byte, 4096)
+	copy(journal, []byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7})
+	binary.BigEndian.PutUint32(journal[20:], 4096) // sector size
+	binary.BigEndian.PutUint32(journal[24:], 4096) // page size
+	files := map[string][]byte{location.Hooks: junk, location.Hooks + "-journal": journal}
+	for path, data := range files {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h, err := openHookDatabaseOnce(t.Context(), location, testBudget, false, 0, true); err == nil {
+		_ = h.Close()
+		t.Fatal("damaged database opened without recovery")
+	}
+	for path, want := range files {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("probe changed %s, got %d bytes, want %d: %v", path, len(got), len(want), err)
+		}
+	}
+}
 
 // lockExclusive holds a reader-blocking transaction in DELETE journal mode.
 func lockExclusive(t *testing.T, location Location) (release func()) {

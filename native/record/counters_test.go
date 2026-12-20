@@ -95,7 +95,7 @@ func TestCounterCycleTimingBreakdown(t *testing.T) {
 	// Report those skips here; the real-process gate requires 200 observed saved
 	// writes within its fixed attempt limit.
 	// A deadline may race a commit, but must never leave half a counter pair.
-	reader, err := openCounterReader(location.Hooks)
+	reader, err := openHeaderReader(location.Hooks)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,7 +36,7 @@ func benchmarkCounterPhases(b *testing.B, observed bool) {
 	}
 	stages := map[string][]time.Duration{}
 	if observed {
-		reader, err := openCounterReader(location.Hooks)
+		reader, err := openHeaderReader(location.Hooks)
 		if err != nil {
 			b.Fatal(err)
 		}
@@ -128,7 +128,7 @@ func benchmarkCounterPhases(b *testing.B, observed bool) {
 		sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
 		b.Logf("%s samples=%d p50=%.3fms p95=%.3fms max=%.3fms", name, len(values), float64(values[len(values)/2])/float64(time.Millisecond), float64(values[len(values)*95/100])/float64(time.Millisecond), float64(values[len(values)-1])/float64(time.Millisecond))
 	}
-	reader, err := openCounterReader(location.Hooks)
+	reader, err := openHeaderReader(location.Hooks)
 	if err != nil {
 		b.Fatal(err)
 	}
