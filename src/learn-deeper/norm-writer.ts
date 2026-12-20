@@ -1,9 +1,14 @@
+import type { Statement } from "oxc-parser";
 import { z } from "zod";
+import { loadOxc } from "../file-index/parse-js.js";
+import { parseMarkdown } from "../markdown.js";
 import { KNOWLEDGE_LIMITS } from "../knowledge/contract.js";
 import { hasSecret, stripHidden } from "../knowledge/gates.js";
 import { claimHash } from "../knowledge/state.js";
 import { draftSupport, localFix, type DraftSupport } from "./draft-evidence.js";
 import { localCitation, type LocalChoices } from "./local-choice.js";
+import type { PinnedTree } from "./git.js";
+import { isProductionPath } from "./production-path.js";
 import type { Candidate, DiscussionLine } from "./harvest/types.js";
 import { WRITER_CHAR_LIMIT } from "./harvest/estimate.js";
 import { contrastive, newCandidate, safePath, safeRaw } from "./harvest/evidence.js";
@@ -61,17 +66,22 @@ export interface WriterSource { context?: string; contextOnly?: true; file?: str
 
 // The excerpt may predate a correction. A later qualification is a reason
 // to ask for review, never evidence for a new or opposite instruction.
-function qualifiedLater(thread: Candidate, original: DiscussionLine): boolean {
-  if (thread.kind !== "review-thread" || !original.reviewer) return false;
+function qualifiedLater(thread: Candidate, original: DiscussionLine, decision?: string): boolean {
+  if (!original.reviewer) return false;
   return thread.lines?.some(line => {
     if (line.id === original.id || line.reviewer !== original.reviewer || line.at <= original.at
       || !thread.nodeIds.includes(line.id) || line.role !== "maintainer") return false;
     const reply = withoutCode(line.text).replace(/^\s*>.*$/gmu, "").replace(/`[^`]*`/gu, " ");
+    if (decision && (/\b(?:changed (?:my|our) minds?|after all)\b/iu.test(reply)
+      || reply.split(/(?<=[.!?])\s+/u).some(sentence => polarityMismatch(decision, sentence)))) return true;
     return /\b(?:only (?:for|when|if|in)|except (?:for|when|if|in)|unless|(?:ok(?:ay)?|fine|acceptable) (?:for|if|when|to)|no need to|withdraw|retract|disregard)\b/iu.test(reply);
   }) ?? false;
 }
 
-export interface WriterOptions { decisions?: boolean; choices?: LocalChoices; sources?: ReadonlyMap<string, WriterSource> }
+export interface WriterOptions {
+  decisions?: boolean; choices?: LocalChoices; sources?: ReadonlyMap<string, WriterSource>;
+  proposalFiles?: ReadonlyMap<string, string>;
+}
 
 // Follow a citation back to the exact speaker and revision. The passage helps
 // distinguish a request from an example and is never counted as a second vote.
@@ -90,7 +100,8 @@ export function writerSources(items: readonly Observation[], candidates: Readonl
         && (line.hash ?? current.hash) === item.source.hash);
       if (line && safeRaw(line.text) === line.text && line.text.includes(item.quote)) {
         // A proposed task in a merged discussion is still a proposal.
-        if (qualifiedLater(current, line) || /^\s*(?:#{1,6}\s*)?(?:(?:follow[- ]?up )?(?:ticket|issue|proposal) draft|draft (?:ticket|issue|proposal))\b/iu.test(line.text))
+        if (current.kind === "review-thread" && qualifiedLater(current, line)
+          || /^\s*(?:#{1,6}\s*)?(?:(?:follow[- ]?up )?(?:ticket|issue|proposal) draft|draft (?:ticket|issue|proposal))\b/iu.test(line.text))
           details.needsReview = true;
         const file = line.path ?? current.path;
         if (file && known.has(file) && safePath(file)) details.file = file;
@@ -106,6 +117,103 @@ export function writerSources(items: readonly Observation[], candidates: Readonl
   return sources;
 }
 
+function wordPairs(text: string): Set<string> {
+  const words = text.replace(/(?<=[a-z\d])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])/gu, " ")
+    .toLowerCase().match(/[a-z0-9]+/gu) ?? [];
+  const pairs = new Set<string>();
+  for (let i = 1; i < words.length; i++) {
+    if (words[i - 1]!.length >= 3 && words[i]!.length >= 3) pairs.add(words[i - 1] + " " + words[i]);
+  }
+  return pairs;
+}
+
+// The proposed files of a declined change can be missing from the pinned
+// tree. A surviving operation can locate the discussion, never prove it.
+function proposedChange(item: Observation, current: Candidate, tree: Pick<PinnedTree, "has">) {
+  const { source, scope } = item;
+  if (item.sourceKind !== "closed-pr" || !item.pull || item.kind === "process" || item.form !== "decision"
+    || !item.stated_as_rule || item.response === "disputed" || !item.writeVerified || !contrastive(item.quote)
+    || scope === "repo" || scope.length !== 1 || !source.node || current.kind !== "closed-pr" || current.prState !== "closed"
+    || current.pull !== item.pull || current.id !== source.id || current.path || !current.title || !current.nodeIds.includes(source.node)
+    || current.commentHashes?.[source.node] !== source.hash) return;
+  const lines = current.lines?.filter(line => line.id === source.node) ?? [];
+  const [line] = lines;
+  if (!line || lines.length !== 1 || line.role !== "maintainer" || !line.writeVerified || !line.reviewer || line.path
+    || line.hash !== source.hash || line.at !== item.at || (line.link ?? current.link) !== source.link
+    || source.reviewers?.length !== 1 || source.reviewers[0] !== line.reviewer
+    || current.reviewers.length !== 1 || current.reviewers[0] !== line.reviewer
+    || current.lines?.some(other => other.reviewer !== line.reviewer)
+    || !line.text.includes(item.quote) || safeRaw(line.text) !== line.text || qualifiedLater(current, line, item.quote)) return;
+  // Only plain text in the reviewer's own paragraph can locate a proposal.
+  if (!parseMarkdown(line.text).children.some(block => block.type === "paragraph" && block.children.some(node =>
+    node.type === "text" && !/["“”]|(?:^|\s)['‘]|['’](?=\s|$)/u.test(node.value) && node.value.includes(item.quote)))) return;
+  const area = scope[0]!.replace(/\/$/u, ""), paths = current.changedPaths;
+  if (!safePath(area) || tree.has(area) || !paths?.length || paths.length > 24 || current.changedFileCount !== paths.length
+    || new Set(paths).size !== paths.length
+    || paths.some(path => !safePath(path) || !/^[\w@./+-]+$/u.test(path) || !path.startsWith(area + "/"))) return;
+  const files = paths.filter(path => tree.has(path) && isProductionPath(path));
+  const direct = files.filter(path => !path.slice(area.length + 1).includes("/"));
+  if (direct.length !== 1 || files.some(path => !/\.(?:[cm]?[jt]s|[jt]sx)$/u.test(path) || /\.d\.[cm]?ts$/u.test(path))) return;
+  const title = wordPairs(current.title);
+  const subjects = [...wordPairs(item.quote)].filter(pair => title.has(pair)
+    && paths.some(path => wordPairs(path.split("/").at(-1)!).has(pair)));
+  if (subjects.length) return { files, file: direct[0]!, subjects };
+}
+
+// An outline can include declarations without bodies and recovered syntax.
+// Absence is meaningful only if the entire file parsed cleanly.
+function implementsSubject(path: string, code: string, subjects: string[]): boolean | undefined {
+  const parser = loadOxc();
+  if (!parser) return;
+  const matches = (name: string) => {
+    const pairs = wordPairs(name);
+    return subjects.some(subject => pairs.has(subject));
+  };
+  try {
+    const parsed = parser.parseSync(path, code, { lang: path.endsWith("tsx") ? "tsx" : path.endsWith("ts") ? "ts" : "jsx" });
+    if (parsed.errors.length) return;
+    return (parsed.program.body as unknown as Statement[]).some(statement => {
+      const node = statement.type === "ExportNamedDeclaration" || statement.type === "ExportDefaultDeclaration"
+        ? statement.declaration : statement;
+      if (node?.type === "FunctionDeclaration") return !!node.body && !!node.id && matches(node.id.name);
+      if (node?.type === "VariableDeclaration") return node.declarations.some(({ id, init }) => id.type === "Identifier"
+        && (init?.type === "FunctionExpression" || init?.type === "ArrowFunctionExpression") && !!init.body && matches(id.name));
+      return node?.type === "ClassDeclaration" && !node.declare && node.body.body.some(member => member.type === "MethodDefinition"
+        && !member.computed && !!member.value.body && member.key.type === "Identifier" && matches(member.key.name));
+    });
+  } catch { return; }
+}
+
+export async function proposalFiles(items: readonly Observation[], candidates: ReadonlyMap<string, Candidate>,
+  sources: ReadonlyMap<string, WriterSource>, tree: Pick<PinnedTree, "has" | "readMany">): Promise<Map<string, string>> {
+  const hints = new Map<string, string>();
+  const disputed = new Set(items.filter(item => item.response === "disputed").map(item => item.source.id));
+  const requests = [];
+  const paths: string[] = [];
+  for (const item of items) {
+    const source = sources.get(item.id), current = candidates.get(item.source.id);
+    if (!current || disputed.has(current.id) || source?.file || source?.contextOnly || source?.needsReview) continue;
+    const proposed = proposedChange(item, current, tree);
+    if (!proposed || proposed.files.length + paths.length > 24) continue;
+    requests.push({ id: item.id, start: paths.length, ...proposed });
+    paths.push(...proposed.files);
+    if (paths.length === 24) break;
+  }
+  if (!paths.length) return hints;
+  const blobs = await tree.readMany(paths);
+  for (const { id, start, files, file, subjects } of requests) {
+    // Check every surviving implementation, including nested files. An
+    // import, a test, or a mention in a comment cannot select the location.
+    const complete = files.every((path, i) => {
+      const code = blobs[start + i];
+      if (!code || safeRaw(code) !== code) return false;
+      return implementsSubject(path, code, subjects) === (path === file);
+    });
+    if (complete) hints.set(id, file);
+  }
+  return hints;
+}
+
 function observationInput(item: Observation, index: number, legacy: boolean, { choices, sources }: WriterOptions) {
   const { id, at, sourceKind: source, pull: pr, quote, norm, why, kind, scope, form, stated_as_rule, response } = item;
   const date = at.slice(0, 10);
@@ -119,13 +227,26 @@ function observationInput(item: Observation, index: number, legacy: boolean, { c
 const oldest = (a: Observation, b: Observation) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
 export function normParts(items: readonly Observation[], earlier: readonly EarlierNorm[], legacy = false, checkSources = false,
   options: WriterOptions = {}): PromptParts {
-  const { decisions, choices, sources } = options;
+  const { decisions, choices, sources, proposalFiles } = options;
   const local = !legacy && items.some(item => choices?.has(item.id));
-  return {
+  const ordered = [...items].sort(oldest);
+  const parts = {
     fixed: normWriter(legacy, learnedFollowUpsEnabled(), checkSources, decisions, !!sources) + "\nOptional lint is {config,rule} only for a known rule that would enforce the observation. For a decision with an option explicitly ruled out and its reason, optional alternatives is [{option,reason}].\nExisting rules and refusals:\n" + JSON.stringify(earlier) + "\n"
       + (local ? localChoiceAsk + "\n" : ""),
-    evidence: [...items].sort(oldest).map((item, index) => JSON.stringify(observationInput(item, index, legacy, options))).join("\n"),
+    evidence: ordered.map((item, index) => JSON.stringify(observationInput(item, index, legacy, options))).join("\n"),
   };
+  // Optional locations use only spare room after packing. They cannot
+  // displace an observation or force a paid call into another batch.
+  if (!legacy && decisions && sources && proposalFiles?.size) {
+    const locations = ordered.flatMap(({ id }, i) => proposalFiles.has(id) ? [["o" + (i + 1), proposalFiles.get(id)]] : []);
+    const extra = "\nCandidate locations from declined proposals. Use a file only if the quoted decision applies there. "
+      + "Cite only the words of the speaker. " + JSON.stringify(Object.fromEntries(locations));
+    // The coordinator may append its single-fix instruction to batches
+    // containing an unnumbered commit.
+    const reserve = items.some(item => item.pull === undefined) ? 256 : 0;
+    if (locations.length && promptText(parts).length + extra.length + reserve <= WRITER_CHAR_LIMIT) parts.evidence += extra;
+  }
+  return parts;
 }
 
 export function normPrompt(items: readonly Observation[], earlier: readonly EarlierNorm[], legacy = false, checkSources = false, options?: WriterOptions): string {
