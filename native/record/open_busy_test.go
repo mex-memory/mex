@@ -135,11 +135,32 @@ func TestLockFreeOpenNeverCreatesOrConvertsTheStore(t *testing.T) {
 	if err := ready.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !walDatabaseHeader(location.Hooks) {
-		t.Fatal("a whole WAL store should open without the lock")
+	current, err := openCurrentHooks(ctx, location, testBudget, false, 0)
+	if err != nil {
+		t.Fatalf("a whole WAL store should open without the lock: %v", err)
+	}
+	if err := current.Close(); err != nil {
+		t.Fatal(err)
+	}
+	journal := location.Hooks + "-journal"
+	if err := os.WriteFile(journal, []byte("preserve for recovery"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := openCurrentHooks(ctx, location, testBudget, false, 0); !errors.Is(err, errNotCurrent) {
+		if h != nil {
+			_ = h.Close()
+		}
+		t.Fatalf("rollback journal bypassed the recovery lock: %v", err)
+	}
+	if got, err := os.ReadFile(journal); err != nil || string(got) != "preserve for recovery" {
+		t.Fatalf("lock-free open changed the journal: %v", err)
+	}
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
 	}
 	deleteJournal(t, location)
-	if walDatabaseHeader(location.Hooks) {
+	if h, err := openCurrentHooks(ctx, location, testBudget, false, 0); err == nil {
+		_ = h.Close()
 		t.Fatal("a store outside WAL mode should take the lock")
 	}
 	if hooks, err := openHookDatabaseOnce(ctx, location, testBudget, false, 0, true); !errors.Is(err, errNotCurrent) {
@@ -152,17 +173,23 @@ func TestLockFreeOpenNeverCreatesOrConvertsTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	var mode string
 	if err := db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "delete" {
 		t.Fatalf("lock-free open changed the journal mode to %q: %v", mode, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 	for _, junk := range [][]byte{bytes.Repeat([]byte("junk "), 200), append([]byte("SQLite format 3\x00"), bytes.Repeat([]byte{0xA5}, 4080)...)} {
 		if err := os.WriteFile(location.Hooks, junk, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if walDatabaseHeader(location.Hooks) {
+		if h, err := openCurrentHooks(ctx, location, testBudget, false, 0); err == nil {
+			_ = h.Close()
 			t.Fatalf("damaged store would open without the lock: %q", junk[:16])
+		}
+		if got, err := os.ReadFile(location.Hooks); err != nil || !bytes.Equal(got, junk) {
+			t.Fatalf("lock-free open changed the damaged database: %v", err)
 		}
 	}
 }
