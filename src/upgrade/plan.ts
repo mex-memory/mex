@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { KnowledgeError, serializeEntry } from "../knowledge/entry.js";
-import { commandChecks, gateEntry } from "../knowledge/gates.js";
+import { assertNoSecrets, commandChecks, gateEntry } from "../knowledge/gates.js";
 import { containedDirectory } from "../knowledge/files.js";
 import { references } from "../knowledge/references.js";
 import { defaultBase, git } from "../knowledge/share-plan.js";
@@ -14,7 +14,7 @@ import { firstLink, removeWorktree } from "../knowledge/share-state.js";
 import { writeSharedKnowledgeFiles } from "../knowledge/share.js";
 import { writeScratchTeamEntries } from "../knowledge/team.js";
 import { upgradeDiff } from "./diff.js";
-import { planLegacyCleanup, type UpgradeFileChange } from "./cleanup-plan.js";
+import { planLegacyCleanup, stockObsoleteDocument, type UpgradeFileChange } from "./cleanup-plan.js";
 import { convertLegacy } from "./convert-legacy.js";
 import { readLegacyScaffold, type LegacySnapshot } from "./legacy-reader.js";
 import { markUpgraded, upgradedRepo } from "./marker.js";
@@ -44,6 +44,76 @@ export interface UpgradePlan {
   carried: string[];
   assets: OldAssets; issues: UpgradeIssue[]; retained: string[]; entries: Array<{ id: string; level: "team" | "personal"; one_line: string }>;
   diff: string;
+  /** Counts-only preview of `.mex/events/decisions.jsonl` when that log exists. */
+  log?: UpgradeLogPreview;
+}
+
+const LOG_KINDS = ["decision", "note", "risk", "todo"] as const;
+type LogKindBucket = typeof LOG_KINDS[number] | "other";
+export interface UpgradeLogKindCount {
+  rows: number; personal: number; existing: number; write: number; skipped: number; source: number;
+}
+export interface UpgradeLogPreview {
+  path: string; tracked: boolean; complete: boolean; rows: number;
+  kinds: Record<LogKindBucket, UpgradeLogKindCount>;
+}
+
+function emptyKindCount(): UpgradeLogKindCount {
+  return { rows: 0, personal: 0, existing: 0, write: 0, skipped: 0, source: 0 };
+}
+
+/** Known 0.8 kinds, including case variants. Any other string stays in the other bucket. */
+function logKindBucket(kind: unknown): LogKindBucket {
+  if (typeof kind !== "string") return "other";
+  const key = kind.toLowerCase();
+  return (LOG_KINDS as readonly string[]).includes(key) ? key as LogKindBucket : "other";
+}
+
+function summarizeUpgradeLog(
+  snapshot: LegacySnapshot,
+  tracked: boolean,
+  conversion: ReturnType<typeof convertLegacy>,
+  plan: UpgradePlan,
+): UpgradeLogPreview {
+  const kinds = { decision: emptyKindCount(), note: emptyKindCount(), risk: emptyKindCount(), todo: emptyKindCount(), other: emptyKindCount() };
+  const accepted = new Set(plan.entries.filter(entry => entry.level === "personal").map(entry => entry.id));
+  const writes = new Set(plan.personal.map(change => change.path.replace(/\.md$/u, "")));
+  const byLine = new Map(conversion.candidates.filter(candidate => candidate.source.line).map(candidate => [candidate.source.line!, candidate]));
+  for (const row of snapshot.logRows) {
+    const bucket = kinds[logKindBucket(row.value.kind)];
+    bucket.rows++;
+    const candidate = row.value.kind === "decision" ? byLine.get(row.line) : undefined;
+    if (candidate && accepted.has(candidate.entry.mex.id)) {
+      bucket.personal++;
+      if (writes.has(candidate.entry.mex.id)) bucket.write++;
+      else bucket.existing++;
+    } else {
+      if (row.value.kind === "decision") bucket.skipped++;
+      bucket.source++;
+    }
+  }
+  return { path: snapshot.log!.path, tracked, complete: snapshot.complete, rows: snapshot.logRows.length, kinds };
+}
+
+function headFile(root: string, commit: string, path: string): string | null {
+  const result = runGit({
+    args: ["-C", root, ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []), "cat-file", "blob", `${commit}:${path}`],
+    mode: "once", timeoutMs: LIST_MS, maxBuffer: 16 * 1024 * 1024,
+  });
+  return result.kind === "ok" ? result.stdout : null;
+}
+
+/** True when parsed config would fail the existing secret gate. Malformed JSON stays with the reader. */
+function configHoldsSecret(text: string): boolean {
+  let parsed: unknown;
+  try { parsed = JSON.parse(text.replace(/^\uFEFF/u, "")); }
+  catch { return false; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false;
+  try { assertNoSecrets(parsed); return false; }
+  catch (error) {
+    if (error instanceof KnowledgeError && error.code === "SECRET_FOUND") return true;
+    throw error;
+  }
 }
 
 function branch(root: string, date: string): string {
@@ -111,14 +181,24 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
   // A merged upgrade already removed the tracked skills; untracked copies are this machine's.
   if (upgraded) assets.skills = assets.skills.filter(change => !tracked(change.path));
   const cleanup = planLegacyCleanup(snapshot), conversion = convertLegacy(snapshot, created);
+  const cleanupChanges = cleanup.changes.filter(change => {
+    if (change.path !== ".mex/SETUP.md" && change.path !== ".mex/SYNC.md") return true;
+    if (!inHead.has(change.path)) return true;
+    // A clean path matches the captured commit, and cleanup already judged those bytes.
+    if (!dirty.has(change.path)) return true;
+    const committed = headFile(root, head, change.path);
+    if (committed !== null && stockObsoleteDocument(change.path, committed)) return true;
+    cleanup.issues.push({ code: "OBSOLETE_DOCUMENT_REVIEW", path: change.path, blocking: false });
+    return false;
+  });
   const plan: UpgradePlan = { root, projectId: project.projectId, home: project.location.home, head, base: head, baseName,
     ...(current && current !== baseName.replace(/^origin\//u, "") ? { from: current } : {}),
     branch: branch(root, localDateStamp(now)), created, ready: snapshot.complete, present: snapshot.present, upgraded, revision: "", sources: {},
     tracked: [], local: [], personal: [], seen: {}, carried: [], assets, issues: [...snapshot.diagnostics.map(d => ({ code: d.code, path: d.path, blocking: d.severity !== "info" })), ...cleanup.issues, ...conversion.issues, ...assets.issues],
-    retained: [...snapshot.retained.map(s => s.path), ...conversion.preserved, ...snapshot.excluded], entries: [], diff: "" };
+    retained: [...snapshot.retained.map(s => s.path), ...conversion.preserved, ...snapshot.excluded, ...(snapshot.log ? [snapshot.log.path] : [])], entries: [], diff: "" };
   for (const source of [...snapshot.documents, ...snapshot.retained, ...snapshot.config ? [snapshot.config] : [], ...snapshot.log ? [snapshot.log] : []]) plan.sources[source.path] = source.hash;
   for (const cache of assets.caches) if (tracked(cache.path)) plan.issues.push({ code: "TRACKED_CACHE_REVIEW", path: cache.path, blocking: true });
-  for (const change of [...cleanup.changes, ...assets.skills]) (tracked(change.path) ? plan.tracked : plan.local).push(change);
+  for (const change of [...cleanupChanges, ...assets.skills]) (tracked(change.path) ? plan.tracked : plan.local).push(change);
   if (assets.hook) {
     // A hook is an explicit local change; its exact bytes are in the preview.
     plan.diff += upgradeDiff("post-commit (local Git hook)", assets.hook.before, assets.hook.after);
@@ -148,6 +228,11 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
       plan.entries.push({ id: entry.mex.id, level, one_line: entry.mex.one_line });
     } catch { plan.issues.push({ code: "ENTRY_GATE_REVIEW", path: candidate.source.path }); }
   }
+  if (snapshot.log) plan.log = summarizeUpgradeLog(snapshot, tracked(snapshot.log.path), conversion, plan);
+  // Config that would enter the review branch is checked before any scratch worktree.
+  if (snapshot.config && configHoldsSecret(snapshot.config.text)) {
+    plan.issues.push({ code: "CONFIG_SECRET", path: ".mex/config.json", blocking: true });
+  }
   if (plan.issues.some(i => i.blocking)) plan.ready = false;
   if (plan.ready && (team.length || plan.tracked.length)) {
     const parent = mkdtempSync(join(tmpdir(), "mex-upgrade-preview-")), worktree = join(parent, "repo");
@@ -174,6 +259,8 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
       const carried: UpgradeFileChange[] = [];
       for (const source of [...snapshot.documents, ...snapshot.config ? [snapshot.config] : []]) {
         if (paths.has(source.path) || !committed.has(source.path) || committed.get(source.path) === source.text) continue;
+        // Obsolete SETUP.md / SYNC.md stay with the committed original. Stock copies are already a tracked deletion.
+        if ("kind" in source && source.kind === "obsolete") continue;
         carried.push({ path: source.path, before: committed.get(source.path)!, after: source.text });
         plan.carried.push(source.path);
       }
