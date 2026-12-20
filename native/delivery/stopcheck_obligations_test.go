@@ -146,6 +146,62 @@ func TestStopUnverifiedCheckKeepsObligationWithoutBlindRetry(t *testing.T) {
 	}
 }
 
+func TestStopInterruptedSuiteAfterFocusedTests(t *testing.T) {
+	f := newFixture(t)
+	bundleObligation(f, "mx_factbundle", "**", "bun run test")
+	f.start("startup")
+	f.journal(editRow("src/router/node.ts"), editRow("src/router/node.test.ts"))
+	f.journal(commandRow("bunx vitest --run src/router --coverage.enabled=false > /tmp/tests.log 2>&1", 0))
+	f.journal(record.JournalRow{Kind: "command", Text: "bun run test > /tmp/all.log 2>&1", CallID: "suite", ShellObserved: true})
+	env := f.env()
+	env.HostExit = func(id, at string) (int, bool) { return 130, id == "suite" }
+	r := StopChecks(f.event(contract.Stop), env)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, "`bun run test` did not succeed") ||
+		strings.Contains(r.Reason, "Run `bun run test`") || !strings.Contains(r.Reason, "report the blocker") {
+		t.Fatalf("keep the full check open without directing an unchanged retry: %+v", r)
+	}
+}
+
+func TestStopDistinguishesUnsuccessfulCIFromPendingChecks(t *testing.T) {
+	const run = "bun run test"
+	for _, tc := range []struct {
+		name    string
+		attempt record.JournalRow
+		changed bool
+		failed  bool
+	}{
+		{"interrupted", commandRow(run, 130), false, true},
+		{"failed", commandRow(run, 1), false, true},
+		{"redirected Codex exit", record.JournalRow{Kind: "command", Text: run + " > /tmp/test.log 2>&1", CallID: "interrupted"}, false, true},
+		{"later edit", commandRow(run, 130), true, false},
+		{"a different command", commandRow("bun run lint", 1), false, false},
+		{"narrow run", commandRow(run+" src/other", 1), false, false},
+		{"chained failure", commandRow("false && "+run, 1), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			bundleObligation(f, "mx_factbundle", "**", run, "npm run build")
+			f.start("startup")
+			f.journal(editRow("src/app.ts"))
+			f.journal(tc.attempt)
+			if tc.changed {
+				f.journal(editRow("src/next.ts"))
+			}
+			env := f.env()
+			env.HostExit = func(id, at string) (int, bool) { return 130, id == "interrupted" }
+			r := StopChecks(f.event(contract.Stop), env)
+			if r.Decision != contract.Deny || !strings.Contains(r.Reason, "unverified") ||
+				!strings.Contains(r.Reason, "`npm run build`") || !strings.Contains(r.Reason, "`bun run test`") {
+				t.Fatalf("lost a required check: %+v", r)
+			}
+			if strings.Contains(r.Reason, "`bun run test` did not succeed") != tc.failed ||
+				tc.failed && (strings.Contains(r.Reason, "Run `bun run test`") || !strings.Contains(r.Reason, "Run `npm run build`")) {
+				t.Fatalf("wrong retry guidance: %s", r.Reason)
+			}
+		})
+	}
+}
+
 func runObligationCases(t *testing.T, commands []string, cases []obligationCase, setup ...func(*fixture)) {
 	t.Helper()
 	for _, c := range cases {

@@ -40,7 +40,9 @@ func directTestRunner(words []string) bool {
 		return len(words) > 1 && words[1] == "test"
 	case "pytest", "py.test":
 		return !wordsContain(words, "--collect-only") && !wordsContain(words, "--co")
-	case "tox", "nox", "vitest", "jest", "mocha", "rspec", "ava", "tap", "uvu":
+	case "vitest":
+		return !vitestList(words)
+	case "tox", "nox", "jest", "mocha", "rspec", "ava", "tap", "uvu":
 		return true
 	case "playwright":
 		return len(words) > 1 && words[1] == "test"
@@ -71,6 +73,11 @@ func directTestRunner(words []string) bool {
 		return true
 	}
 	return false
+}
+
+// Only the list subcommand discovers tests. In "vitest run list", list is a filter.
+func vitestList(words []string) bool {
+	return len(words) > 1 && words[1] == "list" && baseName(words[0]) == "vitest"
 }
 
 func scriptNamedTest(words []string) bool {
@@ -1371,8 +1378,13 @@ func execRunner(words []string) bool {
 	if len(rest) > 0 && (rest[0] == "exec" || rest[0] == "dlx") {
 		rest = rest[1:]
 	}
-	name := firstPlain(rest)
-	switch baseName(name) {
+	for len(rest) > 0 && (rest[0] == "" || strings.HasPrefix(rest[0], "-")) {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 || vitestList(rest) {
+		return false
+	}
+	switch baseName(rest[0]) {
 	case "vitest", "jest", "mocha", "pytest", "phpunit":
 		return true
 	}
