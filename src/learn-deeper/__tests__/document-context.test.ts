@@ -17,6 +17,21 @@ const quotes = [last, first, second];
 const claim = "When testing worker deadlines, stub the monotonic clock because changing only wall time does not advance it.";
 const tree = { paths: () => [file], root: process.cwd() } as unknown as PinnedTree;
 
+it.each([
+  "Use `anyhow!(<SOME MESSAGE>)` for ad hoc errors.",
+  'Use `scan("🚀。 naïve? Oui! 中")` in parser tests.',
+  "Use ``a. `b`? End!`` as the sample input.",
+  "Use the default input for parser tests.",
+])("keeps the whole instruction before a separate explanation: %s", instruction => {
+  const why = "This keeps the examples consistent.";
+  const text = instruction + " " + why;
+  const doc = newCandidate({ kind: "doc", id: "doc:" + file, path: file, text, link: file, hash: sourceDigest(text),
+    at: "2026-05-01T00:00:00Z", nodeIds: [], reviewers: [], document: { headings: ["Tests"], consumerUsage: false } });
+  const rules = [{ text, kind: "tests", scope: "repo", source: file, quote: instruction }];
+  const draft = parseDocs(JSON.stringify({ rules }), [doc], [file], true, true, true).drafts[0];
+  expect(draft?.entry).toMatchObject({ claim: instruction, why });
+});
+
 async function example() {
   const text = "The worker runs background tasks.\n\n" + paragraph;
   const doc = newCandidate({ kind: "doc", id: "doc:" + file, path: file, text, link: file, hash: sourceDigest(text),

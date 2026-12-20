@@ -26,6 +26,24 @@ export type RecentPullRef = { source: "merged" | "closed"; point: HarvestPoint; 
 export interface RecentText { text: string; at: string; cite: boolean; link?: string; node?: string; hash?: string; path?: string; actedOn?: boolean;
   where?: "description" | "comment" | "review" | "thread"; code?: string; writeVerified?: true }
 export interface RecentPull extends RecentPullRef { merge?: string; title: string; paths: string[]; texts: RecentText[] }
+
+/** Keep the eight-file budget without letting forge order crowd out a named
+ * file. Text can rank existing evidence only, never supply a new path. */
+export function recentDecisionPaths(paths: string[], text: string): string[] {
+  if (paths.length <= 8) return paths;
+  const names = new Set((text.replaceAll("\\", "/").match(/[\p{L}\p{N}_@./+-]+/gu) ?? [])
+    .map(token => token.replace(/^\.\//u, "").replace(/\.$/u, "")));
+  const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+  const counts = new Map<string, number>();
+  for (const path of paths) counts.set(basename(path), (counts.get(basename(path)) ?? 0) + 1);
+  const named = (path: string) => {
+    const name = basename(path);
+    if (path.includes("/") && names.has(path)) return true;
+    return name.includes(".") && counts.get(name) === 1 && names.has(name);
+  };
+  return [...paths.filter(named), ...paths.filter(path => !named(path))].slice(0, 8);
+}
+
 export interface RecentSource extends RecentText { id: string; kind: "merged" | "closed" | "revert" | "doc" | "adr"; link: string;
   paths: string[]; pull?: number; merge?: string; completed?: string; candidate?: Candidate; reverted?: boolean }
 

@@ -259,7 +259,12 @@ function scopeFor(scope: z.infer<typeof NormScope>, paths: readonly string[]): s
 
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
 function claimAndWhy(text: string) {
-  const [claim = "", ...reasons] = [...sentences.segment(squash(text))].map(item => item.segment.trim());
+  const original = squash(text);
+  // A macro such as `anyhow!(...)` can split the claim at "!". Keep UTF-16 offsets for the original text.
+  const masked = original.replace(/(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)/gu,
+    code => code.replace(/\p{Sentence_Terminal}/gu, mark => "x".repeat(mark.length)));
+  const [claim = "", ...reasons] = [...sentences.segment(masked)]
+    .map(({ index, segment }) => original.slice(index, index + segment.length).trim());
   return { claim, why: reasons.join(" ") };
 }
 
