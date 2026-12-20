@@ -1,9 +1,9 @@
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmdirSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { runChain } from "../index.mjs";
+import { refreshMexCheckout, runChain } from "../index.mjs";
 import { adapters } from "../lib/agents.mjs";
 import { clearCredentials, useOAuthToken } from "../lib/arms.mjs";
 import { buildReport, renderReport } from "../lib/report.mjs";
@@ -98,6 +98,66 @@ describe("release harness native token accounting", () => {
   });
 });
 
+describe("release harness MEX workspace refresh", () => {
+  function refreshCli(dir, { fail, status = "fresh" } = {}) {
+    const cli = join(dir, "cli.mjs");
+    const log = join(dir, "refresh.jsonl");
+    writeFileSync(cli, [
+      "import { appendFileSync } from 'node:fs';",
+      "const args = process.argv.slice(2);",
+      "appendFileSync(process.env.REFRESH_LOG, JSON.stringify({ args, cwd: process.cwd(), mexHome: process.env.MEX_HOME }) + '\\n');",
+      fail ? "if (args[0] === " + JSON.stringify(fail) + ") process.exit(2);" : "",
+      "console.log(JSON.stringify({pointer: {head: 'base'}, status: {status: " + JSON.stringify(status) + "}}));",
+    ].join("\n"));
+    return { cli, log };
+  }
+
+  function refreshProfile(dir, log) {
+    const mexHome = join(dir, "mex");
+    const workspace = join(dir, "checkout");
+    mkdirSync(workspace);
+    writeFileSync(log, "");
+    const env = { PATH: process.env.PATH, MEX_HOME: mexHome, REFRESH_LOG: log };
+    for (const key of ["PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "SYSTEMDRIVE"]) {
+      if (process.env[key]) env[key] = process.env[key];
+    }
+    return { workspace, env, mexHome };
+  }
+
+  it("reindexes with two workers, then rebuilds the graph in the arm workspace", async () => {
+    const dir = fixtureRoot();
+    const { cli, log } = refreshCli(dir);
+    const profile = refreshProfile(dir, log);
+    const prepareMs = await refreshMexCheckout(profile, cli, "base", 5000);
+    expect(Number.isInteger(prepareMs) && prepareMs >= 0).toBe(true);
+    const calls = readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line));
+    expect(calls.map(call => call.args)).toEqual([["index", "--json", "--workers", "2"], ["graph", "refresh", "--json"]]);
+    expect(calls.every(call => call.cwd === profile.workspace && call.mexHome === profile.mexHome)).toBe(true);
+  });
+
+  it("stops before the graph when the index refresh fails", async () => {
+    const dir = fixtureRoot();
+    const { cli, log } = refreshCli(dir, { fail: "index" });
+    await expect(refreshMexCheckout(refreshProfile(dir, log), cli, "base", 5000)).rejects.toThrow("MEX index refresh failed (exit 2)");
+    expect(readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).args[0])).toEqual(["index"]);
+  });
+
+  it("fails cleanly when the graph refresh fails", async () => {
+    const dir = fixtureRoot();
+    const { cli, log } = refreshCli(dir, { fail: "graph" });
+    await expect(refreshMexCheckout(refreshProfile(dir, log), cli, "base", 5000)).rejects.toThrow("MEX graph refresh failed (exit 2)");
+    expect(readFileSync(log, "utf8").trim().split("\n").map(line => JSON.parse(line).args[0])).toEqual(["index", "graph"]);
+  });
+
+  it("rejects a previous commit or stale graph even if the commands succeeded", async () => {
+    const dir = fixtureRoot();
+    const { cli, log } = refreshCli(dir, { status: "stale" });
+    const profile = refreshProfile(dir, log);
+    await expect(refreshMexCheckout(profile, cli, "other", 5000)).rejects.toThrow("File index does not match");
+    await expect(refreshMexCheckout(profile, cli, "base", 5000)).rejects.toThrow("Graph is stale");
+  });
+});
+
 describe("release harness suites", () => {
   it("accepts a task with no reviewer notes as one turn, and rejects blank notes", () => {
     const dir = mkdtempSync(join(tmpdir(), "mex-arm-suite-"));
@@ -129,6 +189,10 @@ describe.skipIf(process.env.MEX_ARM_RUN_DRY !== "1")("release harness dry chain"
     expect(manifest.sessions.map(({ task, arm }) => [task, arm])).toEqual([
       ["first", "baseline"], ["first", "mex"], ["second", "mex"], ["second", "baseline"],
     ]);
+    for (const { arm, prepareMs } of manifest.sessions) {
+      if (arm === "baseline") expect(prepareMs).toBe(0);
+      else expect(prepareMs).toBeGreaterThan(0);
+    }
     expect(report.tasks.map(task => [task.turns, task.accepted])).toEqual([[2, true], [2, true], [2, true], [2, false]]);
     expect(report.tasks.filter(task => task.arm === "mex").map(task => task.mexUsage)).toMatchObject([
       { input: 3, cacheWrite: 1, cacheRead: 4, output: 2 }, { input: 3, cacheWrite: 1, cacheRead: 4, output: 2 },
@@ -204,6 +268,7 @@ describe.skipIf(process.env.MEX_ARM_RUN_DRY !== "1")("release harness dry chain"
     expect(manifest).toMatchObject({ contrast: "learned-rules", learned: [{ name: entry, sha256: expect.stringMatching(/^[a-f0-9]{64}$/) }] });
     expect(reportText).toContain("Both arms run MEX. Only mex holds the 1 learned entries listed in the manifest.");
     expect(report.tasks).toHaveLength(4);
+    expect(manifest.sessions.every(session => Number.isInteger(session.prepareMs) && session.prepareMs > 0)).toBe(true);
     const notes = home => {
       const projects = join(home, ".mex", "projects");
       return readdirSync(projects).flatMap(project => existsSync(join(projects, project, "notes")) ? readdirSync(join(projects, project, "notes")) : []);

@@ -25,6 +25,21 @@ function taskBases(suite, subjectRoot) {
   });
 }
 
+// A recreated checkout has new file mtimes and no graph for this commit.
+// Rebuild both before the first prompt so MEX does not answer from the previous tree.
+export async function refreshMexCheckout(profile, cli, base, timeoutMs) {
+  const started = performance.now();
+  const env = { ...profile.env, MEX_BACKGROUND: "0", MEX_SETUP_BACKGROUND_AGENTS: "0", MEX_OFFLINE: "1" };
+  const options = { cwd: profile.workspace, env, timeoutMs };
+  const index = await checkedRun(process.execPath, [cli, "index", "--json", "--workers", "2"], options, "MEX index refresh");
+  const snapshot = JSON.parse(index.stdout);
+  if (!snapshot.pointer?.head || snapshot.pointer.head !== base) throw new Error("File index does not match task commit");
+  // Explicit refresh leaves the entries in a learned contrast untouched.
+  const graph = await checkedRun(process.execPath, [cli, "graph", "refresh", "--json"], options, "MEX graph refresh");
+  if (JSON.parse(graph.stdout).status?.status !== "fresh") throw new Error("Graph is stale after refresh");
+  return Math.round(performance.now() - started);
+}
+
 export async function runChain(options) {
   const { agent, pin, command, suiteFile, subjectRoot, output, cli, depsDir, credentialFile, tokenFile, learnedDir,
     timeoutMs = 300000, sampleMs = 1000, fixtures = false } = options;
@@ -115,6 +130,7 @@ export async function runChain(options) {
         createWorkspace({ subjectRoot, workspace, base: task.base, forbidden: task.hiddenTests.fromCommit ? [task.hiddenTests.fromCommit] : [], depsDir });
         if (!runsMex(arm)) checkBaseline(profile);
         else if (learned && arm === "baseline") checkNoLearned(profile, learned);
+        const prepareMs = runsMex(arm) ? await refreshMexCheckout(profile, cli, task.base, timeoutMs) : 0;
         const stem = [agent, arm, task.id].join("-");
         const sampler = sampleMs > 0 ? startSampler({ path: workspace, csv: join(output, stem + ".csv"),
           record: runsMex(arm) ? recordPath(profile) : "", intervalMs: sampleMs }) : null;
@@ -135,7 +151,7 @@ export async function runChain(options) {
         if (resources && resources.code !== 0) throw new Error("Resource sampler failed: " + resources.error);
         const file = stem + ".jsonl";
         copyFileSync(native.file, join(recordings, file), constants.COPYFILE_EXCL);
-        manifest.sessions.push({ agent, file: "recordings/" + file, subjectRepo: suite.subjectRepo, commit: task.base, arm, task: task.id });
+        manifest.sessions.push({ agent, file: "recordings/" + file, subjectRepo: suite.subjectRepo, commit: task.base, arm, task: task.id, prepareMs });
 
         const gradeResult = await grade({ task, profile, subjectRoot, path, transcript: join(recordings, file), timeoutMs });
         json(join(output, stem + ".grade.json"), gradeResult);
