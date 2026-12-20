@@ -1,5 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
+import { subscribe, unsubscribe } from "node:diagnostics_channel";
+import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -25,6 +27,10 @@ let records: typeof import("../index.js");
 let jobs: typeof import("../jobs.js");
 let dashboard: typeof import("../../hub/machine/command.js");
 const pids: number[] = [];
+// The production launcher detaches and returns only a PID. On Windows keep
+// the real child handles so teardown needn't start PowerShell to reopen them.
+const children: ChildProcess[] = [];
+const observeChild = (message: unknown) => { children.push((message as { process: ChildProcess }).process); };
 let home: string, writer: RecordWriter;
 
 const env = {
@@ -66,18 +72,33 @@ beforeAll(async () => {
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "mex-bg-"));
   writer = records.openRecord({ home: join(home, "record"), isNetwork: () => false });
+  if (process.platform === "win32") subscribe("child_process", observeChild);
 });
 const logText = () => {
   try { return readFileSync(join(writer.location.home, "background.log"), "utf8"); }
   catch { return ""; }
 };
 const startedPids = (text: string) => [...text.matchAll(/started pid (\d+)/g)].map(match => Number(match[1]));
+async function stopHelpers(tracked: number[]) {
+  const remaining = new Set(tracked);
+  // Only fixture PIDs are ours. The log can also name a successor started
+  // by another process, which still needs the PID-based wait.
+  const owned = children.filter(child => child.pid !== undefined && remaining.delete(child.pid));
+  const exits = owned.map(async child => {
+    if (child.exitCode !== null || child.signalCode !== null) return;
+    const exited = once(child, "exit", { signal: AbortSignal.timeout(5_000) });
+    child.kill("SIGKILL");
+    await exited;
+  });
+  await Promise.all([...exits, waitForExit([...remaining], { kill: true })]);
+}
 afterEach(async () => {
+  if (process.platform === "win32") unsubscribe("child_process", observeChild);
   const tracked = [...pids.splice(0), ...startedPids(logText())];
   // The test's own handles on record.db and its WAL go first.
   writer.close();
   // A killed helper keeps the home (its working folder) and the database open until it has fully exited.
-  await waitForExit(tracked, { kill: true });
+  try { await stopHelpers(tracked); } finally { children.length = 0; }
   if (home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 afterAll(() => {
@@ -346,7 +367,7 @@ describe("the background process, for real", () => {
     const old = start();
     if (!old.started) throw new Error("Could not start the fixture helper.");
     const bound = await until(() => readBound(writer), current => current?.pid === old.pid);
-    await waitForExit([old.pid], { kill: true });
+    await stopHelpers([old.pid]);
     writer.db.prepare("UPDATE background SET heartbeat_at=? WHERE id=1").run(new Date(Date.now() - 60_000).toISOString());
     expect(await fetch(`http://127.0.0.1:${bound!.port}/api/v1/hello`, { signal: AbortSignal.timeout(2_000) }).catch(() => undefined)).toBeUndefined();
 
