@@ -2,14 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
-## [0.9.0] (unreleased)
+## [0.9.0]
 
-- Bare `mex` opens the local dashboard. It covers Home, Knowledge, Activity, Setup, and Settings, including the Deep Analysis offer. `mex --terminal` keeps setup in the terminal.
-- Deep Analysis (`mex learn`) stays optional. `mex learn --dry-run` shows source counts for what it would read and makes no model calls. A run uses the Claude Code or Codex plan only after approval. `mex cancel` asks before stopping live jobs in this repo. `mex jobs cancel <n>` stops one job. `mex learn --review` lists the rules it learned so you can keep or drop them. `mex learn --no-weekly` runs once. `mex config set learning.weekly off --project` pauses later refreshes.
-- Setup still reads the repo without a model call: commands, rule files, code facts, and a code map. It asks a few questions when it needs help.
+- Bare `mex` opens the local dashboard. It covers Home, Knowledge, Activity, Setup, and Settings, including the Deep analysis offer. `mex --terminal` keeps setup in the terminal.
+- Deep analysis (`mex learn`) stays optional. `mex learn --dry-run` shows source counts for what it would read and makes no model calls. A run uses the Claude Code or Codex plan only after approval. `mex cancel` asks before stopping live jobs in this repo. `mex jobs cancel <n>` stops one job. `mex learn --review` lists the rules it learned so you can keep or drop them. `mex learn --no-weekly` runs once. `mex config set learning.weekly off --project` pauses later refreshes.
+- Setup still reads the repo without a model call. It finds commands, rule files, code facts, and a code map. It asks a few questions when it needs help.
 - Stop checks can send the agent back once for a missed CI step, an untested change, or a missing required file such as a changeset.
 - Agent defaults cover keeping changes focused and following the repo's conventions. Turn them off with `mex config set agent.defaults off`.
-- Upgrade from 0.8 with `mex upgrade` for a preview. `mex upgrade --diff` shows the tracked changes. Apply the exact revision with `mex upgrade --apply --expect <revision>`. Tracked changes commit to a local branch and push nothing unless `--pr` is given. Local-only imports commit nothing.
+- Personal notes stay in the MEX home folder on this machine. Team files already tracked in the repository stay in git. When MEX delivers notes or rules, the agent sees the relevant context. Deep analysis and some background work can use the Claude Code or Codex plan.
+- Telemetry stays on by default, shows a notice after an upgrade from 0.8, keeps a pre-existing opt-out, and tags reports with a pseudonymous installation ID.
+- Upgrade from 0.8 with `mex upgrade` for a preview. `mex upgrade --diff` shows the tracked changes. Apply the exact revision with `mex upgrade --apply --expect <revision>`. Tracked changes commit to a local branch. Only `--pr` requests a push. Local-only imports commit nothing. Eligible 0.8.5 timeline decision rows import as personal notes. Other event kinds remain in the original files.
 - This release supports Claude Code and Codex.
 
 ## [0.9.0-beta.2.1]

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { makePlan, authorize, requireEvidence, optionalFor, packagesFor, GRAPH_TARGETS } from './plan.mjs';
@@ -22,12 +23,16 @@ const passing = { result: 'success', commit };
 
 test('release artifacts and optional dependencies match the shipped platform resolver and manifests', () => {
   const optional = optionalFor(version);
+  const root = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+  const lock = JSON.parse(readFileSync(new URL('../../package-lock.json', import.meta.url), 'utf8'));
+  assert.equal(root.version, lock.version);
+  assert.equal(root.version, lock.packages[''].version);
   for (const entry of plan.packages.filter((entry) => entry.target)) {
     const [os, cpu] = entry.target.split('-');
     const manifest = JSON.parse(readFileSync(new URL(`../../${entry.directory}/package.json`, import.meta.url)));
     assert.equal(entry.name, entry.executable === 'mex-graph' ? graphPlatformPackage(os, cpu) : platformPackageName(os, cpu));
     assert.equal(manifest.name, entry.name);
-    assert.equal(manifest.version, JSON.parse(readFileSync(new URL('../../package.json', import.meta.url))).version);
+    assert.equal(manifest.version, root.version);
     assert.deepEqual(manifest.os, [os]);
     assert.deepEqual(manifest.cpu, [cpu]);
     assert.equal(entry.file, `${manifest.name}-${version}.tgz`);
@@ -196,30 +201,180 @@ test('registry pre-check points at docs that explain the placeholder', () => {
 
 test('every packed manifest must be exact and cannot omit platform constraints', () => {
   const root = plan.packages.at(-1);
-  checkManifest({ name: root.name, version, optionalDependencies: optionalFor(version) }, root, plan);
-  assert.throws(() => checkManifest({ name: root.name, version, optionalDependencies: {} }, root, plan), /exactly the release platform packages/);
-  assert.throws(() => checkManifest({ name: root.name, version: '0.9.0', optionalDependencies: optionalFor(version) }, root, plan), /mismatch/);
+  checkManifest({ name: root.name, version, license: 'MIT', optionalDependencies: optionalFor(version) }, root, plan);
+  assert.throws(() => checkManifest({ name: root.name, version, license: 'MIT', optionalDependencies: {} }, root, plan), /exactly the release platform packages/);
+  assert.throws(() => checkManifest({ name: root.name, version: '0.9.0', license: 'MIT', optionalDependencies: optionalFor(version) }, root, plan), /mismatch/);
+  assert.throws(() => checkManifest({ name: root.name, version, optionalDependencies: optionalFor(version) }, root, plan), /license/);
   const entry = plan.packages[0];
-  assert.throws(() => checkManifest({ name: entry.name, version, os: ['linux'], cpu: ['arm64'] }, entry, plan), /constraints/);
+  assert.throws(() => checkManifest({ name: entry.name, version, license: 'MIT', os: ['linux'], cpu: ['arm64'] }, entry, plan), /constraints/);
+  assert.throws(() => checkManifest({ name: entry.name, version, license: 'Apache-2.0', os: ['linux'], cpu: ['x64'] }, entry, plan), /license/);
 });
 
-test('publication rehearses all packages in order with no credentials; retries skip only existing versions', async () => {
+const realPublishEnv = { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_SHA: commit };
+const realPlanForPublish = { ...plan, dryRun: false, requireGates: true };
+
+function tarballIntegrity(bytes) {
+  return 'sha512-' + createHash('sha512').update(bytes).digest('base64');
+}
+
+function writePublishFixtures(t, target = realPlanForPublish) {
+  const directory = mkdtempSync(join(tmpdir(), 'mex-release-publish-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const bytes = new Map();
+  for (const entry of target.packages) {
+    const content = Buffer.from(`tarball:${entry.name}@${target.version}`);
+    writeFileSync(join(directory, entry.file), content);
+    bytes.set(entry.name, content);
+  }
+  return { directory, bytes };
+}
+
+function registryMetadata(entry, target, bytes, extra = {}) {
+  return JSON.stringify({
+    name: extra.name ?? entry.name,
+    version: extra.version ?? target.version,
+    dist: extra.dist ?? { integrity: extra.integrity ?? tarballIntegrity(bytes.get(entry.name)) },
+  });
+}
+
+function authenticMissingVersion(stderr = 'npm error code E404\nnpm error 404 No match found for version') {
+  const stdout = JSON.stringify({ error: { code: 'E404' } });
+  return Object.assign(new Error(`npm view failed\n${stdout}`), { stderr, stdout });
+}
+
+function viewArgs(entry, target) {
+  return ['view', `${entry.name}@${target.version}`, '--json', '--prefer-online', '--registry=https://registry.npmjs.org/'];
+}
+
+function packagePattern(name) {
+  return new RegExp(name.replaceAll('-', '\\-'));
+}
+
+async function rejectRealPublish(t, invoke, failedName, extra) {
+  const fixtures = writePublishFixtures(t);
+  const published = [];
+  await assert.rejects(publishBundle(fixtures.directory, realPlanForPublish, passing, {
+    log: () => {}, verify: async () => {}, env: realPublishEnv,
+    invoke: async (args) => {
+      if (args[0] === 'publish') {
+        published.push(args);
+        return '';
+      }
+      return invoke(args, fixtures);
+    },
+  }), (error) => {
+    assert.match(error.message, packagePattern(failedName));
+    assert.match(error.message, /original artifact/);
+    if (extra) extra(error);
+    return true;
+  });
+  assert.equal(published.length, 0);
+  return fixtures;
+}
+
+test('publication rehearses all packages in order with no credentials and no registry views', async () => {
   const calls = [];
   const invoke = async (args, options) => { calls.push({ args, options }); return ''; };
   await publishBundle('/bundle', plan, {}, { invoke, log: () => {}, verify: async () => {} });
   assert.equal(calls.length, plan.packages.length);
   calls.forEach(({ args, options }, index) => {
+    assert.equal(args[0], 'publish');
     assert.ok(args.includes('--dry-run')); assert.ok(args.includes('--provenance')); assert.ok(args.includes(plan.packages[index].file) || args.some((arg) => arg.endsWith(plan.packages[index].file)));
     assert.equal(args[args.indexOf('--tag') + 1], 'latest'); assert.equal(options.env.NODE_AUTH_TOKEN, '');
   });
+});
+
+test('a real publish preflights every package and skips only identical name, version and SHA512 integrity', async (t) => {
+  const { directory, bytes } = writePublishFixtures(t);
+  const calls = [];
   const published = [];
-  const real = { ...plan, dryRun: false, requireGates: true };
-  await publishBundle('/bundle', real, passing, { log: () => {}, verify: async () => {}, env: { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_SHA: commit }, invoke: async (args) => {
-    if (args[0] === 'view') { if (args[1].startsWith(real.packages[0].name + '@')) return JSON.stringify(version); throw Object.assign(new Error('not found'), { stderr: 'E404' }); }
-    published.push(args); return '';
-  } });
-  assert.equal(published.length, platformCount); assert.ok(published.at(-1)[1].endsWith('mex-agent-' + version + '.tgz'));
-  await assert.rejects(publishBundle('/bundle', real, passing, { log: () => {}, verify: async () => {}, env: { GITHUB_ACTIONS: 'true', GITHUB_EVENT_NAME: 'push', GITHUB_SHA: commit }, invoke: async () => { throw new Error('network unavailable'); } }), /network unavailable/);
+  await publishBundle(directory, realPlanForPublish, passing, {
+    log: () => {}, verify: async () => {}, env: realPublishEnv,
+    invoke: async (args) => {
+      calls.push(args);
+      if (args[0] === 'view') {
+        const entry = realPlanForPublish.packages.find((item) => args[1] === `${item.name}@${realPlanForPublish.version}`);
+        assert.deepEqual(args, viewArgs(entry, realPlanForPublish));
+        if (entry === realPlanForPublish.packages[0]) return registryMetadata(entry, realPlanForPublish, bytes);
+        throw authenticMissingVersion();
+      }
+      published.push(args); return '';
+    },
+  });
+  assert.deepEqual(calls.slice(0, realPlanForPublish.packages.length).map((args) => args[0]), Array(realPlanForPublish.packages.length).fill('view'));
+  assert.equal(calls.filter((args) => args[0] === 'view').length, realPlanForPublish.packages.length);
+  assert.equal(published.length, platformCount);
+  assert.ok(published.at(-1)[1].endsWith('mex-agent-' + version + '.tgz'));
+  assert.equal(published[0][1].endsWith(realPlanForPublish.packages[1].file), true);
+});
+
+test('a registry integrity mismatch on the last package aborts before any publish', async (t) => {
+  const last = realPlanForPublish.packages.at(-1);
+  await rejectRealPublish(t, async (args, { bytes }) => {
+    const entry = realPlanForPublish.packages.find((item) => args[1] === `${item.name}@${realPlanForPublish.version}`);
+    if (entry === last) return registryMetadata(entry, realPlanForPublish, bytes, { integrity: tarballIntegrity(Buffer.from('other-bytes')) });
+    throw authenticMissingVersion();
+  }, last.name);
+});
+
+test('malformed or mismatched registry metadata aborts before any publish', async (t) => {
+  const first = realPlanForPublish.packages[0];
+  const { bytes } = writePublishFixtures(t);
+  for (const stdout of [
+    'not-json',
+    JSON.stringify({ version, dist: { integrity: tarballIntegrity(bytes.get(first.name)) } }),
+    JSON.stringify({ name: first.name, dist: { integrity: tarballIntegrity(bytes.get(first.name)) } }),
+    JSON.stringify({ name: first.name, version, dist: {} }),
+    JSON.stringify([{ name: first.name, version }]),
+    registryMetadata(first, realPlanForPublish, bytes, { name: 'other-package' }),
+    registryMetadata(first, realPlanForPublish, bytes, { version: '0.0.0' }),
+  ]) {
+    await rejectRealPublish(t, async () => stdout, first.name);
+  }
+});
+
+test('an authentic npm E404 counts as a missing version and publishes that package', async (t) => {
+  const { directory } = writePublishFixtures(t);
+  const published = [];
+  await publishBundle(directory, realPlanForPublish, passing, {
+    log: () => {}, verify: async () => {}, env: realPublishEnv,
+    invoke: async (args) => {
+      if (args[0] === 'view') throw authenticMissingVersion();
+      published.push(args); return '';
+    },
+  });
+  assert.equal(published.length, realPlanForPublish.packages.length);
+  assert.ok(published.at(-1)[1].endsWith('mex-agent-' + version + '.tgz'));
+});
+
+test('a network failure during publish preflight names the package and writes nothing', async (t) => {
+  const failed = realPlanForPublish.packages[4];
+  await rejectRealPublish(t, async (args) => {
+    if (args[1].startsWith(failed.name + '@')) throw new Error('network unavailable');
+    throw authenticMissingVersion();
+  }, failed.name, (error) => assert.match(error.message, /network unavailable/));
+});
+
+test('publish preflight treats only an authentic npm E404 as a missing version', async (t) => {
+  const failed = realPlanForPublish.packages[2];
+  const stdoutE404 = JSON.stringify({ error: { code: 'E404' } });
+  for (const error of [
+    new Error('Bad proxy error {"error":{"code":"E404"}} unavailable'),
+    Object.assign(new Error('npm view failed'), { stdout: stdoutE404, stderr: 'npm error code E401\n' }),
+    Object.assign(new Error('npm view failed'), { stdout: stdoutE404, stderr: 'npm error code E404\nnpm error code E401\n' }),
+    Object.assign(new Error('npm view failed'), { stdout: 'not-json {"error":{"code":"E404"}}', stderr: 'npm error code E404\n' }),
+    Object.assign(new Error('npm view failed'), { stderr: 'npm error code E404\nnpm error 404 No match found for version' }),
+    Object.assign(authenticMissingVersion(), { killed: true, signal: 'SIGTERM' }),
+    Object.assign(new Error('proxy reported E404 while the registry was unreachable'), {
+      stderr: 'proxy E404 from cache',
+      stdout: JSON.stringify({ error: { code: 'E503' } }),
+    }),
+  ]) {
+    await rejectRealPublish(t, async (args) => {
+      if (args[1].startsWith(failed.name + '@')) throw error;
+      throw authenticMissingVersion();
+    }, failed.name);
+  }
 });
 
 test('tampered bundle checksum fails before extraction or publishing', async (t) => {
@@ -293,6 +448,9 @@ test('workflow authorization, reusable gates, credentials and fast-disk topology
   assert.ok(gates.jobs['release-gates']); assert.equal(gates.jobs.gates.steps[0].name, 'Keep temporary files on the fast disk');
   assert.ok(githubReleaseArgs('/bundle', plan).includes('--latest')); assert.ok(!githubReleaseArgs('/bundle', plan).includes('--prerelease'));
   assert.ok(githubReleaseArgs('/bundle', plan).includes('--verify-tag'));
+  assert.ok(workflow.on.pull_request.paths.includes('RELEASE_NOTES.md'));
+  const cli = readFileSync(new URL('./cli.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /releaseNotesForPlan\(plan\);\s*const warning = await checkRegistryPrerequisites\(plan\);/);
 });
 
 const promotionVersion = version;
