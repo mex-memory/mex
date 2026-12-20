@@ -767,7 +767,12 @@ of the first 32 indexed files (256 KiB in all). No index is built or repaired fo
   is armed: a `prompt-arm` receipt held-back, released at the first successful
   touch of its named file (`anchor-touch`), under the normal truth, coverage and
   dedupe checks. The arm survives later prompts without rewriting the earlier
-  target.
+  target. A folder match alone does not arm an import boundary mined from
+  code. With no explicit trigger, anchors must reach both the source and the
+  target folder. Adding a reverse import still triggers the normal edit check.
+  Repository-wide commands from setup and CI are never armed solely by a
+  matching symbol. Scoped procedures, command requests and the checks due
+  after edits keep their own triggers.
 - **Vocabulary pointer.** When a typed prompt contains a team phrase that
   exactly matches an entry's `aliases` value (case-insensitive, whitespace
   collapsed, word boundaries; the alias is at least 2 words or at least 6

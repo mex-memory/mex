@@ -1324,7 +1324,7 @@ func releaseHeldRules(h *record.Hooks, ev contract.Event, g *group) error {
 			if offered[it.Entry.ID] {
 				break
 			}
-			if (v.name == contract.ToolRead || isEdit(v)) && v.output != nil && v.output.OK && contains(armed[it.Entry.ID], v.rel) && armedHashes[it.Entry.ID] == contentHash(it.Hash+"\n") {
+			if completedTouch(v) && contains(armed[it.Entry.ID], v.rel) && armedHashes[it.Entry.ID] == contentHash(it.Hash+"\n") {
 				g.cands = append(g.cands, candidate{item: it, moment: "anchor-touch", tier: tierFile, rel: v.rel, anchorRelease: true, anchorPaths: []string{v.rel}})
 				break
 			}

@@ -462,14 +462,18 @@ func backticked(s string) []string {
 // promptWords are the build intents that bring a recipe to the first prompt.
 var promptWordRE = lazy(`(?i)\b(test|tests|testing|build|lint|typecheck|type-check|format|migrate|deploy|bench|benchmark)\b`)
 
-// moments finds the candidates for one tool call in one snapshot.
-func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool, suppressed func(string, string) bool, broadLearned func(*entries.Entry) bool) []candidate {
-	var out []candidate
+func completedTouch(v toolView) bool {
 	// Spending a once-per-session reminder on an unfinished call hides it
 	// when the agent actually reaches the file. A shell path alone proves
 	// only what the command intended to do.
-	touched := v.rel != "" && (v.name == contract.ToolRead || isEdit(v)) &&
+	return v.rel != "" && (v.name == contract.ToolRead || isEdit(v)) &&
 		!v.failed && !v.unconfirmedShell && v.output != nil && v.output.OK && !v.output.Interrupted && !v.output.Background
+}
+
+// moments finds the candidates for one tool call in one snapshot.
+func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool, suppressed func(string, string) bool, broadLearned func(*entries.Entry) bool) []candidate {
+	var out []candidate
+	touched := completedTouch(v)
 	readText := ""
 	if v.name == contract.ToolRead && v.output != nil {
 		readText = v.output.Text
