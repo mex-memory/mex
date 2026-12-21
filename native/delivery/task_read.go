@@ -41,6 +41,7 @@ const (
 	matrixRead
 	testRead
 	familyRead
+	verifiedScopeRead
 	linkedRead    byte = 16 // plus a scope ordinal
 	maxFocusNotes      = 2048
 	focusAge           = 15 * time.Minute
@@ -74,6 +75,9 @@ func rememberFocus(ev contract.Event, env Environment, snap *entries.Snapshot, a
 	var focused readFocus
 	if snap != nil && len(snap.Items) <= maxFocusNotes && ev.Prompt != nil && ev.Prompt.Typed && !capture.Pasted(ev.Prompt.Text) && !rank.Machine(ev.Prompt.Text) {
 		focused = focusNotes(ev.Prompt.Text, snap.Items, anchors...)
+		if ev.Agent == "codex" {
+			focused = tagVerifiedScopeFocus(focused, snap.Items, anchors)
+		}
 	}
 	if len(focused) == 0 {
 		_ = os.Remove(file)
