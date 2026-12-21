@@ -75,7 +75,7 @@ func rememberFocus(ev contract.Event, env Environment, snap *entries.Snapshot, a
 	var focused readFocus
 	if snap != nil && len(snap.Items) <= maxFocusNotes && ev.Prompt != nil && ev.Prompt.Typed && !capture.Pasted(ev.Prompt.Text) && !rank.Machine(ev.Prompt.Text) {
 		focused = focusNotes(ev.Prompt.Text, snap.Items, anchors...)
-		if ev.Agent == "codex" {
+		if ev.Agent == "codex" || ev.Agent == "claude-code" {
 			focused = tagVerifiedScopeFocus(focused, snap.Items, anchors)
 		}
 	}

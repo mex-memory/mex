@@ -85,6 +85,10 @@ func ordinarySourcePath(rel string) bool {
 // never sets generic success, an edit, or test completion. Focus already
 // loaded for this collect is reused; an unrelated command does not scan.
 func noteVerifiedScopedReads(ev contract.Event, env Environment, groups []*group, focus readFocus, loaded bool) {
+	if ev.Agent == "claude-code" {
+		noteClaudeVerifiedScopedReads(ev, env, groups, focus, loaded)
+		return
+	}
 	if ev.Tool == nil || ev.Tool.Output == nil || !plausibleLiteralRead(ev.Tool.Input.Command, ev.Tool.Output.Text) ||
 		!sameShellRoot(ev.Checkout, ev.Cwd) || !verifiedScopeCommand(ev) || ev.ProjectID == "" {
 		return
