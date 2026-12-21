@@ -103,6 +103,7 @@ const REVIEW_TARGET_VERSION = 43;
 const DOCUMENT_EVIDENCE_VERSION = 44;
 const DOCUMENT_CONTEXT_VERSION = 45;
 const PROPOSAL_FILE_VERSION = 46;
+const DOCUMENT_CHECK_VERSION = 47;
 const PACKAGE_NOTICE_VERSION = 33;
 const DECISION_ACTION_VERSION = 34;
 export const Phase = z.enum(["harvest", "triage", "write", "finish"]);
@@ -114,7 +115,7 @@ export const PipelineState = z.object({
     z.literal(SOURCE_CHECK_VERSION), z.literal(REPEATED_EVIDENCE_VERSION), z.literal(PACKAGE_NOTICE_VERSION), z.literal(DECISION_ACTION_VERSION),
     z.literal(DECISION_FIDELITY_VERSION), z.literal(COMPLETE_RECENT_VERSION), z.literal(RECENT_GROUNDING_VERSION), z.literal(RECENT_REVERT_VERSION),
     z.literal(CONDITIONAL_CHOICE_VERSION), z.literal(REVIEW_TARGET_VERSION), z.literal(DOCUMENT_EVIDENCE_VERSION), z.literal(DOCUMENT_CONTEXT_VERSION),
-    z.literal(PROPOSAL_FILE_VERSION)]),
+    z.literal(PROPOSAL_FILE_VERSION), z.literal(DOCUMENT_CHECK_VERSION)]),
   phase: Phase, cursor: z.unknown().optional(),
   observationCursor: z.object({ at: z.string().max(64), id: z.string().max(128) }).optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
@@ -127,7 +128,7 @@ export { CURSOR_KEY } from "./harvest/cursor.js";
 
 export const initialState = (cursor?: HarvestCursor): PipelineState =>
   // Older jobs keep their prompt bytes so a saved reply still matches.
-  ({ version: PROPOSAL_FILE_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
+  ({ version: DOCUMENT_CHECK_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
 
 export function canTakeScreenRead(state: PipelineState): boolean {
   return state.phase === "harvest" && state.chunks === 0 && !state.harvestDone
@@ -1017,7 +1018,8 @@ async function evidenceForWindow(input: PipelineInput, name: string, rules: Gate
       guides: pinned.guides && new Map(pinned.guides), namedInstructionCitations: citations };
   }
   const collected = await collectGateEvidence(input.deps.tree, rules, prior,
-    input.state.version >= REPEATED_EVIDENCE_VERSION, input.state.version >= DECISION_ACTION_VERSION);
+    input.state.version >= REPEATED_EVIDENCE_VERSION, input.state.version >= DECISION_ACTION_VERSION,
+    input.state.version >= DOCUMENT_CHECK_VERSION);
   const { earlier: compared, drafts, named, guides, ...repository } = collected;
   if (!shared) {
     const defaults = context.writer.setting(project, DEFAULTS_SETTING) !== "off"
