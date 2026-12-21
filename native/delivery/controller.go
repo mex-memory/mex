@@ -668,6 +668,8 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 		order = append(order, g)
 		return g
 	}
+	var focus readFocus
+	loadedFocus := false
 	if ev.Kind == contract.Prompt {
 		g := get(ev.ProjectID, ev.Checkout)
 		if g != nil {
@@ -734,8 +736,6 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 		}
 		vs := viewsAt(ev, env.Resolve, editClock)
 		vs = append(vs, shellDiffViews(ev, env, vs)...)
-		var focus readFocus
-		loadedFocus := false
 		for _, v := range vs {
 			if v.blind {
 				if h, ok := env.shellHunks[v.rel]; ok {
@@ -819,6 +819,8 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 	for _, g := range order {
 		monitorGroup(env, g)
 	}
+	// Before the surface filter, so an ordinary rule still follows the same off switch.
+	noteVerifiedScopedReads(ev, env, order, focus, loadedFocus)
 	var out []*group
 	_, ledgerErr := os.Stat(filepath.Join(env.RecordDirectory, "hooks.db"))
 	for _, g := range order {
