@@ -274,6 +274,13 @@ func resumeCorrections(h *record.Hooks, ev contract.Event, env Environment) (str
 			if !ok {
 				continue
 			}
+			// A changed observed rule is recorded as full/one-line even
+			// when the rendered text is a location pointer. matchesGiven
+			// compares the original claim and misses; skip only when the
+			// prior hash already names this revision and this pointer.
+			if sameObservedPointer(it, s, g.ContentHash) {
+				continue
+			}
 			p = planned{shaped: s, form: "one-line", text: "Updated: " + s.oneLine, tokens: s.lineTok + 2, correction: true}
 		default:
 			continue
@@ -285,6 +292,23 @@ func resumeCorrections(h *record.Hooks, ev contract.Event, env Environment) (str
 		plan = append(plan, p)
 	}
 	return commit(h, ev, env, "MEX notes changed since they were given:", plan, "")
+}
+
+// sameObservedPointer is true only when the prior receipt hash proves the
+// current note revision and the exact nonempty location pointer now shaped
+// for a changed observed rule. Text-only hashes do not count.
+func sameObservedPointer(it *entries.Item, s shaped, hash string) bool {
+	if it == nil || it.Entry == nil || it.Hash == "" || hash == "" {
+		return false
+	}
+	e := it.Entry
+	if e.Kind != "rule" || e.Evidence != "observed" || e.Source.Type != "observed" {
+		return false
+	}
+	if s.action != "replaced" || strings.TrimSpace(s.oneLine) == "" {
+		return false
+	}
+	return contentHash(it.Hash+"\n"+s.oneLine) == hash
 }
 
 // An editing subagent starts with the parent's priority line and one-liners of what the

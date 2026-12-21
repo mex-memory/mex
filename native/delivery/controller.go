@@ -1315,6 +1315,7 @@ func releaseHeldRules(h *record.Hooks, ev contract.Event, g *group) error {
 	for _, c := range g.cands {
 		offered[c.item.Entry.ID] = true
 	}
+	var bare armedBareRead
 	for i := range g.snap.Items {
 		it := &g.snap.Items[i]
 		for _, v := range g.views {
@@ -1324,7 +1325,8 @@ func releaseHeldRules(h *record.Hooks, ev contract.Event, g *group) error {
 			if offered[it.Entry.ID] {
 				break
 			}
-			if completedTouch(v) && contains(armed[it.Entry.ID], v.rel) && armedHashes[it.Entry.ID] == contentHash(it.Hash+"\n") {
+			if contains(armed[it.Entry.ID], v.rel) && armedHashes[it.Entry.ID] == contentHash(it.Hash+"\n") &&
+				(completedTouch(v) || armedExactOrdinaryRule(it, v.rel) && bare.sees(ev, g, v)) {
 				g.cands = append(g.cands, candidate{item: it, moment: "anchor-touch", tier: tierFile, rel: v.rel, anchorRelease: true, anchorPaths: []string{v.rel}})
 				break
 			}
