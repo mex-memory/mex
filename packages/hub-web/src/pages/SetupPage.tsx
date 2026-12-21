@@ -281,7 +281,7 @@ export function SetupPage() {
               {currentRun.message}
             </p>
           ) : null}
-          {view !== "progress" && currentRun.transcriptId && api.subscribeToSetupTranscript ? (
+          {view !== "progress" && currentRun.populationTool && currentRun.transcriptId && api.subscribeToSetupTranscript ? (
             <SetupTranscript runId={currentRun.transcriptId} api={api} />
           ) : null}
           {view === "configure" || view === "git" || view === "cancelled" || (view === "failed" && !currentRun.prompt) ? (
@@ -610,7 +610,7 @@ function ProgressPanel({ run, mode, tools, api }: { run: SetupRun; mode: SetupMo
   return (
     <>
       {current === "population" ? <SetupPopulationActivity run={run}>
-        {run.transcriptId && api.subscribeToSetupTranscript ? <SetupTranscript runId={run.transcriptId} api={api} /> : undefined}
+        {run.populationTool && run.transcriptId && api.subscribeToSetupTranscript ? <SetupTranscript runId={run.transcriptId} api={api} /> : undefined}
       </SetupPopulationActivity> : <div className={styles.currentStep}>
         <strong>
           <LoaderCircle className={styles.spin} aria-hidden="true" />
@@ -622,7 +622,7 @@ function ProgressPanel({ run, mode, tools, api }: { run: SetupRun; mode: SetupMo
           <ProgressValue />
         </Progress>
       </div>}
-      {current !== "population" && run.populationActivity && run.transcriptId && api.subscribeToSetupTranscript ? (
+      {current !== "population" && run.populationActivity && run.populationTool && run.transcriptId && api.subscribeToSetupTranscript ? (
         <SetupTranscript runId={run.transcriptId} api={api} />
       ) : null}
       <ol className={styles.steps}>
