@@ -18,10 +18,14 @@ const (
 // verifiedScopedPaths returns checkout-relative paths whose full bodies are
 // proven by stdout, from byte zero after a verified directory listing.
 // When eligible is non-nil it runs after parsing and before the checkout is
-// opened, with every cat and sed path, including a final sed, and no rg path.
+// opened, with every remaining cat and sed path, including a final sed, and
+// no rg path. An optional final root manifest is omitted from that list.
 // False declines the command. A trailing sed or rg is not success and is not
-// returned; those bytes must be the exact sed ranges or rg -n lines. Blank,
-// diagnostic, and forged tails are not evidence. Uncertainty returns nil.
+// returned; those bytes must be the exact sed ranges or rg -n lines. A single
+// final cat of a root build manifest, optionally piped to head -N, is
+// removable non-evidence after those preview bytes match the checkout; with
+// no head, every manifest byte must match. The manifest is never returned.
+// Blank, diagnostic, and forged tails are not evidence. Uncertainty returns nil.
 func verifiedScopedPaths(checkout, command, stdout string, eligible func([]string) bool) []string {
 	if command == "" || len(command) > readPrefixMaxCommand || stdout == "" || len(stdout) > readPrefixMaxBytes {
 		return nil
@@ -44,6 +48,18 @@ func verifiedScopedPaths(checkout, command, stdout string, eligible func([]strin
 		segs = segs[1:]
 	} else if segs[0].text == "ls" || strings.HasPrefix(segs[0].text, "ls ") {
 		return nil
+	}
+	previewFile, previewN := "", 0
+	if len(segs) >= 2 {
+		if file, preview := readPrefixPreview(segs[len(segs)-1].text); preview {
+			before := segs[len(segs)-1].before
+			if before != ";" && before != "&&" {
+				return nil
+			}
+			previewFile, previewN = file, headN
+			headN = 0
+			segs = segs[:len(segs)-1]
+		}
 	}
 	full, fullOK := readPrefixPieces(segs)
 	if headN > 0 {
@@ -73,6 +89,11 @@ func verifiedScopedPaths(checkout, command, stdout string, eligible func([]strin
 	if len(paths) == 0 || len(paths) > readPrefixMaxPaths {
 		return nil
 	}
+	for _, rel := range paths {
+		if isManifest(rel) {
+			return nil
+		}
+	}
 	if eligible != nil && !eligible(paths) {
 		return nil
 	}
@@ -88,6 +109,13 @@ func verifiedScopedPaths(checkout, command, stdout string, eligible func([]strin
 			return nil
 		}
 		stdout = stdout[len(listing):]
+	}
+	if previewFile != "" {
+		want, previewOK := readPrefixPreviewText(root, previewFile, previewN)
+		if !previewOK || len(want) >= len(stdout) || !strings.HasSuffix(stdout, want) {
+			return nil
+		}
+		stdout = stdout[:len(stdout)-len(want)]
 	}
 	if fullOK {
 		if got := readPrefixMatch(root, full, stdout, parent, listing, true, readPrefixTail{}); got != nil {
@@ -890,6 +918,59 @@ func readPrefixSedText(root *os.Root, file string, spans [][2]int, text string) 
 	body := readPrefixBody(root, file)
 	got, ok := readPrefixSpanBytes(body, spans)
 	return ok && text == string(got)
+}
+
+// readPrefixPreview is one literal `cat` of a top-level product manifest.
+// Nested, hidden, or unlisted names are not a preview.
+func readPrefixPreview(seg string) (string, bool) {
+	words, ok := readPrefixWords(seg)
+	if !ok || len(words) != 2 || words[0].quoted || words[0].text != "cat" {
+		return "", false
+	}
+	file := words[1].text
+	if strings.Contains(file, "/") || !readPrefixPath(file) || !isManifest(file) {
+		return "", false
+	}
+	return file, true
+}
+
+// readPrefixPreviewText is the exact preview bytes of one root manifest.
+// n is the trailing head count, or 0 for a full cat. The file is opened
+// only through readAnchor. Blank, linked, oversized, or unreadable
+// manifests are not a preview.
+func readPrefixPreviewText(root *os.Root, file string, n int) (string, bool) {
+	if n < 0 || file == "" {
+		return "", false
+	}
+	body := readAnchor(root, file)
+	if len(body) == 0 || strings.TrimSpace(string(body)) == "" {
+		return "", false
+	}
+	if n == 0 {
+		return string(body), true
+	}
+	out := readPrefixHeadBytes(body, n)
+	if len(out) == 0 {
+		return "", false
+	}
+	return string(out), true
+}
+
+func readPrefixHeadBytes(body []byte, n int) []byte {
+	if n < 1 || len(body) == 0 {
+		return nil
+	}
+	seen := 0
+	for i, c := range body {
+		if c != '\n' {
+			continue
+		}
+		seen++
+		if seen == n {
+			return body[:i+1]
+		}
+	}
+	return body
 }
 
 // readPrefixSpanBytes is the sed `p` output for spans that sit inside body.
