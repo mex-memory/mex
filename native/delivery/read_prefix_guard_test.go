@@ -61,6 +61,7 @@ func TestReadPrefixGuardPositive(t *testing.T) {
 		{"dot", "cat src/node.go; rg -n Foo .", guardPrefix + "src/app.ts:1:Foo\n"},
 		{"dot slash", "cat src/node.go; rg -n Foo .", guardPrefix + "./src/app.ts:1:Foo\n"},
 		{"alt", "cat src/node.go; rg -n 'Foo|Bar' other.ts", guardPrefix + "other.ts:1:Bar\n"},
+		{"alts16", "cat src/node.go; rg -n 'A0|A1|A2|A3|A4|A5|A6|A7|A8|A9|A10|A11|A12|A13|A14|A15' other.ts", guardPrefix + "other.ts:1:A15\n"},
 		{"star", "cat src/node.go; rg -n 'Foo\\*' other.ts", guardPrefix + "other.ts:1:Foo*\n"},
 		{"quote", "cat src/node.go; rg -n '\"Bar\"' other.ts", guardPrefix + "other.ts:3:  \"Bar\": 1\n"},
 		{"fixed", "cat src/node.go && rg -n -F Foo other.ts", guardPrefix + "other.ts:1:Foo\n"},
@@ -99,6 +100,7 @@ func TestReadPrefixGuardNegative(t *testing.T) {
 		{"blank", "cat src/node.go; rg -n Foo other.ts", guardPrefix + "\n"},
 		{"missing tail", "cat src/node.go; rg -n Foo other.ts", guardPrefix},
 		{"head extra", "cat src/node.go; rg -n Foo other.ts | head -1", hit + "other.ts:2:Foo\n"},
+		{"alts17", "cat src/node.go; rg -n 'A0|A1|A2|A3|A4|A5|A6|A7|A8|A9|A10|A11|A12|A13|A14|A15|A16' other.ts", guardPrefix + "other.ts:1:A0\n"},
 		{"listing short", "ls src; cat src/short.go; rg -n Foo other.ts", "node.go\nshort.go\nshort\nother.ts:1:Foo\n"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

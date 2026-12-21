@@ -12,6 +12,7 @@ const (
 	readPrefixMaxCommand = 4 << 10
 	readPrefixMaxBytes   = 192 << 10
 	readPrefixMaxPaths   = 4
+	readPrefixMaxAlts    = 16
 )
 
 // verifiedScopedPaths returns checkout-relative paths whose full bodies are
@@ -123,6 +124,7 @@ type readPrefixTail struct {
 	spans    [][2]int
 	headN    int
 	pattern  string
+	lits     []string
 	paths    []string
 }
 
@@ -577,7 +579,11 @@ func readPrefixSuffix(seg string, headN int) (readPrefixTail, bool) {
 		if !ok {
 			return readPrefixTail{}, false
 		}
-		return readPrefixTail{rg: true, numbered: numbered, headN: headN, pattern: pattern, paths: paths}, true
+		lits, ok := readPrefixRGLits(pattern)
+		if !ok {
+			return readPrefixTail{}, false
+		}
+		return readPrefixTail{rg: true, numbered: numbered, headN: headN, pattern: pattern, lits: lits, paths: paths}, true
 	case "sed":
 		if headN > 0 {
 			return readPrefixTail{}, false
@@ -627,7 +633,11 @@ func readPrefixPattern(word readPrefixWord, sawN, sawF bool) bool {
 	if strings.Contains(word.text, "|") && (!word.quoted || !sawN || sawF) {
 		return false
 	}
-	for _, part := range strings.Split(word.text, "|") {
+	parts := strings.Split(word.text, "|")
+	if len(parts) > readPrefixMaxAlts {
+		return false
+	}
+	for _, part := range parts {
 		if !readPrefixPatternPart(part) {
 			return false
 		}
@@ -828,7 +838,7 @@ func readPrefixRGLine(line string, tail readPrefixTail) bool {
 	} else if len(tail.paths) != 1 {
 		return false
 	}
-	return readPrefixRGHas(content, tail.pattern)
+	return readPrefixRGHas(content, tail.lits)
 }
 
 func readPrefixRGShown(file string, operands []string) bool {
@@ -853,9 +863,19 @@ func readPrefixRGFile(file string, operands []string) bool {
 	return false
 }
 
-func readPrefixRGHas(content, pattern string) bool {
-	for _, part := range strings.Split(pattern, "|") {
-		lit := strings.ReplaceAll(part, `\*`, "*")
+func readPrefixRGLits(pattern string) ([]string, bool) {
+	parts := strings.Split(pattern, "|")
+	if len(parts) == 0 || len(parts) > readPrefixMaxAlts {
+		return nil, false
+	}
+	for i, part := range parts {
+		parts[i] = strings.ReplaceAll(part, `\*`, "*")
+	}
+	return parts, true
+}
+
+func readPrefixRGHas(content string, lits []string) bool {
+	for _, lit := range lits {
 		if lit != "" && strings.Contains(content, lit) {
 			return true
 		}
