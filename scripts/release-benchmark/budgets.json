@@ -25,26 +25,26 @@
     "initial": {
       "jsBytes": 479699,
       "cssBytes": 64679,
-      "fontBytes": 31845
+      "fontBytes": 82631
     },
     "routes": {
-      "home": { "jsBytes": 150036, "cssBytes": 29488, "fontBytes": 0 },
-      "repo": { "jsBytes": 150036, "cssBytes": 29488, "fontBytes": 0 },
+      "home": { "jsBytes": 150036, "cssBytes": 33108, "fontBytes": 0 },
+      "repo": { "jsBytes": 150036, "cssBytes": 33108, "fontBytes": 0 },
       "sessions": { "jsBytes": 20713, "cssBytes": 5395, "fontBytes": 0 },
-      "jobs": { "jsBytes": 90949, "cssBytes": 6354, "fontBytes": 0 },
-      "usage": { "jsBytes": 11942, "cssBytes": 2205, "fontBytes": 0 },
-      "knowledge": { "jsBytes": 173851, "cssBytes": 44808, "fontBytes": 0 },
-      "review": { "jsBytes": 112887, "cssBytes": 14223, "fontBytes": 0 },
+      "jobs": { "jsBytes": 90949, "cssBytes": 7044, "fontBytes": 0 },
+      "usage": { "jsBytes": 14346, "cssBytes": 2525, "fontBytes": 0 },
+      "knowledge": { "jsBytes": 173816, "cssBytes": 44808, "fontBytes": 0 },
+      "review": { "jsBytes": 112627, "cssBytes": 14223, "fontBytes": 0 },
       "agents": { "jsBytes": 159963, "cssBytes": 26493, "fontBytes": 0 },
-      "settings": { "jsBytes": 104192, "cssBytes": 16668, "fontBytes": 0 },
-      "storage": { "jsBytes": 93645, "cssBytes": 16668, "fontBytes": 0 },
-      "health": { "jsBytes": 95571, "cssBytes": 16668, "fontBytes": 0 },
-      "uninstall": { "jsBytes": 100649, "cssBytes": 20789, "fontBytes": 0 },
-      "setup": { "jsBytes": 98284, "cssBytes": 20802, "fontBytes": 0 },
-      "intro": { "jsBytes": 4332, "cssBytes": 3050, "fontBytes": 0 },
-      "setupSteps": { "jsBytes": 39513, "cssBytes": 14473, "fontBytes": 0 },
-      "deepOffer": { "jsBytes": 27185, "cssBytes": 12722, "fontBytes": 0 },
-      "deep": { "jsBytes": 81660, "cssBytes": 3870, "fontBytes": 0 }
+      "settings": { "jsBytes": 104192, "cssBytes": 20357, "fontBytes": 0 },
+      "storage": { "jsBytes": 93645, "cssBytes": 20357, "fontBytes": 0 },
+      "health": { "jsBytes": 95571, "cssBytes": 20357, "fontBytes": 0 },
+      "uninstall": { "jsBytes": 100649, "cssBytes": 25064, "fontBytes": 0 },
+      "setup": { "jsBytes": 98284, "cssBytes": 20279, "fontBytes": 0 },
+      "intro": { "jsBytes": 3832, "cssBytes": 3637, "fontBytes": 0 },
+      "setupSteps": { "jsBytes": 39404, "cssBytes": 13950, "fontBytes": 0 },
+      "deepOffer": { "jsBytes": 23058, "cssBytes": 11926, "fontBytes": 0 },
+      "deep": { "jsBytes": 81660, "cssBytes": 4560, "fontBytes": 0 }
     }
   },
   "runtime": {
