@@ -616,6 +616,12 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			}
 			stop := delivery.StopChecks(ev, senv)
 			if managedLines {
+				// Blocking checks already use the activity outbox. A missing
+				// package manager is a notice only, never a send-back event.
+				if stop.Decision == "" && stop.PersonLine != "" && ev.AgentID == "" {
+					outbox.info("check:"+outbox.identity()+":"+place.ShortHash(stop.PersonLine), "info",
+						stop.PersonLine, "", adviceLinePriority, false, "")
+				}
 				stop.PersonLine = ""
 			}
 			reply = mergeReplies(reply, stop)

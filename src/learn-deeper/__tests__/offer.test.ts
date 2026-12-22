@@ -28,7 +28,7 @@ import { TerminalBlock } from "../../repo-start/select.js";
 import * as record from "../../record/index.js";
 import { CURSOR_KEY } from "../pipeline.js";
 import { SCHEDULE } from "../weekly-schedule.js";
-import { recentReservation } from "../recent-decisions.js";
+import { recentInput, recentReservation } from "../recent-decisions.js";
 
 let root: string, projectId: string, base: string;
 
@@ -608,6 +608,52 @@ it("prints the counting line once on a plain screen and does not redraw it", asy
   expect(lines).toEqual(["Counting past fixes and contributor docs"]);
   expect(lines[0]).not.toMatch(/\r|\x1b/u);
 }, 20_000);
+
+it.each(["prompt", "pull", "adr", "revert", "doc", "header", "expired"] as const)(
+  "checks recent decisions when there are no triage or doc batches (%s)", async kind => {
+    git("rm", "-q", "CONTRIBUTING.md");
+    commitFixture("Remove the guide");
+    git("remote", "add", "origin", "https://github.com/example/memory.git");
+    stubGithub({ merged: 0, closed: 0 });
+    vi.mocked(agents.detectAgents).mockReturnValue([
+      listedAgent("claude-code", "Claude Code", 4),
+      listedAgent("codex", "Codex", 1),
+    ]);
+    const at = new Date(Date.now() - 86_400_000).toISOString();
+    const point = { id: "7", at };
+    const cursor: harvest.HarvestCursor = { sources: {} };
+    if (kind === "prompt" || kind === "header") {
+      cursor.recentPulls = [{ source: "merged", point, title: "Keep the wire format stable", paths: ["src/api.ts"],
+        texts: kind === "header" ? [] : [{ at, cite: true, text: "Preserve the old field name because clients still depend on it." }] }];
+    } else if (kind === "pull" || kind === "expired") {
+      cursor.recentRefs = [{ source: "merged", point: kind === "pull" ? point : { id: "7", at: "2000-01-01T00:00:00.000Z" } }];
+    } else cursor.recentLocal = [{ source: kind, point: { at, id: kind === "revert" ? "a".repeat(40) : "guide.md" } }];
+    // Simulate the recent lane of a completed read, retaining real census and pricing.
+    const preview = harvest.previewHarvest;
+    vi.spyOn(harvest, "previewHarvest").mockImplementation((plan, deps, _, capture) => preview(plan, deps, cursor, capture));
+    const keys = ["down", "enter", "enter"];
+    const read = vi.fn(async () => keys.shift() ?? "quit");
+    const write = vi.fn();
+    await offerLearning({ root, projectId, write, interactive: true, explicit: true, screenWrite: () => {}, read });
+    const reader = openRecordReadOnly()!;
+    try {
+      const job = reader.get<JobRow>("SELECT * FROM jobs WHERE kind=?", LEARN_KIND);
+      if (kind === "header" || kind === "expired" || kind === "doc") {
+        expect(read).not.toHaveBeenCalled();
+        expect(job).toBeUndefined();
+        expect(write.mock.calls.flat().join("\n")).toContain("no sources");
+        return;
+      }
+      expect(job, write.mock.calls.flat().join("\n")).toBeDefined();
+      const plan = Plan.parse(JSON.parse(job!.params));
+      const prompt = recentInput(cursor.recentPulls ?? [], [], plan.until, true, true, true).prompt;
+      expect(Boolean(prompt)).toBe(kind === "prompt");
+      const reserve = recentReservation("codex", prompt || undefined);
+      expect(plan).toMatchObject({ agent: "codex", estimate: reserve.estimate,
+        harvest: { ...reserve, agent: "codex", census: { triageBatches: 0, docBatches: 0 } } });
+    } finally { reader.close(); }
+  }, 30_000,
+);
 
 it("retains the recent-decision allowance when switching agents during a deferred read", async () => {
   addRemote();

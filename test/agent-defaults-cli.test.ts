@@ -91,7 +91,7 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
       .run(JSON.stringify({ ...report, unavailable: [...report.unavailable, "Devin"] }), scope, DEFAULTS_REPORT);
     const status = doctor();
     expect(status).toMatch(/^Defaults: 14 rules /mu);
-    expect(status.split("\n").filter(line => line.includes("Kiro"))).toEqual(["  Kiro found - full support comes in MEX 0.9.0"]);
+    expect(status.split("\n").filter(line => line.includes("Kiro"))).toEqual(["  Kiro found - not supported"]);
     expect(status).not.toContain("Devin");
     const statusJson = JSON.parse(doctor("--json")) as { defaultsReport: { unavailable: string[] }; agentsComingLater: string[] };
     expect(statusJson.defaultsReport.unavailable).toEqual([]);
@@ -110,7 +110,7 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
   run("rules", "--write", "--now");
   const refreshed = doctor();
   expect(refreshed).toMatch(/^Defaults: 14 rules /mu);
-  expect(refreshed.split("\n").filter(line => line.includes("Kiro"))).toEqual(["  Kiro found - full support comes in MEX 0.9.0"]);
+  expect(refreshed.split("\n").filter(line => line.includes("Kiro"))).toEqual(["  Kiro found - not supported"]);
   const settingOff = start("always-on-disabled");
   expect(settingOff).toContain("## MEX rules (Codex fallback)");
   expect(settingOff).toContain("Use the signed release tag.");

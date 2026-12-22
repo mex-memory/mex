@@ -10,7 +10,7 @@ import type { LearningPlan } from "./plan.js";
 import { derivePracticeCheck } from "./practice-derive.js";
 import { handInProcessRule, uncheckedPractice } from "./practice.js";
 import { citedRecentReason } from "./recent-reason.js";
-import type { RecentFinding } from "./recent-decisions.js";
+import { recentDecisionPaths, type RecentFinding } from "./recent-decisions.js";
 import { recentAdvice } from "./review-force.js";
 import { sourceDigest } from "./source.js";
 import type { Observation } from "./triage.js";
@@ -23,8 +23,8 @@ export function recentProposal(item: RecentFinding, plan: LearningPlan, model: W
   const [{ source: first, quote }] = citations;
   const files = [...new Set(citations.flatMap(({ source }) =>
     source.pull === undefined ? [] : source.path ? [source.path] : source.paths))]
-    .filter(path => !/[*?\[\]{}]/u.test(path) && hasPath(path)).slice(0, 8);
-  const scope = item.scope === "repo" ? ["**"] : files;
+    .filter(path => !/[*?\[\]{}]/u.test(path) && hasPath(path));
+  const scope = item.scope === "repo" ? ["**"] : recentDecisionPaths(files, item.for_agent);
   if (!scope.length) return undefined;
   const checks: ProposedCheck[] = scope.map(glob => ({ kind: "scope", role: "complete", target: { glob } }));
   const reviews = new Map<string, { url: string; hash: string; nodes: string[] }>();

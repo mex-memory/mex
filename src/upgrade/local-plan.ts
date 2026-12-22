@@ -8,7 +8,7 @@ import type { UpgradeFileChange } from "./cleanup-plan.js";
 import { digest, readBytes, readText, safePath } from "./safe-files.js";
 import { ownedWatchHook } from "./watch-hook.js";
 
-export interface UpgradeIssue { code: string; path: string; blocking?: boolean; }
+export interface UpgradeIssue { code: string; path: string; blocking?: boolean; line?: number; command?: string; }
 export interface CacheRemoval { path: string; hash: string; bytes: number; }
 export interface OldAssets { skills: UpgradeFileChange[]; caches: CacheRemoval[]; hook?: UpgradeFileChange; gitDirectory: string; issues: UpgradeIssue[]; }
 

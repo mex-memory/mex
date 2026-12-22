@@ -463,7 +463,12 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	checkedOnce = true
 	// The controller settles pending surface tools and records per-checkout
 	// observations (including shell commands with an unchanged intent) separately.
-	observing := (len(req.SurfaceTools) > 0 || req.Intent != "") && len(req.Candidates) == 0 && req.Reason == "" && !req.EndEpoch
+	observing := req.Reason == "" && (len(req.SurfaceTools) > 0 || req.Intent != "")
+	// Starts without a brief also have no receipt to prove a late commit.
+	// Decide before duplicate suppression: a previous marker cannot prove
+	// this transaction, and a failed start skips ledger context accounting.
+	emptyStart := (req.Reason == "startup" || req.Reason == "resume") && req.OnceEntry == ""
+	watchCommit := (observing || emptyStart) && len(req.Candidates) == 0 && !req.EndEpoch
 	duplicate = req.OnceEntry != "" && present[req.OnceEntry]
 	if duplicate {
 		req.Candidates = nil
@@ -809,7 +814,7 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	if req.Profile != nil || req.MeasureActivity != nil {
 		recordActivity(ctx, conn, req, stamp)
 	}
-	observation, err := commitDelivery(ctx, conn, observing)
+	observation, err := commitDelivery(ctx, conn, watchCommit)
 	if err != nil {
 		// Never retry an ambiguous write. Trace only the outcome, without
 		// exposing receipt IDs, session details or any observation content.
@@ -843,9 +848,9 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 // database. A driver without callbacks leaves both flags false.
 type observationCommit struct{ started, rolledBack bool }
 
-func commitDelivery(ctx context.Context, conn *sql.Conn, observing bool) (observationCommit, error) {
+func commitDelivery(ctx context.Context, conn *sql.Conn, watchCommit bool) (observationCommit, error) {
 	var o observationCommit
-	if observing {
+	if watchCommit {
 		if err := conn.Raw(func(raw any) error {
 			if h, ok := raw.(sqlite.HookRegisterer); ok {
 				h.RegisterCommitHook(func() int32 { o.started = true; return 0 })

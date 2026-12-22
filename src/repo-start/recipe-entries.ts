@@ -51,7 +51,7 @@ export function saveSetupRecipes(file: RecipesFile, options: KnowledgeOptions): 
     const checks: EntryCheck[] = [{ ...command, saw: command.saw, files: {} }, ...selectors.map(selector => ({ ...selector, files: {} }))];
     const first = file.build_order[0];
     const firstName = file.packages.find(pkg => pkg.path === first)?.name ?? first;
-    const order = recipe.package === "" && recipe.purpose === "build" && first !== undefined && file.build_order.length > 1
+    const order = recipe.package === "" && recipe.purpose === "build" && first && file.build_order.length > 1
       ? ` (build ${firstName} first)` : "";
     const text = `${VERBS[recipe.purpose]}${recipe.package ? ` in ${recipe.package}` : ""}: \`${recipe.command}\`${order}`;
     entries.push({ mex: {

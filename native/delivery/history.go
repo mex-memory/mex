@@ -163,7 +163,11 @@ func testCommand(command string) bool {
 		if len(words) == 0 || isEcho(words[0]) {
 			continue
 		}
-		if directTestRunner(unwrapRunners(words)) || scriptNamedTest(words) || passesRunnerEntry(words) {
+		runner := unwrapRunners(words)
+		if vitestList(runner) {
+			continue
+		}
+		if directTestRunner(runner) || scriptNamedTest(words) || passesRunnerEntry(words) {
 			return true
 		}
 	}
@@ -191,7 +195,8 @@ func argWord(w string) string {
 // (`test-affected.ps1`, `./run-tests.sh`). MEX can't see which tests it ran.
 func opaqueTestScript(segment string) bool {
 	words := commandWords(segment)
-	if len(words) == 0 || directTestRunner(unwrapRunners(words)) {
+	runner := unwrapRunners(words)
+	if len(words) == 0 || directTestRunner(runner) || vitestList(runner) {
 		return false
 	}
 	for _, w := range words {

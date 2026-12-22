@@ -3,11 +3,39 @@ package record
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"os"
 	"testing"
 	"time"
 )
+
+// Model a rollback journal arriving between the filesystem check and the
+// SQLite read. Its original page count of zero belongs to a new database.
+// A writable probe could apply it to the damaged database being archived.
+func TestCurrentProbeDoesNotReplayReplacementJournal(t *testing.T) {
+	location := testLocation(t)
+	junk := bytes.Repeat([]byte("junk "), 2000)
+	journal := make([]byte, 4096)
+	copy(journal, []byte{0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7})
+	binary.BigEndian.PutUint32(journal[20:], 4096) // sector size
+	binary.BigEndian.PutUint32(journal[24:], 4096) // page size
+	files := map[string][]byte{location.Hooks: junk, location.Hooks + "-journal": journal}
+	for path, data := range files {
+		if err := os.WriteFile(path, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h, err := openHookDatabaseOnce(t.Context(), location, testBudget, false, 0, true); err == nil {
+		_ = h.Close()
+		t.Fatal("damaged database opened without recovery")
+	}
+	for path, want := range files {
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("probe changed %s, got %d bytes, want %d: %v", path, len(got), len(want), err)
+		}
+	}
+}
 
 // lockExclusive holds a reader-blocking transaction in DELETE journal mode.
 func lockExclusive(t *testing.T, location Location) (release func()) {
@@ -135,11 +163,32 @@ func TestLockFreeOpenNeverCreatesOrConvertsTheStore(t *testing.T) {
 	if err := ready.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if !walDatabaseHeader(location.Hooks) {
-		t.Fatal("a whole WAL store should open without the lock")
+	current, err := openCurrentHooks(ctx, location, testBudget, false, 0)
+	if err != nil {
+		t.Fatalf("a whole WAL store should open without the lock: %v", err)
+	}
+	if err := current.Close(); err != nil {
+		t.Fatal(err)
+	}
+	journal := location.Hooks + "-journal"
+	if err := os.WriteFile(journal, []byte("preserve for recovery"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if h, err := openCurrentHooks(ctx, location, testBudget, false, 0); !errors.Is(err, errNotCurrent) {
+		if h != nil {
+			_ = h.Close()
+		}
+		t.Fatalf("rollback journal bypassed the recovery lock: %v", err)
+	}
+	if got, err := os.ReadFile(journal); err != nil || string(got) != "preserve for recovery" {
+		t.Fatalf("lock-free open changed the journal: %v", err)
+	}
+	if err := os.Remove(journal); err != nil {
+		t.Fatal(err)
 	}
 	deleteJournal(t, location)
-	if walDatabaseHeader(location.Hooks) {
+	if h, err := openCurrentHooks(ctx, location, testBudget, false, 0); err == nil {
+		_ = h.Close()
 		t.Fatal("a store outside WAL mode should take the lock")
 	}
 	if hooks, err := openHookDatabaseOnce(ctx, location, testBudget, false, 0, true); !errors.Is(err, errNotCurrent) {
@@ -152,17 +201,23 @@ func TestLockFreeOpenNeverCreatesOrConvertsTheStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
 	var mode string
 	if err := db.QueryRow("PRAGMA journal_mode").Scan(&mode); err != nil || mode != "delete" {
 		t.Fatalf("lock-free open changed the journal mode to %q: %v", mode, err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 	for _, junk := range [][]byte{bytes.Repeat([]byte("junk "), 200), append([]byte("SQLite format 3\x00"), bytes.Repeat([]byte{0xA5}, 4080)...)} {
 		if err := os.WriteFile(location.Hooks, junk, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if walDatabaseHeader(location.Hooks) {
+		if h, err := openCurrentHooks(ctx, location, testBudget, false, 0); err == nil {
+			_ = h.Close()
 			t.Fatalf("damaged store would open without the lock: %q", junk[:16])
+		}
+		if got, err := os.ReadFile(location.Hooks); err != nil || !bytes.Equal(got, junk) {
+			t.Fatalf("lock-free open changed the damaged database: %v", err)
 		}
 	}
 }

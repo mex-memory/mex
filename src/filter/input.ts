@@ -87,6 +87,7 @@ function personalNotes(writer: RecordWriter, project: string): NoteInput[] {
     if (raw === undefined) continue;
     const entry = parseEntry(raw);
     if (`${entry.mex.id}.md` !== name || entry.mex.status !== "active" || entry.mex.checks.length
+      || entry.mex.source.type !== "person" || entry.mex.evidence !== "person" || !entry.mex.source.quote?.trim()
       || writer.setting(project, `knowledge.retired.${entry.mex.id}`)
       || writer.setting(project, `filter.note.${entry.mex.id}`) === hash(raw)) continue;
     notes.push({ id: entry.mex.id, path, hash: hash(raw), entry });
@@ -120,11 +121,16 @@ export function filterInput(writer: RecordWriter, project: string, params: Filte
     if (hooks?.diagnostic) throw new Error("The filter needs a compatible capture journal.");
     const after = Math.max(scan?.after ?? 0, Number(writer.setting(project, "journal.consumed") ?? 0));
     const carry = (scan?.carry ?? []).filter(n => Number.isSafeInteger(n) && n > 0).slice(0, 19);
-    const rows = hooks?.all<Journal>(`SELECT j.id,j.session_id,j.ts,j.text,j.marks,s.last_seen_at,s.paused,s.agent FROM journal j
+    // Opt-out scans still advance by row ID, without loading typed content or looking up transcripts.
+    const statements = statementsOn(writer);
+    const window = `FROM journal j
       JOIN sessions s ON s.session_id=j.session_id WHERE s.project_id=? AND s.checkout=? AND j.kind='typed' AND (j.id>? ${carry.length ? `OR j.id IN (${carry.map(() => "?").join(",")})` : ""})
-      ORDER BY j.id LIMIT ?`, project, params.checkout, after, ...carry, FILTER_LIMITS.rows + carry.length) ?? [];
+      ORDER BY j.id LIMIT ?`;
+    const args = [project, params.checkout, after, ...carry, FILTER_LIMITS.rows + carry.length];
+    const rows = statements ? hooks?.all<Journal>(`SELECT j.id,j.session_id,j.ts,j.text,j.marks,s.last_seen_at,s.paused,s.agent ${window}`, ...args) ?? [] : [];
     if (scan) {
-      const page = rows.filter(r => r.id > after);
+      const ids = statements ? rows : hooks?.all<{ id: number }>(`SELECT j.id ${window}`, ...args) ?? [];
+      const page = ids.filter(r => r.id > after);
       scan.through = page.at(-1)?.id ?? scan.after; scan.more = page.length >= FILTER_LIMITS.rows;
     }
     const eligible = rows.filter(row => {
@@ -139,9 +145,6 @@ export function filterInput(writer: RecordWriter, project: string, params: Filte
       if (meta?.transcript) transcripts.set(row.session_id, { path: meta.transcript, agent: meta.agent === "claude-code" ? "claude" : "codex" });
       return true;
     });
-    // Learning from typed statements is opt-in: while it is off the filter
-    // only gives explicit notes their checks, and typed text never reaches it.
-    if (!statementsOn(writer)) eligible.length = 0;
     if (scan) scan.deferred = !cheap && eligible.length < 20 ? eligible.map(r => r.id).slice(0, 19) : [];
     const notes = personalNotes(writer, project);
     if (!notes.length && (!eligible.length || (!cheap && eligible.length < 20 && Date.parse(eligible[0]!.ts) > now - FILTER_LIMITS.ageMs))) return undefined;

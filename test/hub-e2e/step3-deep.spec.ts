@@ -81,7 +81,7 @@ async function fixtures(page: Page, options: Options = {}) {
     const json = (value: unknown, status = 200) => route.fulfill({ json: value, status });
     if (req.method() === "POST" && !api.startsWith("session")) expect(req.headers()["x-mex-csrf"]).toBe(csrf);
     if (api.startsWith("setup/") && req.method() === "POST") expect(req.headers()["idempotency-key"]).toBeTruthy();
-    if (api === "session" || api === "session/bootstrap") return json({ csrfToken: csrf, expiresAt, version: "0.9.0-beta.2.1", mode: "background" }, api.endsWith("bootstrap") ? 201 : 200);
+    if (api === "session" || api === "session/bootstrap") return json({ csrfToken: csrf, expiresAt, version: "0.9.0", mode: "background" }, api.endsWith("bootstrap") ? 201 : 200);
     if (api === "session/heartbeat") return route.fulfill({ status: 204 });
     if (api === "projects") return json({ projects });
     if (api === "agents") return json({ agents: [] });

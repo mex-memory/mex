@@ -12,6 +12,7 @@ import { SetupStopped } from "../deeper-steps.js";
 import { clearEarlyHeader, drawEarlyHeader } from "../early-header.js";
 import { runRepoStart } from "../command.js";
 import { finishWork } from "../finish.js";
+import { setupCheckpoint, setupChildren, setupForPath } from "../setup-job-state.js";
 import { screenMode } from "../screen.js";
 import { openRecord } from "../../record/index.js";
 import { enqueueJob } from "../../record/jobs.js";
@@ -194,6 +195,25 @@ it("agrees on the next step when no agent is installed, and still hooks an agent
     if (stdin) Object.defineProperty(process.stdin, "isTTY", stdin);
     else Reflect.deleteProperty(process.stdin, "isTTY");
   }
+});
+
+it("finishes the foreground setup job after waiting for its children with background work off", async () => {
+  const home = mkdtempSync(join(tmpdir(), "mex-foreground-")); temps.push(home);
+  const root = join(home, "repo"); mkdirSync(root); git(root, "init", "-q");
+  writeFileSync(join(root, "index.ts"), "export const value = 1;\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "init");
+  await withHome(home, async env => {
+    const result = await runRepoStart({ cwd: root, caller: "agent", install: false, freeOnly: true, env, write: () => {} });
+    expect(result.exitCode).toBe(0);
+    const writer = openRecord();
+    try {
+      const setup = setupForPath(writer, writer.checkout(root)!.path)!;
+      expect(setup).toMatchObject({ state: "done", owner: null });
+      const checkpoint = setupCheckpoint(setup);
+      expect(checkpoint.repoId).toBe(result.projectId);
+      expect(setupChildren(writer, checkpoint).map(job => job.kind)).toContain("file-index");
+    } finally { writer.close(); }
+  });
 });
 
 it("does not map an empty folder or an empty git history", async () => {

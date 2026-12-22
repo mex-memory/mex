@@ -48,7 +48,7 @@ export function readFailPass(writer: RecordWriter, project: string, checkout: st
     const page = hooks.all<{ id: number; session_id: string }>(`SELECT j.id,j.session_id FROM journal j JOIN sessions s ON s.session_id=j.session_id
       WHERE s.project_id=? AND s.checkout=? AND j.id>? AND j.kind IN ('command','edit') AND s.session_id NOT LIKE 'mex:%' ORDER BY j.id LIMIT ?`, project, checkout, after, FAIL_PASS_LIMITS.rows);
     const through = page.at(-1)?.id ?? after;
-    const proposals = new Map<string, Proposal>();
+    const latest = new Map<string, { pass: number; proposal: Proposal }>();
     let skipped = 0;
     const sessions = [...new Set(page.map(row => row.session_id))];
     for (const session of sessions) {
@@ -66,10 +66,13 @@ export function readFailPass(writer: RecordWriter, project: string, checkout: st
       for (const transition of findTransitions(rows)) {
         if (transition.pass.id <= after) continue;
         const proposal = transitionProposal(transition, meta.agent);
-        proposals.set(proposal.key!, proposal);
+        // Sessions can interleave. Keep the scope of the last verified pass, not the last session visited.
+        if (proposal && transition.pass.id > (latest.get(proposal.key!)?.pass ?? 0)) {
+          latest.set(proposal.key!, { pass: transition.pass.id, proposal });
+        }
       }
     }
-    return { proposals: [...proposals.values()], through, more: page.length >= FAIL_PASS_LIMITS.rows, sessions: sessions.length, skipped };
+    return { proposals: [...latest.values()].map(item => item.proposal), through, more: page.length >= FAIL_PASS_LIMITS.rows, sessions: sessions.length, skipped };
   } finally { hooks?.close(); }
 }
 

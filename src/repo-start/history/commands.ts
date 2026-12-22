@@ -1062,7 +1062,7 @@ function commandWords(segment: string): string[] {
   while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[i]!)) i++;
   return unwrap(words.slice(i));
 }
-function splitWords(segment: string): string[] {
+export function splitWords(segment: string): string[] {
   const out: string[] = [];
   let cur = "";
   let quote = "";

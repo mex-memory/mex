@@ -194,6 +194,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	}()
 
 	var found []stopFinding
+	var unavailable string
 	if len(turn.lastEdit) > 0 {
 		if snap, err := entries.LoadLight(env.RecordDirectory, env.Home, ev.ProjectID, ev.Checkout); err == nil {
 			broadLearned := entries.CheckoutBroadLearned(env.RecordDirectory, ev.ProjectID, ev.Checkout)
@@ -246,7 +247,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 				}
 				return item != nil && shape(candidate{item: item, rel: rel}, verdict, senv).action == "given"
 			}
-			found = append(found, obligationFindings(&snap, turn, state, broadLearned, supported, newEditTests(ev, env, turn), ev.Checkout)...)
+			found, unavailable = obligationFindings(&snap, turn, state, broadLearned, supported, newEditTests(ev, env, turn), ev.Checkout)
 			found = append(found, followFindings(ev, &snap, turn, state, broadLearned, supported, since)...)
 		}
 		if !state.Stopped[stopTestsRule] {
@@ -256,6 +257,9 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 		}
 	}
 	if len(found) == 0 {
+		if unavailable != "" {
+			return contract.Reply{PersonLine: unavailable + " was unavailable. The local check remains unverified."}
+		}
 		return contract.Reply{}
 	}
 	for _, f := range found {
@@ -497,8 +501,9 @@ func (c stopCommand) ranInUnit(part int, match func(string) bool) bool {
 }
 
 type stopCommand struct {
-	parts  []shellparse.Part
-	status []shellparse.PartStatus
+	parts   []shellparse.Part
+	status  []shellparse.PartStatus
+	exit127 bool
 }
 
 func (t stopTurn) command(r record.JournalEntry) stopCommand {
@@ -520,6 +525,7 @@ func (t stopTurn) command(r record.JournalEntry) stopCommand {
 		exit = r.ExitCode
 	}
 	c := stopCommand{parts: parts, status: shellparse.PartStatuses(parts, exit, r.RunnerVerdicts()...)}
+	c.exit127 = exit != nil && *exit == 127
 	t.parsed[r.ID] = c
 	return c
 }
@@ -832,7 +838,7 @@ func stopMessage(found []stopFinding) string {
 	}
 	// The person decides, through the agent: only the agent can tell
 	// whether they asked to skip a chore, in whatever words they used.
-	b.WriteString("\n\nDo these unless the person asked you not to. If they did, or a command can't run here, say in one line what you skipped and why. MEX won't send you back for these again.")
+	b.WriteString("\n\nDo these unless the person asked you not to. Retry a blocked check only if conditions change. Report failures and say what you skipped and why. MEX won't send you back for these again.")
 	return b.String()
 }
 

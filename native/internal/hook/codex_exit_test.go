@@ -34,6 +34,7 @@ func TestCodexStopReadsAFailedCheckFromTheRollout(t *testing.T) {
 		sendBack bool
 	}{
 		{"failed", []string{meta, completed(call, "failed", 1), output}, "sessions", true},
+		{"missing package manager", []string{meta, completed(call, "failed", 127), output}, "sessions", false},
 		{"passed", []string{meta, completed(call, "completed", 0), output}, "sessions", false},
 		{"another call failed", []string{meta, completed("exec-other", "failed", 1), output}, "sessions", false},
 		{"still running", []string{meta, completed(call, "in_progress", 1)}, "sessions", false},
@@ -58,7 +59,13 @@ func TestCodexStopReadsAFailedCheckFromTheRollout(t *testing.T) {
 			subagentEdit(t, env, "codex", session, root, "")
 			personHook(t, env, "codex", "PostToolUse", session, root, payload(map[string]any{"tool_name": "Bash", "tool_use_id": call,
 				"tool_input": map[string]any{"command": stopProofCommand}, "tool_response": "npm : File npm.ps1 cannot be loaded because running scripts is disabled on this system.\r\n"}))
-			_, out := personHook(t, env, "codex", "Stop", session, root, payload(map[string]any{"turn_id": "t1", "stop_hook_active": false}))
+			if c.name == "missing package manager" {
+				t.Setenv("PATH", t.TempDir())
+			}
+			line, out := personHook(t, env, "codex", "Stop", session, root, payload(map[string]any{"turn_id": "t1", "stop_hook_active": false}))
+			if c.name == "missing package manager" && (!strings.Contains(line, "npm") || !strings.Contains(line, "unverified")) {
+				t.Fatalf("missing nonblocking notice: %s", out)
+			}
 			if got := strings.Contains(out, "sending you back once"); got != c.sendBack {
 				t.Fatalf("send-back %v, want %v: %s", got, c.sendBack, out)
 			}

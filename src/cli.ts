@@ -1100,7 +1100,7 @@ indexCommand
   .action(async (options: { json?: boolean }) => {
     try {
       const { runIndexStatus } = await import("./file-index/command.js");
-      await runIndexStatus(options);
+      await runIndexStatus({ json: options.json ?? indexCommand.opts().json });
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
@@ -1113,7 +1113,7 @@ indexCommand
   .action(async (file: string, options: { json?: boolean }) => {
     try {
       const { runIndexOutline } = await import("./file-index/command.js");
-      await runIndexOutline(file, options);
+      await runIndexOutline(file, { json: options.json ?? indexCommand.opts().json });
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;

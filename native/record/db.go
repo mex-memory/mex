@@ -9,7 +9,6 @@ import (
 	"embed"
 	"errors"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -251,12 +250,12 @@ func openDatabaseMode(path, mode string, busyTimeout int) (*sql.DB, error) {
 	return db, nil
 }
 
-func openCounterReader(path string) (*sql.DB, error) {
+func openHeaderReader(path string) (*sql.DB, error) {
 	uri, err := databaseURI(path)
 	if err != nil {
 		return nil, err
 	}
-	// This private connection only reads user_version. mode=ro enforces its
+	// This private connection only reads the header. mode=ro enforces its
 	// read-only access; the default zero busy timeout fails immediately.
 	uri.RawQuery = "mode=ro"
 	db, err := sql.Open("sqlite", uri.String())
@@ -332,14 +331,14 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 	// retries; with every hook taking it, hooks started together queued on
 	// it and ran out of time ("record-open"). Anything else, a store to
 	// create, migrate or set aside, takes the lock as before.
-	if walDatabaseHeader(location.Hooks) {
-		// Busy means the store is live: say so without queueing on the lock.
-		// Anything else, such as a store set aside a moment ago, is for the
-		// locked open below to judge.
-		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, true)
-		if err == nil || lockedDatabase(err) || ctx.Err() != nil {
-			return hooks, err
-		}
+	// Busy means the store is live. Anything else, such as a store set
+	// aside a moment ago, is for the locked open below to judge.
+	hooks, err := openCurrentHooks(ctx, location, limits, counterOnly, busyTimeout)
+	if err == nil || lockedDatabase(err) {
+		return hooks, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
 	}
 	lock, err := lockHooksOpen(ctx, location.Hooks)
 	if err != nil {
@@ -376,25 +375,49 @@ func shortHooksFile(path string) (bool, error) {
 	return info.Mode().IsRegular() && info.Size() < 512, nil
 }
 
-// walDatabaseHeader reports a file that starts like a whole SQLite database
-// in WAL mode. Only such a file is opened without the recovery lock: SQLite
-// may write to anything else it opens, and recovery may be renaming it.
-func walDatabaseHeader(path string) bool {
-	f, err := os.Open(path)
-	if err != nil {
-		return false
-	}
-	defer f.Close()
-	info, err := f.Stat()
+// Inspect only metadata outside SQLite. On POSIX, closing a separate file
+// descriptor after reading the header releases the process's SQLite locks,
+// including a transaction held by another goroutine.
+func openCurrentHooks(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
+	info, err := os.Stat(location.Hooks)
 	if err != nil || !info.Mode().IsRegular() || info.Size() < 512 {
-		return false
+		return nil, errNotCurrent
 	}
-	header := make([]byte, 20)
-	if _, err := io.ReadFull(f, header); err != nil {
-		return false
+	if _, err := os.Lstat(location.Hooks + "-journal"); !errors.Is(err, os.ErrNotExist) {
+		return nil, errNotCurrent
 	}
-	// Bytes 18 and 19 are the write and read versions; 2 is WAL.
-	return string(header[:16]) == "SQLite format 3\x00" && header[18] == 2 && header[19] == 2
+	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, true)
+}
+
+func probeCurrentHeader(ctx context.Context, path string, limits budget, busyTimeout int) (*sql.DB, error) {
+	// Probing in mode=rw can replay a journal by pathname even if the
+	// opened inode has since been archived. A replacement database can
+	// create that journal after a filesystem check. Use SQLite read-only
+	// until the database header confirms the current schema. The actual
+	// opener checks WAL mode and version without creating or converting.
+	probe, err := openHeaderReader(path)
+	if err != nil {
+		return nil, err
+	}
+	var version int
+	read := func() error {
+		var err error
+		version, err = schemaVersion(ctx, probe)
+		return err
+	}
+	if busyTimeout > 1 {
+		err = retryHookHeader(ctx, limits.writerBusy, read)
+	} else {
+		err = read()
+	}
+	if err == nil && version != SchemaVersion {
+		err = errNotCurrent
+	}
+	if err != nil {
+		_ = probe.Close()
+		return nil, err
+	}
+	return probe, nil
 }
 
 // errNotCurrent: the store needs creating or migrating, which only an open
@@ -402,6 +425,21 @@ func walDatabaseHeader(path string) bool {
 var errNotCurrent = errors.New("hooks.db needs migrating")
 
 func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int, currentOnly bool) (*Hooks, error) {
+	var probe *sql.DB
+	if currentOnly {
+		var err error
+		probe, err = probeCurrentHeader(ctx, location.Hooks, limits, busyTimeout)
+		if err != nil {
+			return nil, err
+		}
+		// Keep WAL state open across the handoff to the writer. A counter
+		// writer can retain this reader instead of opening a third connection.
+		defer func() {
+			if probe != nil {
+				_ = probe.Close()
+			}
+		}()
+	}
 	db, version, err := openHookFile(ctx, location.Hooks, limits, busyTimeout, !currentOnly)
 	if err != nil {
 		return nil, err
@@ -455,11 +493,13 @@ func openHookDatabaseOnce(ctx context.Context, location Location, limits budget,
 			}
 		}
 	}
-	if err == nil && counterOnly {
+	if err == nil && counterOnly && probe != nil {
+		counterReader, probe = probe, nil
+	} else if err == nil && counterOnly {
 		// A separate read-only connection only reads the database header. ATTACH
 		// also loads both schemas, work the counter writer does not need.
 		// Close this connection last to retain the WAL without a close checkpoint.
-		counterReader, err = openCounterReader(location.Hooks)
+		counterReader, err = openHeaderReader(location.Hooks)
 		if err == nil {
 			var readerVersion int
 			readerVersion, err = schemaVersion(ctx, counterReader)

@@ -245,7 +245,11 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	claims := workflowClaims(e)
 	unsupportedCI := claims != nil && !ev.supportsWorkflowClaims(e, claims)
 	if unsupportedCI {
-		raise(Changed)
+		if shifted := ev.shiftedWorkflow(e, claims); shifted != e && ev.supportsWorkflowClaims(shifted, claims) {
+			e, unsupportedCI = shifted, false
+		} else {
+			raise(Changed)
+		}
 	}
 	learned := e.pinsSymbols()
 	for i, c := range e.Checks {

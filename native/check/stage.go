@@ -620,7 +620,7 @@ func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 		lines = append(lines, "package notice proof v2")
 	}
 	if workflowClaims(l.Entry) != nil {
-		lines = append(lines, "workflow invocation context v2")
+		lines = append(lines, "workflow invocation context v3")
 	}
 	// The outcome is the input: it also covers a folder, a mypy.ini or an
 	// index path that no check names. Holds and model confirmations from

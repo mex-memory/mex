@@ -3,7 +3,7 @@ import { associatedWriter, object, positive, SourceError } from "../forge.js";
 import { Reviewers } from "../reviewers.js";
 import { repository, validAt, type SourceWindow } from "../source.js";
 import { trivialDiscussion } from "../chatter.js";
-import { beforeRecentCutoff, type RecentPull, type RecentText } from "../recent-decisions.js";
+import { beforeRecentCutoff, recentDecisionPaths, type RecentPull, type RecentText } from "../recent-decisions.js";
 import { authored, decides, decisionsFirst, hasDecisionsSection } from "./description.js";
 import { human, privateText } from "./github-listing.js";
 import { completeChangePages, connection, type Connection, type PageField } from "./github-pages.js";
@@ -500,7 +500,6 @@ export function recentPull(change: Change, plan: Pick<HarvestPlan, "source" | "u
   const link = `https://github.com/${plan.source.slug}/pull/${point.id}`;
   const clean = (value: string, limit = 800) => cleanText(value, gaps, reviewers, limit);
   const title = clean(string(row.title) ?? "", 180) ?? "";
-  const paths = changedFiles(row).slice(0, 8);
   const texts: RecentText[] = [];
   const add = (fact: Raw, where: NonNullable<RecentText["where"]>, fragment: string, path?: string, actedOn?: boolean) => {
     const who = person(fact.author), node = nodeId(fact.id), raw = string(fact.body);
@@ -538,7 +537,9 @@ export function recentPull(change: Change, plan: Pick<HarvestPlan, "source" | "u
     && associatedWriter(row.authorAssociation) === true, link, node, hash: evidenceDigest([raw]), where: "description" });
   // Keep this local. A writer reply must never be able to supply a Git revision.
   const merge = source === "merged" ? gitId(object(row.mergeCommit)?.oid) : undefined;
-  return { source, point, title, paths, ...(merge ? { merge } : {}), texts: [...new Map(texts.map(item => [item.node, item])).values()].slice(0, 24) };
+  const selected = [...new Map(texts.map(item => [item.node, item])).values()].slice(0, 24);
+  const paths = recentDecisionPaths(changedFiles(row), [title, ...selected.map(item => item.text)].join("\n"));
+  return { source, point, title, paths, ...(merge ? { merge } : {}), texts: selected };
 }
 
 /**

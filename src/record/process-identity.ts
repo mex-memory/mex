@@ -349,18 +349,38 @@ export type ProcessList = { ok: true; processes: ListedProcess[] } | { ok: false
 /** One look at every process command line. A slow or unreadable look is not an empty machine. */
 export function listProcessCommands(): Promise<ProcessList> {
   if (process.platform === "linux") return Promise.resolve(linuxProcessList());
-  if (process.platform === "win32") {
-    // Newlines separate PowerShell statements. A space-joined script is a syntax error, which is not an empty machine.
-    const script = `
-Get-CimInstance Win32_Process | ForEach-Object {
-  $line = $_.CommandLine
-  if ($null -eq $line -or $line -eq '') { return }
+  if (process.platform === "win32") return Promise.resolve(listWindowsProcessCommands());
+  return Promise.resolve(readPsList());
+}
+
+// Read only the two required fields. Buffer the CIM query before emitting rows
+// so a provider error cannot turn a partial list into permission to uninstall.
+const windowsListScript = `
+$ErrorActionPreference = 'Stop'
+foreach ($p in (Get-CimInstance Win32_Process -Property ProcessId,CommandLine)) {
+  $line = $p.CommandLine
+  if ($null -eq $line -or $line -eq '') { continue }
   $bytes = [System.Text.Encoding]::Unicode.GetBytes([string]$line)
-  '{0} {1}' -f $_.ProcessId, [Convert]::ToBase64String($bytes)
+  [Console]::WriteLine(('{0} {1}' -f $p.ProcessId, [Convert]::ToBase64String($bytes)))
 }`;
-    return Promise.resolve(readProcessList("powershell.exe", windowsPowerShellArgs(script), true, PROCESS_LIST_MS));
+
+function windowsSnapshot(): string {
+  return execFileSync("powershell.exe", windowsPowerShellArgs(windowsListScript), {
+    encoding: "utf8", timeout: PROCESS_LIST_MS, maxBuffer: 8_000_000, windowsHide: true,
+  });
+}
+
+export function listWindowsProcessCommands(snapshot = windowsSnapshot): ProcessList {
+  // Cold CIM startup can exceed the first deadline on Windows ARM. Discard
+  // all output from a failed attempt and retry only a timeout, once.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return decodeWindowsList(snapshot());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") return { ok: false, reason: "unreadable" };
+      if (attempt === 1) return { ok: false, reason: "timeout" };
+    }
   }
-  return Promise.resolve(readProcessList("ps", ["-axww", "-o", "pid=,command="], false));
 }
 
 function linuxProcessList(): ProcessList {
@@ -385,17 +405,17 @@ export function windowsPowerShellArgs(script: string): string[] {
   return ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script];
 }
 
-function readProcessList(command: string, args: readonly string[], encoded: boolean, timeoutMs = LOOKUP_MS): ProcessList {
+function readPsList(): ProcessList {
   try {
-    const output = execFileSync(command, args, {
-      encoding: "utf8", timeout: timeoutMs, maxBuffer: 8_000_000, windowsHide: true,
+    const output = execFileSync("ps", ["-axww", "-o", "pid=,command="], {
+      encoding: "utf8", timeout: LOOKUP_MS, maxBuffer: 8_000_000, windowsHide: true,
     });
-    return encoded ? decodeWindowsList(output) : decodePsList(output);
+    return decodePsList(output);
   } catch (error) {
     const err = error as NodeJS.ErrnoException & { stdout?: unknown };
     if (err.code === "ETIMEDOUT") return { ok: false, reason: "timeout" };
     const output = typeof err.stdout === "string" ? err.stdout : "";
-    if (output.trim()) return encoded ? decodeWindowsList(output) : decodePsList(output);
+    if (output.trim()) return decodePsList(output);
     return { ok: false, reason: "unreadable" };
   }
 }
@@ -412,7 +432,8 @@ function decodeWindowsList(output: string): ProcessList {
       if (command) processes.push({ pid, command });
     } catch { /* one unreadable line is not the whole list */ }
   }
-  return { ok: true, processes };
+  // At least the PowerShell process doing the lookup should be visible.
+  return processes.length ? { ok: true, processes } : { ok: false, reason: "unreadable" };
 }
 
 function decodePsList(output: string): ProcessList {

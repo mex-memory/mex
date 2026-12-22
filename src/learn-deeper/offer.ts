@@ -35,7 +35,7 @@ import { savedCursor } from "./harvest/cursor.js";
 import { knownHotPaths } from "./coverage.js";
 import { dismissLearning, learningDismissed, queueLearning, saveLearningAgent } from "./queue.js";
 import { saveScreenRead } from "./screen-read.js";
-import { recentInput, recentReservation } from "./recent-decisions.js";
+import { newestRecentPulls, recentInput, recentReservation } from "./recent-decisions.js";
 import { reviewReadNotice, startReviewRead, type ReviewProgress, type ReviewResult, type ReviewRun, type ReviewSnapshot } from "./review-read.js";
 
 /** Shown when the offer cannot become a plan and the failure is not a source error. */
@@ -161,9 +161,9 @@ const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time"
 const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
 const NOT_STARTED = "Deep analysis not started · `mex learn` starts it any time";
 
-/** Agents with a model runner that this beta does not offer for deep analysis. */
+/** Agents with a model runner that this version does not offer for deep analysis. */
 const LATER_AGENTS = ["cursor", "antigravity", "gemini", "copilot", "opencode", "kiro", "devin"] as const;
-export const COMING_SOON = "Deep analysis with more agents comes in MEX 0.9.0.";
+export const COMING_SOON = "Deep analysis runs with Claude Code and Codex.";
 
 export function comingSoonAgent(id: string): boolean {
   return (LATER_AGENTS as readonly string[]).includes(id);
@@ -386,7 +386,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !options.confirm && !options.read && !options.dryRun) return;
     const agents = detectAgents();
     if (options.agent && comingSoonAgent(options.agent)) { write(COMING_SOON); return; }
-    // Gemini CLI and Copilot CLI have runners, but this beta offers only Claude Code and Codex.
+    // Gemini CLI and Copilot CLI have runners, but this version offers only Claude Code and Codex.
     const available = runnableAgents(agents).filter(status => status.id === "claude-code" || status.id === "codex");
     const preferred = options.agent ?? configuredAgent(reader, projectId);
     let selected = available.find(status => status.id === preferred) ?? available[0];
@@ -574,13 +574,27 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // `harvest` is reassigned when the runner changes. Closures keep a binding that stays defined.
     let current = harvest;
     const census = current.census!;
+    // A recent decision can be the only work, even with no ordinary review
+    // or document batches. Use the same evidence and reservation as previewHarvest.
+    const cursor = preview?.cursor;
+    const pullsRead = cursor?.recentPulls ?? [];
+    const prompt = preview && current.recentDecisions && recentInput(pullsRead, preview.candidates, current.until, true, true, true).prompt;
+    const reserveRecent = current.recentDecisions && (prompt || cursor?.recentRefs?.length || cursor?.recentLocal?.length);
+    // A saved coordinate can require a reread before we have a prompt. Skip
+    // expired or already loaded PRs. Contributor docs alone only supply context.
+    const pendingDecision = () => {
+      if (!reserveRecent) return false;
+      const since = reviewWindow(new Date(current.until)).since;
+      if (cursor?.recentLocal?.some(ref => ref.source !== "doc" && ref.point.at >= since && ref.point.at < current.until)) return true;
+      const seen = new Set(pullsRead.map(pull => pull.point.id));
+      return newestRecentPulls([...pullsRead, ...(cursor?.recentRefs ?? [])], current.until)
+        .some(pull => !pull.reverted && !seen.has(pull.point.id));
+    };
     // Changing agents reprices the same work without changing coverage.
     const inventoryFor = (chosen: LearningPlan["agent"]) => {
       if (deferred) return deferredHarvest(current, chosen);
       const { total, ceiling } = estimateCensus(census, chosen);
-      const cursor = preview?.cursor;
-      const prompt = preview && current.recentDecisions && recentInput(cursor?.recentPulls ?? [], preview.candidates, current.until, true, true, true).prompt;
-      const recent = current.recentDecisions && (prompt || cursor?.recentRefs?.length || cursor?.recentLocal?.length)
+      const recent = reserveRecent
         ? recentReservation(chosen, prompt || undefined) : { estimate: 0, ceiling: 0 };
       return { ...current, agent: chosen, estimate: total + recent.estimate, ceiling: ceiling + recent.ceiling };
     };
@@ -590,7 +604,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const fixes = local.revert.length + local.cause.length;
     const docs = local.adr.length + local.doc.length;
     const procedures = reader.setting(projectId, "learning.procedures") === "true";
-    const hasSources = deferred || census.triageBatches > 0 || census.docBatches > 0 || procedures;
+    const hasSources = deferred || census.triageBatches > 0 || census.docBatches > 0 || procedures || !!prompt || pendingDecision();
     const forecast = () => {
       const extra = procedures ? procedureEstimate(agent) : 0;
       return {

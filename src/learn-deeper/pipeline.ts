@@ -60,7 +60,7 @@ import { collectGateEvidence, gateBatches, gateParts, gateRuleLimit, parseGate, 
 import { refreshLearnedPractice } from "./practice-refresh.js";
 import { defaultRuleTexts, defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING, parseDefaultsReport } from "../knowledge/agent-defaults.js";
 import { bundledDrafts, keptRepairs } from "./bundled.js";
-import { docsParts, normParts, packObservations, parseDocs, parseNorms, writerSources, type Draft, type EarlierNorm, type WriterOptions } from "./norm-writer.js";
+import { docsParts, normParts, packObservations, parseDocs, parseNorms, proposalFiles, writerSources, type Draft, type EarlierNorm, type WriterOptions } from "./norm-writer.js";
 import { localFix } from "./draft-evidence.js";
 import { supportsEarlyRule } from "./early-replacement.js";
 import { localChoices } from "./local-choice.js";
@@ -102,6 +102,8 @@ const CONDITIONAL_CHOICE_VERSION = 40;
 const REVIEW_TARGET_VERSION = 43;
 const DOCUMENT_EVIDENCE_VERSION = 44;
 const DOCUMENT_CONTEXT_VERSION = 45;
+const PROPOSAL_FILE_VERSION = 46;
+const DOCUMENT_CHECK_VERSION = 47;
 const PACKAGE_NOTICE_VERSION = 33;
 const DECISION_ACTION_VERSION = 34;
 export const Phase = z.enum(["harvest", "triage", "write", "finish"]);
@@ -112,7 +114,8 @@ export const PipelineState = z.object({
     z.literal(WEEKLY_OVERLAP_VERSION), z.literal(EVIDENCE_GUARDS_VERSION), z.literal(TRIAL_SETTINGS_VERSION), z.literal(RECENT_WRITER_VERSION),
     z.literal(SOURCE_CHECK_VERSION), z.literal(REPEATED_EVIDENCE_VERSION), z.literal(PACKAGE_NOTICE_VERSION), z.literal(DECISION_ACTION_VERSION),
     z.literal(DECISION_FIDELITY_VERSION), z.literal(COMPLETE_RECENT_VERSION), z.literal(RECENT_GROUNDING_VERSION), z.literal(RECENT_REVERT_VERSION),
-    z.literal(CONDITIONAL_CHOICE_VERSION), z.literal(REVIEW_TARGET_VERSION), z.literal(DOCUMENT_EVIDENCE_VERSION), z.literal(DOCUMENT_CONTEXT_VERSION)]),
+    z.literal(CONDITIONAL_CHOICE_VERSION), z.literal(REVIEW_TARGET_VERSION), z.literal(DOCUMENT_EVIDENCE_VERSION), z.literal(DOCUMENT_CONTEXT_VERSION),
+    z.literal(PROPOSAL_FILE_VERSION), z.literal(DOCUMENT_CHECK_VERSION)]),
   phase: Phase, cursor: z.unknown().optional(),
   observationCursor: z.object({ at: z.string().max(64), id: z.string().max(128) }).optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
@@ -125,7 +128,7 @@ export { CURSOR_KEY } from "./harvest/cursor.js";
 
 export const initialState = (cursor?: HarvestCursor): PipelineState =>
   // Older jobs keep their prompt bytes so a saved reply still matches.
-  ({ version: DOCUMENT_CONTEXT_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
+  ({ version: DOCUMENT_CHECK_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
 
 export function canTakeScreenRead(state: PipelineState): boolean {
   return state.phase === "harvest" && state.chunks === 0 && !state.harvestDone
@@ -862,7 +865,16 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
   const decisions = input.state.version >= DECISION_ACTION_VERSION && !input.weekly;
   const choices = decisions && name !== "early" && observations.length
     ? await localChoices(observations.filter(item => !item.normId), map, input.deps.tree) : undefined;
-  const options = { decisions, choices, sources };
+  const options: WriterOptions = { decisions, choices, sources };
+  // Even a short optional location can push a capped job over its consent.
+  if (sources && input.plan.ceiling === "unlimited" && input.state.version >= PROPOSAL_FILE_VERSION
+    && observations.some(item => item.sourceKind === "closed-pr")) {
+    // A transient read failure must not change an already paid prompt on resume.
+    const slot = "proposal.files." + name;
+    const saved = load<Array<[string, string]>>(input.context, slot);
+    options.proposalFiles = saved ? new Map(saved) : await proposalFiles(observations.filter(item => !item.normId), map, sources, input.deps.tree);
+    if (!saved) save(input.context, slot, [...options.proposalFiles]);
+  }
   const norms = await runStageCalls(packObservations(observations, prior, legacy, checkSources, options).map((batch, i) => async stageControl => {
     const parts = normParts(batch, prior, legacy, checkSources, options);
     const historical = promptText(parts);
@@ -1006,7 +1018,8 @@ async function evidenceForWindow(input: PipelineInput, name: string, rules: Gate
       guides: pinned.guides && new Map(pinned.guides), namedInstructionCitations: citations };
   }
   const collected = await collectGateEvidence(input.deps.tree, rules, prior,
-    input.state.version >= REPEATED_EVIDENCE_VERSION, input.state.version >= DECISION_ACTION_VERSION);
+    input.state.version >= REPEATED_EVIDENCE_VERSION, input.state.version >= DECISION_ACTION_VERSION,
+    input.state.version >= DOCUMENT_CHECK_VERSION);
   const { earlier: compared, drafts, named, guides, ...repository } = collected;
   if (!shared) {
     const defaults = context.writer.setting(project, DEFAULTS_SETTING) !== "off"

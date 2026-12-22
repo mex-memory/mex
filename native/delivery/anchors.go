@@ -6,10 +6,12 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
 
+	"github.com/mex-memory/mex/native/check"
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/delivery/rank"
 	"github.com/mex-memory/mex/native/index"
@@ -208,7 +210,7 @@ func readSymbol(root string, hit index.SymbolHit, limit int) string {
 
 func anchorRead(views []toolView, ev contract.Event, env Environment) bool {
 	for _, v := range views {
-		if v.name == contract.ToolRead && v.output != nil && v.output.OK && record.AnchorPending(env.RecordDirectory, ev.SessionID, ev.AgentID, v.checkout, v.rel) {
+		if v.name == contract.ToolRead && completedTouch(v) && record.AnchorPending(env.RecordDirectory, ev.SessionID, ev.AgentID, v.checkout, v.rel) {
 			return true
 		}
 	}
@@ -222,9 +224,33 @@ func armAnchors(anchors []Anchor, snap *entries.Snapshot) []candidate {
 		if it.NeedsHintGate || it.Entry.Learned() {
 			continue
 		}
+		// A symbol does not make a repository-wide setup command specific to
+		// its file. Explicit requests and checks due after edits have their
+		// own delivery paths.
+		e := it.Entry
+		if len(e.When) == 0 && repoWideScope(e) &&
+			(e.Kind == "recipe" && e.Source.Producer == "setup-recipe" ||
+				e.Kind == "procedure" && e.Source.Type == "ci" && e.Source.Producer == "code-facts") {
+			continue
+		}
 		var paths []string
 		for _, a := range anchors {
 			hit := inScope(it, a.Path)
+			if hit && len(it.Entry.When) == 0 && scopeTier(it, a.Path) == tierFolder && check.SetupLayer(it.Entry) {
+				// Naming a symbol in src/ says nothing about imports from
+				// tests/. Keep folder-wide mined boundaries for prompts that
+				// reach both sides. A new import still matches on edit.
+				importScopes(it, a.Path, func(to *regexp.Regexp) bool {
+					hit = false
+					for _, other := range anchors {
+						if to.MatchString(other.Path) {
+							hit = true
+							break
+						}
+					}
+					return hit
+				})
+			}
 			for _, w := range it.Entry.When {
 				if w.Type != "file" && w.Match == "literal" && w.Pattern != "" && strings.Contains(a.Text, w.Pattern) {
 					hit = true

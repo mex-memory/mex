@@ -26,6 +26,27 @@ export type RecentPullRef = { source: "merged" | "closed"; point: HarvestPoint; 
 export interface RecentText { text: string; at: string; cite: boolean; link?: string; node?: string; hash?: string; path?: string; actedOn?: boolean;
   where?: "description" | "comment" | "review" | "thread"; code?: string; writeVerified?: true }
 export interface RecentPull extends RecentPullRef { merge?: string; title: string; paths: string[]; texts: RecentText[] }
+
+/** Keep the eight-file budget without letting forge order crowd out a named
+ * file. Text can rank existing evidence only, never supply a new path. */
+export function recentDecisionPaths(paths: string[], text: string): string[] {
+  if (paths.length <= 8) return paths;
+  const normalized = text.replaceAll("\\", "/");
+  const names = new Set((normalized.match(/[\p{L}\p{N}_@./+-]+/gu) ?? [])
+    .map(token => token.replace(/\.$/u, "")));
+  // Require explicit delimiters for extensionless basenames so ordinary verbs like "run" don't rank files.
+  const quoted = new Set(Array.from(normalized.matchAll(/([`'"])([\p{L}\p{N}_@+-]+)\1/gu), match => match[2]!));
+  const basename = (path: string) => path.slice(path.lastIndexOf("/") + 1);
+  const counts = new Map<string, number>();
+  for (const path of paths) counts.set(basename(path), (counts.get(basename(path)) ?? 0) + 1);
+  const named = (path: string) => {
+    const name = basename(path);
+    if (names.has("./" + path) || (path.includes("/") && names.has(path))) return true;
+    return counts.get(name) === 1 && (name.includes(".") ? names.has(name) : quoted.has(name));
+  };
+  return [...paths.filter(named), ...paths.filter(path => !named(path))].slice(0, 8);
+}
+
 export interface RecentSource extends RecentText { id: string; kind: "merged" | "closed" | "revert" | "doc" | "adr"; link: string;
   paths: string[]; pull?: number; merge?: string; completed?: string; candidate?: Candidate; reverted?: boolean }
 

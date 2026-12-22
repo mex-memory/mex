@@ -153,6 +153,7 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 }
 
 func viewsAt(ev contract.Event, resolve Resolver, at time.Time) []toolView {
+	post := ev.Kind == contract.PostTool || ev.Kind == contract.PostToolBatch || ev.Kind == contract.PostToolFailure
 	tools := ev.Batch
 	if ev.Tool != nil {
 		tools = append([]contract.Tool{*ev.Tool}, tools...)
@@ -175,7 +176,20 @@ func viewsAt(ev contract.Event, resolve Resolver, at time.Time) []toolView {
 		if t.Input.Limit != nil && *t.Input.Limit > 0 {
 			base.end = base.start + *t.Input.Limit - 1
 		}
-		base.failed = ev.Kind == contract.PostToolFailure || (t.Output != nil && codexFailed(base))
+		base.failed = ev.Kind == contract.PostToolFailure
+		// A Read result contains file text, even if it starts with "Exit code:".
+		if t.Name != contract.ToolRead || t.Output != nil && t.Output.ExitCode != nil {
+			base.failed = base.failed || codexFailed(base)
+		}
+		// Filter each file call before its path can spend a reminder or enter
+		// the epoch's edited files. Pre-tool checks still see proposed edits.
+		// Shell failures and changes proved by a diff have their own paths.
+		if post && !completedResult(base) {
+			switch t.Name {
+			case contract.ToolRead, contract.ToolEdit, contract.ToolWrite, contract.ToolPatch:
+				continue
+			}
+		}
 		base.unknown = !base.failed && exitUnknown(t.Output)
 		switch t.Name {
 		case contract.ToolShell:
@@ -263,6 +277,9 @@ func viewsAt(ev contract.Event, resolve Resolver, at time.Time) []toolView {
 			}
 		default:
 			if v, ok := structuredEdit(ev, t, base, at); ok {
+				if post && !completedResult(v) {
+					continue
+				}
 				if resolve != nil {
 					v.project, v.checkout = resolve(v.path, true)
 				}
@@ -462,14 +479,21 @@ func backticked(s string) []string {
 // promptWords are the build intents that bring a recipe to the first prompt.
 var promptWordRE = lazy(`(?i)\b(test|tests|testing|build|lint|typecheck|type-check|format|migrate|deploy|bench|benchmark)\b`)
 
-// moments finds the candidates for one tool call in one snapshot.
-func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool, suppressed func(string, string) bool, broadLearned func(*entries.Entry) bool) []candidate {
-	var out []candidate
+func completedResult(v toolView) bool {
+	return !v.failed && !v.unconfirmedShell && v.output != nil && v.output.OK && !v.output.Interrupted && !v.output.Background
+}
+
+func completedTouch(v toolView) bool {
 	// Spending a once-per-session reminder on an unfinished call hides it
 	// when the agent actually reaches the file. A shell path alone proves
 	// only what the command intended to do.
-	touched := v.rel != "" && (v.name == contract.ToolRead || isEdit(v)) &&
-		!v.failed && !v.unconfirmedShell && v.output != nil && v.output.OK && !v.output.Interrupted && !v.output.Background
+	return v.rel != "" && (v.name == contract.ToolRead || isEdit(v)) && completedResult(v)
+}
+
+// moments finds the candidates for one tool call in one snapshot.
+func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool, suppressed func(string, string) bool, broadLearned func(*entries.Entry) bool) []candidate {
+	var out []candidate
+	touched := completedTouch(v)
 	readText := ""
 	if v.name == contract.ToolRead && v.output != nil {
 		readText = v.output.Text

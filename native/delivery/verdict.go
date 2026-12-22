@@ -315,6 +315,23 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			return s
 		}
 	}
+	// A checked observation is what the code did, not a person's standing
+	// policy. After those checks say the code changed, point at today's
+	// location or withhold. Human-authored rules stay on the table below.
+	if kind == "rule" && verdict == changed && len(it.Entry.Checks) > 0 &&
+		it.Entry.Evidence == "observed" && it.Entry.Source.Type == "observed" {
+		if env == nil {
+			return withhold()
+		}
+		text, ok := pointer(it.Entry, env)
+		if !ok {
+			return withhold()
+		}
+		s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
+		s.fullTok = entries.EstimateTokens(text)
+		s.lineTok = s.fullTok
+		return s
+	}
 	legacyFact := false
 	if kind == "fact" {
 		for _, c := range it.Entry.Checks {

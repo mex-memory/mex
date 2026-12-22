@@ -2,9 +2,9 @@ import { spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { cliEntryPath } from "../../hooks/shim/launcher.js";
-import { commandMatchesHome, commandTokens, endProcessTree, helperForHome, identifyBackgroundHelper, identifyProcess, isMexCommand, listProcessCommands, LOOKUP_MS, PROCESS_LIST_MS, windowsPowerShellArgs } from "../process-identity.js";
+import { commandMatchesHome, commandTokens, endProcessTree, helperForHome, identifyBackgroundHelper, identifyProcess, isMexCommand, listProcessCommands, listWindowsProcessCommands, LOOKUP_MS, PROCESS_LIST_MS, windowsPowerShellArgs } from "../process-identity.js";
 
 const temps: string[] = [];
 const leftovers: Array<{ kill(signal?: NodeJS.Signals): boolean }> = [];
@@ -34,6 +34,23 @@ it("gives the machine list longer than one pid lookup, and lets the script run",
   const args = windowsPowerShellArgs("Get-Process");
   expect(args).toContain("Bypass");
   expect(args.at(-1)).toBe("Get-Process");
+});
+
+it("retries a cold Windows list once and uses only the complete second snapshot", () => {
+  const command = 'node "C:\\MEX Ω\\cli.js" __background';
+  const snapshot = vi.fn(() => "87 " + Buffer.from(command, "utf16le").toString("base64") + "\r\n")
+    .mockImplementationOnce(() => { throw Object.assign(new Error(), { code: "ETIMEDOUT", stdout: "42 YQA=\r\n" }); });
+  expect(listWindowsProcessCommands(snapshot)).toEqual({ ok: true, processes: [{ pid: 87, command }] });
+  expect(snapshot).toHaveBeenCalledTimes(2);
+});
+
+it("refuses a second Windows timeout or a failed query even with partial output", () => {
+  for (const code of ["ETIMEDOUT", "EACCES"]) {
+    const snapshot = vi.fn(() => { throw Object.assign(new Error(), { code, stdout: "42 YQA=\r\n" }); });
+    expect(listWindowsProcessCommands(snapshot)).toEqual({ ok: false, reason: code === "ETIMEDOUT" ? "timeout" : "unreadable" });
+    expect(snapshot).toHaveBeenCalledTimes(code === "ETIMEDOUT" ? 2 : 1);
+  }
+  expect(listWindowsProcessCommands(() => "")).toEqual({ ok: false, reason: "unreadable" });
 });
 
 it("names a quiet pid as this home's helper only when the command says so", () => {

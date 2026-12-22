@@ -604,7 +604,7 @@ async function runSetup(options: RepoStartOptions,
     const finishWriter = openRecord();
     try {
       const finished = await finishWork({
-        writer: finishWriter, projectId, jobs: finishJobs, mode: fit(), live: mode.color, folder: !git,
+        writer: finishWriter, projectId, jobs: finishJobs, setupOwner: run.owner, mode: fit(), live: mode.color, folder: !git,
         capMs: options.waitCapMs ?? testWaitCap(env) ?? (caller === "person" ? WAIT_CAP_MS.person : WAIT_CAP_MS.other),
         interrupt, onFirstProgress: () => killAt("waiting", env),
       });

@@ -23,9 +23,11 @@ package delivery
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
@@ -44,8 +46,9 @@ import (
 // whose commands check an edit of this turn and did not run, or anything
 // that settles them, after the last such edit.
 func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState, broadLearned func(*entries.Entry) bool,
-	supported func(*entries.Item, string) bool, tests *editTests, checkout string) []stopFinding {
+	supported func(*entries.Item, string) bool, tests *editTests, checkout string) ([]stopFinding, string) {
 	var out []stopFinding
+	var unavailable string
 	for i := range snap.Items {
 		it := &snap.Items[i]
 		e := it.Entry
@@ -66,12 +69,14 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 			continue
 		}
 		sort.Strings(edited)
-		var missing, files []string
+		var missing, files, failed []string
+		var skipped, skippedFile string
 		for _, run := range commands {
 			c := parseObligationCommand(run, checkout)
 			if c.opaque {
 				continue
 			}
+			var lastMissing int64
 			for _, rel := range edited {
 				if !c.relevant(rel, tests) {
 					continue
@@ -84,12 +89,23 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 					continue
 				}
 				if !contains(missing, run) {
+					if manager := turn.missingManager(run); manager != "" {
+						skipped, skippedFile = manager, rel
+						break
+					}
 					missing = append(missing, run)
 				}
 				if !contains(files, rel) {
 					files = append(files, rel)
 				}
+				lastMissing = max(lastMissing, id)
 			}
+			if e.Source.Type == "ci" && lastMissing > 0 && turn.unsuccessfulAfter(lastMissing, run) {
+				failed = append(failed, run)
+			}
+		}
+		if skipped != "" && !broadLearned(e) && supported(it, skippedFile) {
+			unavailable = skipped
 		}
 		if len(missing) == 0 {
 			continue
@@ -98,13 +114,61 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 		if broadLearned(e) || !supported(it, files[0]) {
 			continue
 		}
-		out = append(out, stopFinding{rule: e.ID, files: files, title: e.OneLine, checkKind: "command", proof: missing, line: obligationLine(e, files, missing, turn.editorOf(files))})
+		out = append(out, stopFinding{rule: e.ID, files: files, title: e.OneLine, checkKind: "command", proof: missing, line: obligationLine(e, files, missing, failed, turn.editorOf(files))})
 		if len(out) == stopMaxObligations {
 			break
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].rule < out[j].rule })
-	return out
+	return out, unavailable
+}
+
+// Only describe an unsuccessful attempt when a standalone command with the
+// same arguments failed after the relevant edits. A failed chain, a narrower
+// run, or an uncertain exit tells us nothing about this particular check.
+// This changes the reminder only. It never settles the obligation.
+func (t stopTurn) unsuccessfulAfter(after int64, run string) bool {
+	index, ok := t.editIndex[after]
+	if !ok {
+		return false
+	}
+	for _, row := range t.rows[index+1:] {
+		if row.Kind != "command" || row.TS == t.rows[index].TS {
+			continue
+		}
+		c := t.command(row)
+		if len(c.parts) == 1 && c.status[0].Ran && !c.status[0].CouldPass &&
+			strings.TrimSpace(shellparse.WithoutRedirects(c.parts[0].Text)) == run {
+			return true
+		}
+	}
+	return false
+}
+
+// A missing runner is not a passing check. Avoid a pointless retry only for a
+// standalone package command attempted this turn. An installed manager may
+// itself return 127 for a missing dependency, so require both signals. Never
+// look up a path supplied by the repository or execute the command.
+func (t stopTurn) missingManager(run string) string {
+	words := shellparse.Words(run)
+	if len(words) < 2 || !scriptManagers[words[0]] || os.Getenv("PATH") == "" {
+		return ""
+	}
+	for i := len(t.rows) - 1; i >= 0; i-- {
+		row := t.rows[i]
+		if row.Kind != "command" || strings.TrimSpace(row.Text) != run {
+			continue
+		}
+		c := t.command(row)
+		if !c.exit127 || len(c.parts) != 1 || row.RunnerPart != 0 || row.RunnerParts != "" {
+			return ""
+		}
+		if _, err := exec.LookPath(words[0]); errors.Is(err, exec.ErrNotFound) {
+			return words[0]
+		}
+		break
+	}
+	return ""
 }
 
 // obligationCommands are the commands an obligation's command checks name.
@@ -127,25 +191,38 @@ func stopObligation(e *entries.Entry) bool {
 	return e.Kind == "procedure" && (e.Source.Type == "ci" || e.Source.Type == "rule-file")
 }
 
-func obligationLine(e *entries.Entry, edited, commands []string, by editor) string {
-	run := make([]string, len(commands))
-	for i, c := range commands {
-		run[i] = "`" + c + "`"
+// Missing proof can mean a failed, interrupted or narrower run. Keep the
+// obligation without telling the agent it never tried the command.
+func obligationLine(e *entries.Entry, edited, commands, failed []string, by editor) string {
+	var run, attempted []string
+	for _, c := range commands {
+		if contains(failed, c) {
+			attempted = append(attempted, "`"+c+"`")
+		} else {
+			run = append(run, "`"+c+"`")
+		}
 	}
 	if e.Source.Type == "rule-file" {
 		file := e.Source.Ref
 		if file == "" {
 			file = "the repo instructions"
 		}
-		return fmt.Sprintf("%s %s. `%s` says to run %s before you finish, and %s not run since %s. Run %s now. (%s)",
-			by.edited("edited"), namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "it has", "they have"), by.lastEdit(), joinOr(run, "and"), e.ID)
+		return fmt.Sprintf("%s %s. `%s` says to run %s before you finish. %s unverified since %s. (%s)",
+			by.edited("edited"), namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "It remains", "They remain"), by.lastEdit(), e.ID)
 	}
 	where := ""
 	if e.Source.Ref != "" {
 		where = " from `" + e.Source.Ref + "`"
 	}
-	return fmt.Sprintf("%s %s. %s%s %s not run since %s there. Run %s now. (%s)",
-		by.edited("edited"), namedFiles(edited), pick(len(run), "The local CI check", "The local CI checks"), where, pick(len(run), "has", "have"), by.lastEdit(), joinOr(run, "and"), e.ID)
+	next := ""
+	if len(run) > 0 {
+		next = " Run " + joinOr(run, "and") + "."
+	}
+	if len(attempted) > 0 {
+		next += " " + joinOr(attempted, "and") + " did not succeed. Fix the cause and rerun, or report the blocker if it persists."
+	}
+	return fmt.Sprintf("%s %s. %s%s %s unverified since %s.%s (%s)",
+		by.edited("edited"), namedFiles(edited), pick(len(commands), "The local CI check", "The local CI checks"), where, pick(len(commands), "remains", "remain"), by.lastEdit(), next, e.ID)
 }
 
 // ── One command ──
@@ -314,7 +391,8 @@ func (c checkCommand) toolFile(rel string) bool {
 // does what this command would have done for it.
 func (c checkCommand) settledBy(segment, rel string, tests *editTests) bool {
 	if sameCommand(segment, c.bare) || sameCommand(segment, c.run) {
-		return true
+		// A bare Vitest command matches extra arguments, including "list".
+		return c.runner != "vitest" || !vitestList(unwrapRunners(commandWords(segment)))
 	}
 	s := readCommand(segment, "", c.checkout, false)
 	if s.opaque || s.runner == "" {
@@ -524,6 +602,10 @@ func readCommand(segment, dir, checkout string, strict bool) commandShape {
 			s.tool, s.runner, s.kind = "node", b, "lint"
 		case "vitest", "jest", "mocha", "ava", "tap", "uvu":
 			s.tool, s.runner, s.kind = "node", b, "test"
+			if vitestList(words) {
+				s.runner, s.kind = "vitest list", ""
+				break
+			}
 			if sub := firstPlain(args); sub == "run" || sub == "watch" || sub == "related" {
 				args = dropWord(args, sub)
 			}

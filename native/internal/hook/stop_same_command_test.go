@@ -133,7 +133,7 @@ CI runs npm run check.
 				if code != 0 || stderr != "" {
 					t.Fatalf("stop exit %d stderr %q out %s", code, stderr, out)
 				}
-				sent := strings.Contains(out, "has not run since") || strings.Contains(out, `"decision":"block"`)
+				sent := strings.Contains(out, "unverified since") || strings.Contains(out, `"decision":"block"`)
 				if sent != c.back {
 					t.Fatalf("send-back=%v, want %v: %s", sent, c.back, out)
 				}
@@ -141,7 +141,7 @@ CI runs npm run check.
 					t.Fatalf("the earlier write had a passing check: %s", out)
 				}
 				if !c.back {
-					if strings.Contains(out, "has not run since") || strings.Contains(out, `"decision"`) {
+					if strings.Contains(out, "unverified since") || strings.Contains(out, `"decision"`) {
 						t.Fatalf("a settled check was sent back: %s", out)
 					}
 					return

@@ -14,7 +14,7 @@
     {"id":"compatibility","text":"Keep public signatures, defaults, return values, errors and formats compatible unless the task asks for a breaking change."},
     {"id":"changelog","text":"Add a changelog or release-note entry only when the repository requires one, in its location and format."},
     {"id":"submission","text":"Write commit messages and pull-request descriptions to the repository's templates and rules. Describe what changed and what you ran, and claim nothing you didn't run."},
-    {"id":"checks","text":"Run the checks the contribution guide and CI require, and report the exact commands and results, including any you couldn't run."},
+    {"id":"checks","text":"Treat listed commands as references. Run all checks the contribution guide and CI require for this change. Keep other checks focused. Retry a blocked check only if conditions change. Report exact commands, results and blockers."},
     {"id":"artifacts","text":"Before finishing, check the changed files for generated files, lockfiles and temporary files that don't belong."}
   ]
 }

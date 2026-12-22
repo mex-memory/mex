@@ -51,6 +51,45 @@ const parse = (input: ReturnType<typeof recentInput>, findings: object[], duplic
   parseRecent(JSON.stringify({ findings }), input.sources, duplicate);
 
 describe("recent decision evidence", () => {
+  it("keeps a file named by a decision when a large pull would otherwise hide it", () => {
+    const paths = [...Array.from({ length: 16 }, (_, i) => "src/part-" + i + ".ts"), "src/filter.ts"];
+    const review = (body: string, files = paths) => captured(change({
+      id: "pull1", body, authorAssociation: "MEMBER", files: { nodes: files.map(path => ({ path })) },
+    }, old, "merged"))!;
+    const instruction = "Keep rendering in filter.ts outside the request lock.";
+    const record = review(instruction);
+    expect(record.paths).toHaveLength(8);
+    expect(record.paths).toContain("src/filter.ts");
+    expect(review("Do not change other/filter.ts.").paths).toEqual(paths.slice(0, 8));
+    expect(review("Do not change other\\filter.ts.").paths).toEqual(paths.slice(0, 8));
+    expect(review(instruction, [...paths, "test/filter.ts"]).paths).toEqual(paths.slice(0, 8));
+    expect(review("Keep `src/filter.ts` outside the request lock.", [...paths, "test/filter.ts"]).paths).toContain("src/filter.ts");
+
+    const files = [...paths.slice(0, 7), "Makefile", "README.md"];
+    expect(review("Keep `Makefile` in sync with `README.md`.", files).paths)
+      .toEqual(["Makefile", "README.md", ...paths.slice(0, 6)]);
+    const duplicates = [...paths, "Makefile", "test/Makefile"];
+    expect(review("Check `Makefile`.", duplicates).paths).toEqual(paths.slice(0, 8));
+    expect(review("Check ./Makefile.", duplicates).paths).toEqual(["Makefile", ...paths.slice(0, 7)]);
+    expect(review("Check `test/Makefile`.", duplicates).paths).toEqual(["test/Makefile", ...paths.slice(0, 7)]);
+    expect(review("Always run tests.", [...paths, "bin/run"]).paths).toEqual(paths.slice(0, 8));
+    expect(review("Check ./filter.ts.", paths).paths).toEqual(paths.slice(0, 8));
+    expect(review("Check `Dockerfile`.", [...paths, "ci/Dockerfile"]).paths[0]).toBe("ci/Dockerfile");
+
+    // A second citation can put the named file beyond the combined limit again.
+    const input = recentInput([pull(3)], [], until);
+    const id = [...input.sources.values()].find(source => source.cite)!.id;
+    const parsed = parse(input, [finding(id, quote)])!.decisions[0]!;
+    const cited = parsed.citations[0]!;
+    const item = { ...parsed, for_agent: instruction, citations: [
+      { ...cited, source: { ...cited.source, paths: paths.slice(0, 8) } },
+      { ...cited, source: { ...cited.source, paths: record.paths, pull: 4 } },
+    ] };
+    const scope = (exists: (path: string) => boolean) => recentProposal(item, { source } as LearningPlan,
+      { id: "fixture", version: "fixture" }, exists)?.proposal.anchors?.scope;
+    expect(scope(() => true)).toEqual(["src/filter.ts", ...paths.slice(0, 7)]);
+    expect(scope(path => path !== "src/filter.ts")).toEqual(paths.slice(0, 8));
+  });
   it("accepts merge identities only from merged forge records with an object ID", () => {
     const mergeCommit = { oid: "b".repeat(40) };
     expect(captured(change({ mergeCommit }, old, "merged"))?.merge).toBe(mergeCommit.oid);
