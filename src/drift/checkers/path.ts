@@ -1,6 +1,6 @@
 import { gitMissSentence, runGit } from "../../git-run.js";
-import { existsSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { existsSync, readFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { parseJsonc } from "../../jsonc.js";
 import { RepositoryInventory } from "../repository.js";
 import type { Claim, DriftIssue } from "../../types.js";
@@ -35,6 +35,7 @@ export function checkPaths(
   const aliases = collectAliases(repository);
   const files = [...new Set([...(repository.files ?? []), ...repository.scaffoldFiles(scaffoldRoot)])];
   const suffixMatches = new Map<string, string[]>();
+  const submoduleRoots = getSubmoduleRoots(projectRoot);
   const ignoredPaths = collectIgnoredPaths(
     pathClaims.map((c) => c.value),
     projectRoot
@@ -70,6 +71,7 @@ export function checkPaths(
     if (alias === null && isUnrootedReference(claim.value, projectRoot, scaffoldRoot)) continue;
     const lookup = claim.value.startsWith("/") ? claim.value.slice(1) : claim.value;
     if (alias === null && pathExists(lookup, projectRoot, scaffoldRoot)) continue;
+    if (alias === null && submoduleRoots.some((subRoot) => pathExists(lookup, subRoot, scaffoldRoot))) continue;
     if (alias === null && repository.files) {
       const suffix = lookup.replace(/^\.\//, "").replace(/\/$/, "");
       if (!suffixMatches.has(suffix)) suffixMatches.set(suffix, files.filter((file) => {
@@ -162,6 +164,24 @@ function collectSourceLiterals(issues: DriftIssue[], repository: RepositoryInven
  * is there, while `.mex/local/` still roots at a directory that exists and so
  * remains a claim the checker is entitled to test.
  */
+function getSubmoduleRoots(projectRoot: string): string[] {
+  const gitmodules = join(projectRoot, ".gitmodules");
+  if (!existsSync(gitmodules)) return [];
+  try {
+    const content = readFileSync(gitmodules, "utf8");
+    const roots: string[] = [];
+    for (const line of content.split(/\r?\n/)) {
+      const match = /^\s*path\s*=\s*(.+?)\s*$/.exec(line);
+      if (!match?.[1]) continue;
+      const candidate = resolve(projectRoot, match[1]);
+      if (existsSync(candidate)) roots.push(candidate);
+    }
+    return roots;
+  } catch {
+    return [];
+  }
+}
+
 function isUnrootedReference(
   value: string,
   projectRoot: string,
