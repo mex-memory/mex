@@ -221,8 +221,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS 15 arm64 hosted runners failed to acquire; CI uses macos-15-intel.
-        os: [ubuntu-24.04, macos-15-intel, windows-2022]
+        # macos-15 arm64 had repeated host acquisition cancellations; Intel
+        # macos-15-intel failed TestNoOpTiming and TestNoOpTimingWithCounters.
+        # Go stays on Apple Silicon via the official macos-26 arm64 runner.
+        os: [ubuntu-24.04, macos-26, windows-2022]
     defaults:
       run:
         working-directory: native
