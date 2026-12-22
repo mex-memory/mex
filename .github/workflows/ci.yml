@@ -221,7 +221,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        # macos-15 arm64 had repeated host acquisition cancellations; Intel
+        # macos-15-intel failed TestNoOpTiming and TestNoOpTimingWithCounters.
+        # Go stays on Apple Silicon via the official macos-26 arm64 runner.
+        os: [ubuntu-24.04, macos-26, windows-2022]
     defaults:
       run:
         working-directory: native
@@ -313,7 +316,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        # macOS 15 arm64 hosted runners failed to acquire; CI uses macos-15-intel.
+        os: [ubuntu-24.04, macos-15-intel, windows-2022]
     defaults:
       run:
         working-directory: native/engine
@@ -354,15 +358,14 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     # Filesystem containment, SQLite migration/locking, and packed-install
     # behavior must remain portable whenever local Team state or personal knowledge changes.
-    # Apple silicon runners (macos-15). The Intel pool took 5-11 minutes per part
-    # on the same commit; if arm64 capacity runs short again, route back to
-    # macos-15-intel here.
+    # macOS 15 arm64 hosted runners failed to acquire; both parts use
+    # macos-15-intel. The Intel pool previously took 5-11 minutes per part.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [macos-15-intel, windows-2022]
         part: [contract, storage-package]
     steps:
       - uses: actions/checkout@v5
@@ -463,7 +466,7 @@ jobs:
       # Exercise the same keyboard, accessibility and recovery flows on macOS
       # without comparing platform-dependent screenshots to Linux baselines.
       - name: Check setup, review cards and uninstall in Chromium
-        if: matrix.os == 'macos-15' && matrix.part == 'storage-package'
+        if: runner.os == 'macOS' && matrix.part == 'storage-package'
         run: |
           npx playwright install --only-shell chromium
           npx playwright test setup-fixture.spec.ts step5-review.spec.ts step7-settings.spec.ts

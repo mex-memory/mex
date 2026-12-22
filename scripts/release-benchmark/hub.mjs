@@ -140,6 +140,21 @@ export async function measureIdleProcess(server) {
   };
 }
 
+/** Live Rule files reads list scanned files. A last completed snapshot has AGENTS.md and no issue. */
+export function knowledgeRulesSnapshotReady(data) {
+  return !data?.issue
+    && Array.isArray(data?.files) && data.files.some((file) => file?.path === "AGENTS.md");
+}
+
+/** Home GET returns seven blank days and byRepo:{} until metrics and the snapshot finish. */
+export function homeOverviewReady(data, repoId) {
+  const repo = data?.byRepo?.[repoId];
+  return data?.activityReady === true && data?.pending !== true && data?.activityUpdating !== true
+    && Array.isArray(data?.activity) && data.activity.length === 7
+    && Array.isArray(repo?.activity) && repo.activity.length === 7
+    && Boolean(data?.knowledge?.[repoId]) && !data.knowledge[repoId].updatingSince;
+}
+
 export const RELEASE_COMMON_READ_PATHS = Object.freeze({
   session: "/api/v1/session",
   projects: "/api/v1/projects",
@@ -196,7 +211,7 @@ export async function measureCommonReads(server, auth, samples) {
   };
 
   const controls = {
-    knowledgeRules: (data) => data.cache?.state === "current" && data.cache.files?.some(file => file.path === "AGENTS.md"),
+    knowledgeRules: knowledgeRulesSnapshotReady,
     agents: (data) => data.agents?.length === 2 && data.otherAgents?.length === 7,
     agentDetail: (data) => data.agent?.id === "claude-code",
     settings: (data) => data.settings?.repos?.some((repo) => repo.id === result.projects[0].id),
@@ -204,7 +219,10 @@ export async function measureCommonReads(server, auth, samples) {
     setup: (data) => data.repos?.some((repo) => repo.repoId === repoId && repo.status === "done"),
     setupDetail: (data) => data.repo?.repoId === repoId && data.repo.steps?.some(step => step.kind === "graph-build" && step.state === "done"),
   };
-  await Promise.all(Object.entries(controls).map(async ([name, ready]) => {
+  await Promise.all([
+    ["home", (data) => homeOverviewReady(data, repoId)],
+    ...Object.entries(controls),
+  ].map(async ([name, ready]) => {
     const deadline = performance.now() + 5_000;
     while (true) {
       const data = await hubJson(server, paths[name], auth);

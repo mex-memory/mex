@@ -78,15 +78,27 @@ export async function measureWorkbenchHeap({
 export async function assertReleaseRouteReady(page, route, project) {
   const visible = { state: "visible", timeout: PAGE_READY_TIMEOUT_MS };
   if (route !== "home" && route !== "repo") throw new Error(`Unknown machine Hub benchmark route: ${route}`);
-  await page.getByRole("heading", { name: "Home", exact: true, level: 1 }).waitFor(visible);
-  await page.getByRole("region", { name: "What MEX knows", exact: true }).waitFor(visible);
-  if (route === "home") {
-    await page.getByRole("button", { name: "Repo switcher: All repos", exact: true }).waitFor(visible);
-  } else {
-    await page.getByRole("button", { name: `Repo switcher: ${project.name}`, exact: true }).waitFor(visible);
-    const attached = { ...visible, state: "attached" };
-    await page.locator("#checkouts").getByText(project.checkouts[0].path, { exact: true }).waitFor(attached);
+  if (typeof project?.id !== "string" || !project.id || typeof project?.name !== "string" || !project.name) {
+    throw new Error("The release fixture project is incomplete.");
   }
+  // Confirm the workspace or selected repo first. The knowledge card is in the
+  // shell before /api/v1/home fills it, so loaded totals are the last gate.
+  const heading = route === "home" ? "Workspace" : project.name;
+  await page.getByRole("heading", { name: heading, exact: true, level: 1 }).waitFor(visible);
+  await page.getByRole("button", {
+    name: `Repo switcher: ${route === "home" ? "Workspace" : project.name}`,
+    exact: true,
+  }).waitFor(visible);
+  const knowledge = page.getByRole("region", { name: "What mex knows", exact: true });
+  await knowledge.waitFor(visible);
+  const knowledgeHref = route === "home" ? "/knowledge" : `/repos/${encodeURIComponent(project.id)}/knowledge`;
+  await knowledge.locator(`a[href="${knowledgeHref}"]`).waitFor(visible);
+  if (route === "home") {
+    const repositories = page.getByRole("table", { name: "Repositories", exact: true });
+    await repositories.waitFor(visible);
+    await repositories.getByRole("link", { name: project.name, exact: true }).waitFor(visible);
+  }
+  await knowledge.getByRole("list", { name: "Knowledge status totals", exact: true }).waitFor(visible);
 }
 
 async function addApiCookie(context, origin, serializedCookie) {

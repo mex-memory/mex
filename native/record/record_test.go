@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -515,13 +516,19 @@ func TestPeer(t *testing.T) {
 		defer hooks.Close()
 	}
 	// Rename, so the Node side never reads a half-written ready file.
-	encoded, _ := json.Marshal(location)
 	ready := os.Getenv("MEX_RECORD_TEST_READY")
-	if err := os.WriteFile(ready+".tmp", encoded, 0600); err != nil {
-		t.Fatal(err)
+	writeReady := func() {
+		encoded, _ := json.Marshal(location)
+		if err := os.WriteFile(ready+".tmp", encoded, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(ready+".tmp", ready); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Rename(ready+".tmp", ready); err != nil {
-		t.Fatal(err)
+	// record-read signals ready only after the reader holds the shared lease.
+	if mode != "record-read" {
+		writeReady()
 	}
 	switch mode {
 	case "location-env":
@@ -567,8 +574,10 @@ func TestPeer(t *testing.T) {
 		if err != nil || project == nil {
 			t.Fatalf("project: %+v %v", project, err)
 		}
+		deadline := recordReadDeadline(t)
 		seen := map[string]bool{}
-		for attempt := 0; attempt < 5000; attempt++ {
+		last := ""
+		readProgress := func() {
 			value, found, err := reader.Setting("interop", "progress")
 			// A bounded read may time out while the Node writer is active.
 			// Retry only that transient failure within this same polling bound.
@@ -577,16 +586,56 @@ func TestPeer(t *testing.T) {
 			}
 			if found {
 				seen[value] = true
-				if value == "done" {
-					break
-				}
+				last = value
+			}
+		}
+		for last != "starting" {
+			readProgress()
+			if last == "starting" {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("did not observe starting before ready: last %q, %d distinct values", last, len(seen))
 			}
 			time.Sleep(2 * time.Millisecond)
 		}
-		if !seen["done"] || len(seen) < 2 {
-			t.Fatalf("did not observe live Node writes: %v", seen)
+		writeReady()
+		numbered := false
+		for last != "done" {
+			readProgress()
+			if n, convErr := strconv.Atoi(last); convErr == nil && n >= 0 {
+				numbered = true
+			}
+			if last == "done" {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("did not observe live Node writes: last %q, %d distinct values", last, len(seen))
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		if !numbered {
+			t.Fatalf("did not observe intermediate numbered write: last %q, %d distinct values", last, len(seen))
+		}
+		if _, err := reader.db.Exec("INSERT INTO settings VALUES('interop','reader','no')"); err == nil {
+			t.Fatal("reader wrote")
 		}
 	default:
 		t.Fatalf("unknown peer mode %s", mode)
 	}
+}
+
+// recordReadDeadline uses the child -test.timeout=20s with a small margin so a
+// timeout can still print the last value. Manual go test keeps a bounded wait.
+func recordReadDeadline(t *testing.T) time.Time {
+	t.Helper()
+	const margin = time.Second
+	const fallback = 19 * time.Second
+	until := time.Now().Add(fallback)
+	if deadline, ok := t.Deadline(); ok {
+		if diagnostic := deadline.Add(-margin); diagnostic.Before(until) {
+			until = diagnostic
+		}
+	}
+	return until
 }

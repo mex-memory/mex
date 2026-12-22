@@ -13,6 +13,22 @@ font. Route measurements count the bytes added by each lazy Home, Jobs,
 Knowledge, Review, Agents, and Settings page, including shared chunks. The initial and largest-chunk limits
 retain the previous calibration. Route limits use `ceil(built bytes * 1.05)`.
 
+The `7f045fcc` production build still fits the first-load JS ceiling of 479,699
+bytes and the first-load CSS ceiling of 64,679 bytes, so those limits and the
+largest-chunk limit stay at the `e02318cc` calibration. Initial fonts rose from
+30,328 to 78,696 bytes after `c595a032` added the local 48,368-byte Inter face
+beside the existing IBM Plex Mono files. Home and Repo CSS grew with the
+repository table and compact Home layout. Settings, Storage, Health and
+Uninstall CSS grew with the shared settings styles, storage breakdown and
+uninstall change list. Usage JS and CSS grew with refresh, limit and job-mode
+controls. Jobs CSS grew by the same 657 bytes as Deep analysis CSS because Jobs
+still loads the Deep analysis stop dialog. Intro CSS grew with the first-run
+illustration layout. Those twelve limits now use the new measured bytes plus
+five percent. Knowledge JS, Review JS, Setup CSS, Intro JS, setup-step JS and
+CSS, and Deep analysis offer JS and CSS were tightened to the same formula
+where the new build came in smaller. Other route limits stay at the previous
+calibration because the measured sizes still fit.
+
 Cold readiness runs `mex hub --foreground --no-open` against a new temporary
 MEX home for every sample and times through the first completed, validated
 `GET /api/v1/hello`. The warm API reads use the session cookie and time complete

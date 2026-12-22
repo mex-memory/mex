@@ -1,3 +1,4 @@
+import { MachineHomeSchema, MachineKnowledgeRulesSchema } from "../../packages/hub-contracts/src/machine.ts";
 import { dashboardRoutes, routePattern } from "../../packages/hub-web/src/machine/routes.ts";
 import {
   chmodSync,
@@ -29,6 +30,8 @@ import {
   snapshotReleaseReadState,
 } from "./fixtures.mjs";
 import {
+  homeOverviewReady,
+  knowledgeRulesSnapshotReady,
   RELEASE_COMMON_READ_PATHS,
   startHub,
 } from "./hub.mjs";
@@ -87,25 +90,25 @@ describe("release benchmark contract", () => {
     const assetGroup = (group) => Object.fromEntries(
       Object.entries(group).map(([field, bytes]) => [field, assetBudgetCandidate(bytes)]),
     );
-    const measuredInitial = { jsBytes: 456856, cssBytes: 61599, fontBytes: 30328 };
-    // Keep the existing Home CSS ceiling. The new responsive layout still fits.
-    const home = { jsBytes: 142891, cssBytes: 28083, fontBytes: 0 };
+    // First-load JS and CSS still fit the previous ceilings, including the largest chunk.
+    const measuredInitial = { jsBytes: 456856, cssBytes: 61599, fontBytes: 78696 };
+    const home = { jsBytes: 142891, cssBytes: 31531, fontBytes: 0 };
     const sessions = { jsBytes: 19726, cssBytes: 5138, fontBytes: 0 };
-    const jobs = { jsBytes: 86618, cssBytes: 6051, fontBytes: 0 };
-    const usage = { jsBytes: 11373, cssBytes: 2100, fontBytes: 0 };
-    const knowledge = { jsBytes: 165572, cssBytes: 42674, fontBytes: 0 };
-    const review = { jsBytes: 107511, cssBytes: 13545, fontBytes: 0 };
+    const jobs = { jsBytes: 86618, cssBytes: 6708, fontBytes: 0 };
+    const usage = { jsBytes: 13662, cssBytes: 2404, fontBytes: 0 };
+    const knowledge = { jsBytes: 165539, cssBytes: 42674, fontBytes: 0 };
+    const review = { jsBytes: 107263, cssBytes: 13545, fontBytes: 0 };
     const agents = { jsBytes: 152345, cssBytes: 25231, fontBytes: 0 };
-    const settings = { jsBytes: 99230, cssBytes: 15874, fontBytes: 0 };
+    const settings = { jsBytes: 99230, cssBytes: 19387, fontBytes: 0 };
     // Storage, Health and Uninstall load their own chunks so Settings stays small.
-    const storage = { jsBytes: 89185, cssBytes: 15874, fontBytes: 0 };
-    const health = { jsBytes: 91020, cssBytes: 15874, fontBytes: 0 };
-    const uninstall = { jsBytes: 95856, cssBytes: 19799, fontBytes: 0 };
-    const setup = { jsBytes: 93603, cssBytes: 19811, fontBytes: 0 };
-    const intro = { jsBytes: 4125, cssBytes: 2904, fontBytes: 0 };
-    const setupSteps = { jsBytes: 37631, cssBytes: 13783, fontBytes: 0 };
-    const deepOffer = { jsBytes: 25890, cssBytes: 12116, fontBytes: 0 };
-    const deep = { jsBytes: 77771, cssBytes: 3685, fontBytes: 0 };
+    const storage = { jsBytes: 89185, cssBytes: 19387, fontBytes: 0 };
+    const health = { jsBytes: 91020, cssBytes: 19387, fontBytes: 0 };
+    const uninstall = { jsBytes: 95856, cssBytes: 23870, fontBytes: 0 };
+    const setup = { jsBytes: 93603, cssBytes: 19313, fontBytes: 0 };
+    const intro = { jsBytes: 3649, cssBytes: 3463, fontBytes: 0 };
+    const setupSteps = { jsBytes: 37527, cssBytes: 13285, fontBytes: 0 };
+    const deepOffer = { jsBytes: 21960, cssBytes: 11358, fontBytes: 0 };
+    const deep = { jsBytes: 77771, cssBytes: 4342, fontBytes: 0 };
     expect(budgets.assets).toEqual({
       maxJsChunkBytes: assetBudgetCandidate(measuredInitial.jsBytes),
       initial: assetGroup(measuredInitial),
@@ -169,34 +172,116 @@ describe("release benchmark contract", () => {
     expect(validateBudgets(budgets), JSON.stringify(validateBudgets.errors)).toBe(true);
   });
 
+  it("treats a completed Rule files snapshot as ready and rejects stale or incomplete reads", () => {
+    const liveRules = MachineKnowledgeRulesSchema.parse({
+      refreshKey: "a".repeat(64),
+      files: [{ path: "AGENTS.md", rules: 1, findings: [] }],
+      generated: [],
+      conflicts: [],
+    });
+    expect(knowledgeRulesSnapshotReady(liveRules)).toBe(true);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      files: [{ path: "AGENTS.md", rules: 1, findings: [] }],
+      generated: [],
+      conflicts: [],
+    }))).toBe(true);
+    expect(knowledgeRulesSnapshotReady({
+      cache: { state: "current", files: [{ path: "AGENTS.md" }] },
+    })).toBe(false);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      files: [], generated: [], conflicts: [],
+    }))).toBe(false);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      files: [{ path: "CLAUDE.md", rules: 1, findings: [] }],
+      generated: [],
+      conflicts: [],
+    }))).toBe(false);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      ...liveRules,
+      updatingSince: "2026-08-01T00:00:00.000Z",
+    }))).toBe(true);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      files: [], generated: [], conflicts: [],
+      updatingSince: "2026-08-01T00:00:00.000Z",
+    }))).toBe(false);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      ...liveRules,
+      issue: "Rule files couldn’t be read.",
+    }))).toBe(false);
+  });
+
+  it("treats a populated seven-day Home overview as ready and rejects the empty async snapshot", () => {
+    const repoId = `g-${"a".repeat(24)}`;
+    const activity = Array.from({ length: 7 }, (_, index) => ({
+      day: `2026-08-0${index + 1}`, sessions: 0, gave: 0, heldBack: 0,
+    }));
+    const knowledge = {
+      upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 1, total: 1, onlyYou: 1, team: 0, byKind: {},
+    };
+    const liveHome = MachineHomeSchema.parse({
+      activity, agents: [], generatedAt: "2026-08-07T00:00:00.000Z", activityReady: true,
+      byRepo: { [repoId]: { activity, agents: [], setUpAt: "2026-08-01T00:00:00.000Z" } },
+      needs: [], needsCount: {}, knowledge: { [repoId]: knowledge },
+    });
+    expect(homeOverviewReady(liveHome, repoId)).toBe(true);
+    expect(homeOverviewReady(MachineHomeSchema.parse({
+      activity, agents: [], generatedAt: "2026-08-07T00:00:00.000Z",
+      pending: true, activityReady: false, activityUpdating: true,
+      byRepo: {}, needs: [], needsCount: {}, knowledge: {},
+    }), repoId)).toBe(false);
+    expect(homeOverviewReady({ ...liveHome, pending: true }, repoId)).toBe(false);
+    expect(homeOverviewReady({ ...liveHome, activityUpdating: true }, repoId)).toBe(false);
+    expect(homeOverviewReady({
+      ...liveHome,
+      knowledge: { [repoId]: { ...knowledge, updatingSince: "2026-08-01T00:00:00.000Z" } },
+    }, repoId)).toBe(false);
+    expect(homeOverviewReady({ ...liveHome, byRepo: {} }, repoId)).toBe(false);
+  });
+
   it.each([
     ["home", true], ["home", false], ["repo", true], ["repo", false],
   ])("waits for populated %s content before measuring heap (visible: %s)", async (route, populated) => {
-    const waitFor = vi.fn(async () => {});
-    const waitForContent = vi.fn(async () => {
-      if (!populated) throw new Error("The fixture checkout is not visible.");
-    });
-    const checkouts = { getByText: vi.fn(() => ({ waitFor: waitForContent })) };
-    const page = {
-      getByRole: vi.fn((role) => ({ waitFor: role === "button" ? waitForContent : waitFor })),
-      locator: vi.fn(() => checkouts),
-    };
-    const project = { name: "release fixture", checkouts: [{ path: "/test/fixture" }] };
+    const project = releaseReadyProject();
+    const { page, waits } = mockReleaseRoutePage(releaseReadySignals(route, project, { knowledgeReady: populated }));
     const measured = assertReleaseRouteReady(page, route, project);
     if (populated) await expect(measured).resolves.toBeUndefined();
-    else await expect(measured).rejects.toThrow("The fixture checkout is not visible.");
+    else await expect(measured).rejects.toThrow("region:What mex knows >> list:Knowledge status totals is not ready.");
     expect(page.getByRole).toHaveBeenCalledWith("heading", {
-      name: "Home", exact: true, level: 1,
+      name: route === "home" ? "Workspace" : project.name, exact: true, level: 1,
     });
-    expect(page.getByRole).toHaveBeenCalledWith("region", { name: "What MEX knows", exact: true });
+    expect(page.getByRole).toHaveBeenCalledWith("region", { name: "What mex knows", exact: true });
     expect(page.getByRole).toHaveBeenCalledWith("button", {
-      name: route === "home" ? "Repo switcher: All repos" : "Repo switcher: release fixture", exact: true,
+      name: route === "home" ? "Repo switcher: Workspace" : `Repo switcher: ${project.name}`, exact: true,
     });
-    expect(waitForContent).toHaveBeenCalledWith({ state: "visible", timeout: 30_000 });
-    if (route === "repo" && populated) {
-      expect(checkouts.getByText).toHaveBeenCalledWith(project.checkouts[0].path, { exact: true });
-      expect(waitForContent).toHaveBeenCalledWith({ state: "attached", timeout: 30_000 });
+    expect(waits.length).toBeGreaterThan(0);
+    for (const wait of waits) expect(wait.options).toEqual({ state: "visible", timeout: 30_000 });
+    if (populated) {
+      expect(waits.map(({ key }) => key)).toEqual(expect.arrayContaining([
+        `heading:${route === "home" ? "Workspace" : project.name}`,
+        "region:What mex knows",
+        "region:What mex knows >> list:Knowledge status totals",
+        `button:${route === "home" ? "Repo switcher: Workspace" : `Repo switcher: ${project.name}`}`,
+        `region:What mex knows >> a[href="${route === "home" ? "/knowledge" : `/repos/${project.id}/knowledge`}"]`,
+        ...(route === "home" ? ["table:Repositories", `table:Repositories >> link:${project.name}`] : []),
+      ]));
     }
+  });
+
+  it.each(["home", "repo"])("rejects %s heap readiness on the other Home route", async (route) => {
+    const project = releaseReadyProject();
+    const other = route === "home" ? "repo" : "home";
+    const { page } = mockReleaseRoutePage(releaseReadySignals(other, project));
+    await expect(assertReleaseRouteReady(page, route, project)).rejects.toThrow(
+      `heading:${route === "home" ? "Workspace" : project.name} is not ready.`,
+    );
+  });
+
+  it.each(["home", "repo"])("rejects %s heap readiness while Home knowledge is still unloaded", async (route) => {
+    const project = releaseReadyProject();
+    const { page } = mockReleaseRoutePage(releaseReadySignals(route, project, { knowledgeReady: false }));
+    await expect(assertReleaseRouteReady(page, route, project)).rejects.toThrow(
+      "region:What mex knows >> list:Knowledge status totals is not ready.",
+    );
   });
 
   it("fails closed if a Repo heap budget is missing", () => {
@@ -1352,6 +1437,51 @@ describe("release benchmark contract", () => {
     }
   });
 });
+
+function releaseReadyProject() {
+  return {
+    id: "g-0123456789abcdef01234567",
+    name: "release fixture",
+    checkouts: [{ path: "/test/fixture" }],
+  };
+}
+
+function releaseReadySignals(route, project, { knowledgeReady = true } = {}) {
+  const heading = route === "home" ? "Workspace" : project.name;
+  const switcher = route === "home" ? "Workspace" : project.name;
+  const knowledgeHref = route === "home" ? "/knowledge" : `/repos/${project.id}/knowledge`;
+  return new Set([
+    `heading:${heading}`,
+    "region:What mex knows",
+    ...(knowledgeReady ? ["region:What mex knows >> list:Knowledge status totals"] : []),
+    `button:Repo switcher: ${switcher}`,
+    `region:What mex knows >> a[href="${knowledgeHref}"]`,
+    ...(route === "home" ? ["table:Repositories", `table:Repositories >> link:${project.name}`] : []),
+  ]);
+}
+
+function mockReleaseRoutePage(available) {
+  const waits = [];
+  const make = (key) => ({
+    waitFor: vi.fn(async (options) => {
+      waits.push({ key, options });
+      if (!available.has(key)) throw new Error(`${key} is not ready.`);
+    }),
+    getByRole(role, options = {}) {
+      return make(`${key} >> ${role}:${options.name ?? ""}`);
+    },
+    locator(selector) {
+      return make(`${key} >> ${selector}`);
+    },
+  });
+  return {
+    waits,
+    page: {
+      getByRole: vi.fn((role, options = {}) => make(`${role}:${options.name ?? ""}`)),
+      locator: vi.fn((selector) => make(selector)),
+    },
+  };
+}
 
 function writeAssetFixture(output) {
   mkdirSync(join(output, ".vite"));

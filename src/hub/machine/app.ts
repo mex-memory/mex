@@ -38,7 +38,8 @@ import { readKnowledgePage } from "./knowledge-list.js";
 import { KnowledgeSearch } from "./knowledge-search.js";
 import { RuleFilesData } from "./knowledge-rules.js";
 import { KnowledgeConflict, KnowledgeReplays, KnowledgeWrites, knowledgeReadProblem, knowledgeWriteProblem } from "./knowledge-writes.js";
-import { invalidReview, readReviewResponse, readReviewPage, reviewUnavailable } from "./review.js";
+import { invalidReview, readReviewResponse, readReviewPage, reviewUnavailable, type ReviewDetailRead } from "./review.js";
+import type { ReviewDetailReader } from "./review-worker.js";
 import { ReviewProblem, ReviewWrites, reviewWriteProblem } from "./review-writes.js";
 import type { ReviewDependencies } from "../../review/actions.js";
 import { checkHost, checkPageOrigin, checkWrite, HubRequestError, isBootstrapToken, type HubProblem, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
@@ -158,6 +159,27 @@ export function createMachineHubApp(options: MachineHubOptions) {
   let hookCheckAt = Number.NEGATIVE_INFINITY;
   let hookCheck: Promise<void> | undefined;
   let closed = false;
+  const production = !import.meta.url.endsWith(".ts");
+  let reviewDetail: ReviewDetailReader | undefined;
+  let reviewDetailLoad: Promise<ReviewDetailReader | undefined> | undefined;
+  const loadReviewDetail = () => {
+    if (!production || closed) return Promise.resolve(undefined);
+    reviewDetailLoad ??= import("./review-worker.js").then(({ ReviewDetailReader }) => {
+      if (closed) return undefined;
+      return reviewDetail ??= new ReviewDetailReader();
+    }).catch(() => { reviewDetailLoad = undefined; return undefined; });
+    return reviewDetailLoad;
+  };
+  const warmReviewDetail = () => { void loadReviewDetail().then(reader => { reader?.warm(); }, () => {}); };
+  const readReviewDetail: ReviewDetailRead | undefined = production
+    ? async (input, signal) => {
+      const reader = await loadReviewDetail();
+      if (closed) throw reviewUnavailable();
+      if (reader) return reader.read(input, signal);
+      const { runReviewWorker } = await import("./review-worker.js");
+      return runReviewWorker({ type: "detail", ...input }, signal);
+    }
+    : undefined;
   const refreshUsage = (writer: RecordWriter, onApproval = false) => {
     refreshActivityUsage(writer, now(), agentOptions, onApproval);
     settingsRead.refresh();
@@ -353,12 +375,19 @@ export function createMachineHubApp(options: MachineHubOptions) {
 
   app.get("/api/v1/review", (context) => {
     const query = readStrictQuery(context.req.raw, ["repo", "cursor", "limit"]);
-    try { return context.json(readReviewPage(home, location, query)); }
+    try {
+      const page = readReviewPage(home, location, query);
+      if (page.total > 0) warmReviewDetail();
+      return context.json(page);
+    }
     catch (error) { throw error instanceof HubRequestError ? error : reviewUnavailable(); }
   });
 
   app.get("/api/v1/review/cards/:key", async (context) => {
-    try { return context.json(await readReviewResponse(home, location, context.req.param("key"), now(), options.env)); }
+    try {
+      return context.json(await readReviewResponse(home, location, context.req.param("key"), now(), options.env,
+        readReviewDetail, context.req.raw.signal));
+    }
     catch (error) { throw error instanceof HubRequestError ? error : reviewUnavailable(); }
   });
 
@@ -815,6 +844,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     uninstallRead.close();
     healthRead.close();
     setup.close();
+    reviewDetail?.close();
     for (const followUp of followUps) clearImmediate(followUp);
   },
   /** Settles when the dashboard's own hook check (if one is running) is done. For tests and shutdown. */

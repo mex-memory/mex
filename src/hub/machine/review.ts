@@ -98,8 +98,14 @@ export interface ReviewDetail {
   effectsRevision: string;
 }
 
+export type ReviewDetailRead = (
+  input: { location: LocationOptions; repoId: string; cardId: string; row: MachineReviewQueue["cards"][number]; now: number; env?: NodeJS.ProcessEnv },
+  signal?: AbortSignal,
+) => Promise<ReviewDetail>;
+
 export async function readReviewCard(
   data: HomeData, location: LocationOptions, key: string, now: number, env?: NodeJS.ProcessEnv,
+  readDetail?: ReviewDetailRead, signal?: AbortSignal,
 ): Promise<ReviewDetail> {
   const { repoId, cardId } = parseReviewKey(key);
   let { snapshot, ready } = data.getReview();
@@ -109,6 +115,7 @@ export async function readReviewCard(
   }
   const point = snapshot?.projects.get(repoId)?.review.cards.get(cardId);
   if (!point) throw reviewMissing();
+  if (readDetail) return readDetail({ location, repoId, cardId, row: point.row, now, env }, signal);
   if (!import.meta.url.endsWith(".ts")) {
     const { runReviewWorker } = await import("./review-worker.js");
     return runReviewWorker({ type: "detail", location, repoId, cardId, row: point.row, now, env });
@@ -116,9 +123,12 @@ export async function readReviewCard(
   return readReviewDetail(location, repoId, cardId, point.row, now, env);
 }
 
-export async function readReviewResponse(data: HomeData, location: LocationOptions, key: string, now: number, env?: NodeJS.ProcessEnv) {
+export async function readReviewResponse(
+  data: HomeData, location: LocationOptions, key: string, now: number, env?: NodeJS.ProcessEnv,
+  readDetail?: ReviewDetailRead, signal?: AbortSignal,
+) {
   const { repoId, cardId } = parseReviewKey(key);
-  if (!cardId.startsWith("rv_extra_")) return (await readReviewCard(data, location, key, now, env)).card;
+  if (!cardId.startsWith("rv_extra_")) return (await readReviewCard(data, location, key, now, env, readDetail, signal)).card;
   const { ready } = data.getReview();
   if (ready) await ready;
   if (!data.getReview().snapshot?.projects.get(repoId)?.review.cards.has(cardId)) throw reviewMissing();
