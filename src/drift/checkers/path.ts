@@ -1,6 +1,6 @@
 import { gitMissSentence, runGit } from "../../git-run.js";
-import { existsSync } from "node:fs";
-import { dirname, relative, resolve } from "node:path";
+import { existsSync, lstatSync } from "node:fs";
+import { dirname, extname, relative, resolve } from "node:path";
 import { parseJsonc } from "../../jsonc.js";
 import { RepositoryInventory } from "../repository.js";
 import type { Claim, DriftIssue } from "../../types.js";
@@ -210,10 +210,20 @@ function collectIgnoredPaths(values: string[], projectRoot: string): { ignored: 
   });
   if (candidates.length === 0) return { ignored };
 
+  // A `local/` rule matches directories only, and Git cannot tell that an absent
+  // `.mex/local` is one. Ask about it as a directory too. A value with a file
+  // extension is left alone, and so is anything on disk: a trailing slash on a
+  // symlink is fatal to the whole batch.
+  const directories = new Map<string, string>();
+  for (const value of candidates) {
+    if (/[/\\]$/.test(value) || extname(value) || isOnDisk(resolve(projectRoot, value))) continue;
+    directories.set(`${value}/`, value);
+  }
+
   const result = runGit({
     args: ["check-ignore", "--stdin"],
     cwd: projectRoot,
-    input: candidates.join("\n"),
+    input: [...candidates, ...directories.keys()].join("\n"),
     maxBuffer: 1024 * 1024,
   });
   // Exit 0 lists ignored paths. Exit 1 means none of them are ignored. Both are the whole answer.
@@ -221,6 +231,8 @@ function collectIgnoredPaths(values: string[], projectRoot: string): { ignored: 
     for (const line of result.stdout.split("\n")) {
       const trimmed = line.trim();
       if (trimmed) ignored.add(trimmed);
+      const directory = directories.get(trimmed);
+      if (directory) ignored.add(directory);
     }
     return { ignored };
   }
@@ -228,6 +240,16 @@ function collectIgnoredPaths(values: string[], projectRoot: string): { ignored: 
   // look like "nothing is ignored", and a killed run's stdout is not the full list.
   if (result.kind === "exit" && /not a git repository/i.test(result.stderr)) return { ignored };
   return { note: gitMissSentence(result, "check which paths are ignored") };
+}
+
+/** Unlike existsSync, also true for a symlink whose target is gone. */
+function isOnDisk(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function pathExists(value: string, projectRoot: string, scaffoldRoot: string): boolean {
