@@ -36,7 +36,7 @@ MEX apprend des revues de code, confronte les consignes enregistrées au contenu
 <p align="center">
   <strong>Les tests ont réussi. MEX a repéré ce que l’équipe de Click avait déjà signalé à plusieurs reprises.</strong><br>
   <sub>Illustration tirée de deux sessions de Claude Code dans Click</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">Voir les deux sessions</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Lire la revue</a> · <a href="docs/testing-0.9/README.md">Notes sur les tests</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">Voir les deux sessions</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Lire la revue</a> · <a href="docs/testing-0.9/README.md">Notes sur les tests</a></sub>
 </p>
 
 Un mainteneur de Click a demandé à cinq reprises de réserver les numéros de tickets au journal des modifications. Dans les deux sessions, Claude a inséré `#3362` dans la docstring d’un test. Sans MEX, la référence est restée en place. Avec MEX, Claude a lu la consigne de la [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514), retiré la référence et relancé les tests.

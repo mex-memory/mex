@@ -36,7 +36,7 @@ MEX 从代码审查中学习，对照仓库中的代码核实已保存的建议�
 <p align="center">
   <strong>测试通过了。MEX 仍然发现了 Click 审查者反复指出的问题。</strong><br>
   <sub>动画根据 Click 项目中的两次 Claude Code 会话制作</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">观看两次运行的对比</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">阅读审查原文</a> · <a href="docs/testing-0.9/README.md">测试说明</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">观看两次运行的对比</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">阅读审查原文</a> · <a href="docs/testing-0.9/README.md">测试说明</a></sub>
 </p>
 
 Click 的一位维护者先后五次提醒贡献者，只有更新日志里才应出现议题编号。两次会话中，Claude 都在测试的文档字符串里写入了 `#3362`。未使用 MEX 时，编号保留了下来。使用 MEX 时，Claude 看到了来自 [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514) 的审查意见，移除了编号，随后重新运行了测试。

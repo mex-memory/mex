@@ -36,7 +36,7 @@ MEX はコードレビューから学び、保存した指針をリポジトリ�
 <p align="center">
   <strong>テストは合格。それでも、Click のレビュアーが何度も指摘してきた問題を MEX が見つけました。</strong><br>
   <sub>Click での二つの Claude Code セッションを基にしたアニメーション</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">両方の実行を見比べる</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">レビュー原文を読む</a> · <a href="docs/testing-0.9/README.md">検証の詳細</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">両方の実行を見比べる</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">レビュー原文を読む</a> · <a href="docs/testing-0.9/README.md">検証の詳細</a></sub>
 </p>
 
 Click のメンテナーは、Issue 番号は変更履歴にだけ記載するよう、これまでに五度依頼していました。どちらのセッションでも、Claude はテストの docstring に `#3362` と書きました。MEX なしでは番号が残りました。MEX を使ったセッションでは、Claude が [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514) の指摘を読み、番号を削除してテストを再実行しました。
