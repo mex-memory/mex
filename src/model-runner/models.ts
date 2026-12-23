@@ -1,14 +1,22 @@
 export const MODEL_AGENTS = ["claude", "codex", "gemini", "copilot"] as const;
 export type ModelAgent = typeof MODEL_AGENTS[number];
-export type ModelRole = "cheap" | "best";
+/**
+ * cheap/best follow the user's model setup. maintenance is the pinned model for
+ * background knowledge maintenance (the judge and its check repair): it ignores
+ * the setup and never falls back to the best model.
+ */
+export type ModelRole = "cheap" | "best" | "maintenance";
 export type ModelSetup = "mixed" | "best-only";
-type ModelEntry = Readonly<{ cheap: string | null; cheapEffort?: string; best: string | null; bestEffort?: string }>;
+type ModelEntry = Readonly<{ cheap: string | null; cheapEffort?: string; best: string | null; bestEffort?: string;
+  maintenance?: string; maintenanceEffort?: string }>;
 export type ModelTable = Readonly<Record<"claude" | "codex", ModelEntry> & Partial<Record<"gemini" | "copilot", ModelEntry>>>;
 
 /** Model names and effort levels belong in this replaceable table. */
 export const DEFAULT_MODELS = Object.freeze({
-  claude: Object.freeze({ cheap: "haiku", cheapEffort: "medium", best: "opus", bestEffort: "medium" }),
-  codex: Object.freeze({ cheap: "gpt-6-luna", cheapEffort: "high", best: "gpt-6.2-sol", bestEffort: "medium" }),
+  claude: Object.freeze({ cheap: "haiku", cheapEffort: "medium", best: "opus", bestEffort: "medium",
+    maintenance: "claude-haiku-5-5", maintenanceEffort: "high" }),
+  codex: Object.freeze({ cheap: "gpt-6-luna", cheapEffort: "high", best: "gpt-6.2-sol", bestEffort: "medium",
+    maintenance: "gpt-6-luna", maintenanceEffort: "high" }),
   gemini: Object.freeze({ cheap: "flash", best: "pro" }),
   copilot: Object.freeze({ cheap: null, best: null }),
 }) satisfies ModelTable;
@@ -35,16 +43,24 @@ export const AGENT_MODELS: AgentModelTable = Object.freeze({
   copilot: DEFAULT_MODELS.copilot,
 });
 
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/;
 export interface ModelSelection { role?: ModelRole; setup?: ModelSetup; models?: ModelTable; }
 export function selectModelSettings(agent: ModelAgent, selection: ModelSelection = {}): { model: string; effort?: string } {
   const { role = "best", setup = "mixed" } = selection;
   const models: ModelTable = selection.models ?? DEFAULT_MODELS;
-  if (!MODEL_AGENTS.includes(agent) || (role !== "cheap" && role !== "best") || (setup !== "mixed" && setup !== "best-only")) throw new Error("Invalid model selection.");
+  if (!MODEL_AGENTS.includes(agent) || (role !== "cheap" && role !== "best" && role !== "maintenance")
+    || (setup !== "mixed" && setup !== "best-only")) throw new Error("Invalid model selection.");
   const entry = models[agent];
+  if (role === "maintenance") {
+    // Pinned: no setup promotion and no fallback. An agent without one cannot run maintenance.
+    const model = entry?.maintenance;
+    if (typeof model !== "string" || !MODEL_NAME.test(model) || entry?.maintenanceEffort !== "high") throw new Error("Invalid model table entry.");
+    return { model, effort: entry.maintenanceEffort };
+  }
   const selectedRole = setup === "mixed" && role === "cheap" && entry?.cheap != null ? "cheap" : "best";
   const model = entry?.[selectedRole];
   if (model === null && agent === "copilot") return { model: "default" };
-  if (typeof model !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_.:/-]{0,127}$/.test(model)) throw new Error("Invalid model table entry.");
+  if (typeof model !== "string" || !MODEL_NAME.test(model)) throw new Error("Invalid model table entry.");
   return { model, effort: selectedRole === "cheap" ? entry?.cheapEffort : entry?.bestEffort };
 }
 

@@ -23,6 +23,8 @@ export function blockerLine(issue: UpgradeIssue): string {
     case "ENTRY_EXISTS": return `Your note ${issue.path.replace(/^personal\//u, "").replace(/\.md$/u, "")} already exists with other text. Remove it with mex forget, then run mex upgrade again.`;
     case "LEGACY_DUPLICATE_ENTITY_ID": return `${issue.path} repeats an entry id used in another 0.8 file. Remove the copy, then run mex upgrade again.`;
     case "LEGACY_INVALID_CONFIG": return `${issue.path} isn't valid JSON. Fix it, then run mex upgrade again.`;
+    case "CONFIG_SECRET": return `${issue.path} holds private settings. Move them out of that file before upgrade, then run mex upgrade again.`;
+    case "CONFIG_AMBIGUOUS": return `${issue.path} has duplicate or unreadable settings. Fix that file, then run mex upgrade again.`;
     case "LEGACY_UNSAFE_PATH": return `${issue.path} is a link or special file, which MEX won't follow. Replace or remove it, then run mex upgrade again.`;
     case "LEGACY_CHANGED": return `${issue.path} changed while MEX read it. Run mex upgrade again.`;
     case "LEGACY_LIMIT": return `${issue.path} is too large to read. Move large files out of .mex, then run mex upgrade again.`;
@@ -35,11 +37,12 @@ const REVIEW: Record<string, string> = {
   LEGACY_DOCUMENT_UNREADABLE: "couldn't be read as notes",
   INSTRUCTION_BLOCK_REVIEW: "its old MEX block was edited by hand; update it yourself",
   SKILL_REVIEW: "edited by hand, so it stays",
+  OBSOLETE_DOCUMENT_REVIEW: "changed from every known stock 0.8 template, so cleanup left it in place",
   CUSTOM_HOOKS_PATH: "a custom Git hooks folder; any old MEX commit hook there stays",
   WATCH_HOOK_REVIEW: "mixed with your own hook lines; remove the MEX lines yourself",
   CACHE_REVIEW: "not a plain file, so it stays",
   ENTRY_GATE_REVIEW: "didn't pass the checks for a shared note",
-  ENTRY_TEXT_CHANGED: "its note differs from what the file says; mex upgrade --diff shows how",
+  ENTRY_TEXT_CHANGED: "its note differs from what the file says. mex upgrade --diff shows how",
   RETIRED_ENTRY: "was marked wrong before, so it isn't imported again",
 };
 
@@ -61,8 +64,16 @@ function printPreview(plan: UpgradePlan, full: boolean): void {
     const kind = (c: { before: string | null; after: string | null }) => c.before === null ? "new" : c.after === null ? "removed" : "changed";
     for (const c of plan.tracked.slice(0, 15)) console.log(`  ${kind(c).padEnd(7)} ${c.path}`);
     if (plan.tracked.length > 15) console.log(`  … and ${plan.tracked.length - 15} more`);
-    if (plan.carried.length) console.log(`  It includes your uncommitted changes to ${plan.carried.length === 1 ? plan.carried[0] : `${plan.carried.length} 0.8 files`}.`);
     console.log("Every line of it: mex upgrade --diff");
+  }
+  if (plan.carried.length) {
+    list("Your uncommitted changes go onto the review branch. Check them for secrets or other sensitive fields", plan.carried, 15);
+  }
+  if (plan.local.some(change => change.path === ".mex/config.json" && change.after === null)
+    && plan.tracked.some(change => change.path === ".mex/config.json")) {
+    console.log("This checkout's untracked .mex/config.json is removed on this machine during local cleanup.");
+    console.log("The review branch gets the 0.9 config built from it.");
+    console.log("Check .mex/config.json for secrets or other sensitive fields before you share the branch.");
   }
   const here = [
     ...plan.local.map(c => `${c.after === null ? "remove" : "update"} ${c.path}`),
@@ -70,7 +81,19 @@ function printPreview(plan: UpgradePlan, full: boolean): void {
     ...plan.assets.hook ? ["remove the old MEX commit hook"] : [],
   ];
   list("On this machine", here, 6);
-  list("Left as they are, unchanged", [...new Set(plan.retained)]);
+  const skippedObsolete = new Set(plan.issues.filter(issue => issue.code === "OBSOLETE_DOCUMENT_REVIEW").map(issue => issue.path));
+  list("Left as they are, unchanged", [...new Set(plan.retained)].filter(path => !skippedObsolete.has(path)));
+  if (plan.log) {
+    console.log(`The original ${plan.log.path} stays.`);
+    if (!plan.log.complete) console.log("Some log rows could not be read, so this preview is not complete.");
+    const decisions = plan.log.kinds.decision;
+    const logOnly = plan.log.rows - decisions.personal;
+    if (decisions.personal) {
+      console.log(`${decisions.personal} logged ${decisions.personal === 1 ? "decision becomes a personal note" : "decisions become personal notes"} on this machine.`);
+      if (decisions.existing) console.log(`${decisions.existing} of ${decisions.existing === 1 ? "them is" : "them are"} already saved.`);
+    } else console.log("No logged decisions become personal notes.");
+    if (logOnly) console.log(`${logOnly} ${logOnly === 1 ? "row stays" : "rows stay"} only in the log.`);
+  }
   const blockers = plan.issues.filter(issue => issue.blocking);
   if (blockers.length) {
     console.log(`Not ready: ${blockers.length === 1 ? "one thing needs" : `${blockers.length} things need`} you first.`);
@@ -80,6 +103,11 @@ function printPreview(plan: UpgradePlan, full: boolean): void {
   const open = plan.issues.filter(issue => !issue.blocking);
   const review = [...new Set(open.filter(issue => issue.code === "ENTRY_NEEDS_REVIEW").map(issue => issue.path))];
   list("Part of these could not become notes; the files stay as they are. Save what still matters with mex note", review);
+  const retired = open.filter(issue => issue.code === "RETIRED_COMMAND").map(issue => {
+    const where = issue.line ? `${issue.path}:${issue.line}` : issue.path;
+    return issue.command ? `${where} names mex ${issue.command}` : where;
+  });
+  list("Imported notes that name removed MEX commands are withheld pending human review. They are not active", [...new Set(retired)]);
   list("Kept for you to check", open.filter(issue => REVIEW[issue.code]).map(issue => `${issue.path}: ${REVIEW[issue.code]}`));
   if (plan.ready && (plan.diff || plan.personal.length)) console.log(`To apply exactly this: mex upgrade --apply --expect ${plan.revision}\n${plan.tracked.length ? "This commits to a new branch on this machine and pushes nothing. Add --pr to push it and open a pull request." : "This changes files on this machine only and commits nothing."}`);
   else if (plan.ready && plan.upgraded) console.log("Nothing left to do here.");
@@ -92,9 +120,11 @@ export function upgradeResultText(result: {
   personal: number; local: number; commit: string | null; branch: string; files: readonly string[];
   pr?: string; carried?: readonly string[];
 }): string {
-  // Git won't merge over a local edit, even an identical one.
+  // Git won't merge over a local edit, even an identical one. Do not name a
+  // destructive checkout of those paths: a later edit can be lost, and a path
+  // can be unsafe to paste into a shell.
   const carried = result.carried?.length
-    ? `\nIt holds your uncommitted edits to ${result.carried.length === 1 ? "one 0.8 file" : `${result.carried.length} 0.8 files`}. Before you merge it into this checkout, drop the local copies: git checkout -- ${result.carried.join(" ")}`
+    ? `\nIt holds your uncommitted edits to ${result.carried.length === 1 ? "one 0.8 file" : `${result.carried.length} 0.8 files`}:\n${result.carried.map(path => `  ${path}`).join("\n")}\nCompare tracked working files with ${result.branch} (git diff ${result.branch} --) and preserve all user edits you still need. Merge only after those files match what you intend to keep. Check the carried files for secrets or other sensitive fields before you share the branch.`
     : "";
   return `Imported ${result.personal} personal entries and applied ${result.local} local changes.${result.commit ? `\nTracked changes: ${result.branch} (${result.files.length} files).\n${result.pr ?? `Review the branch; push only when ready: git push -u origin ${result.branch}`}` : ""}${carried}${result.commit ? `\n${UPGRADE_TEAM_NOTICE}` : ""}`;
 }

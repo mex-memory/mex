@@ -80,8 +80,8 @@ export function startHubNodeServer(
       if (settled) return;
       settled = true;
       const detail = error.code === "EADDRINUSE"
-        ? `Hub port ${port} is already in use.`
-        : "The local Project Hub listener could not start.";
+        ? `Port ${port} is already in use. Close the program using it, or run mex again to pick another port.`
+        : "MEX could not start its local server.";
       reject(new Error(detail, { cause: error }));
     };
     server.once("error", onStartupError);

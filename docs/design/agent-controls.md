@@ -7,7 +7,7 @@ Go-owned `hooks.db`. There is no schema migration or third database.
 
 | Scope | Off | Undo | Effect |
 | --- | --- | --- | --- |
-| Current agent session | Type exactly `mex pause` in the agent chat | Type exactly `mex resume` | Holds MEX delivery, capture and hook-triggered index/background work for that session |
+| Current agent session | Type exactly `mex pause` in the agent chat, or run `mex pause [--session id]` in a terminal | Type exactly `mex resume`, or run `mex resume [--session id]` | Holds MEX delivery, capture and hook-triggered index/background work for that session |
 | Registered checkout | `mex off`, optionally `--for 2h` | `mex on`, or expiry | Holds that checkout's hook work; does not alter shared rule files |
 | Everywhere | `mex off --all` | `mex on --all` | Holds hook work and automatic background batches |
 | Current terminal | `MEX_OFF=1` | Unset the variable | Native/Node hooks exit before reading stdin or resolving storage; no automatic background start |
@@ -18,6 +18,39 @@ Repo and global commands accept `--json` and report the saved choice. An on or
 resume action changes only its own scope. A broader off remains in effect;
 the confirmation says so. Existing shared rule files can still be loaded by
 the agent independently. MEX never changes another hook's settings.
+
+The typed confirmations are one person line each: `MEX · Paused for this
+session · type mex resume to turn MEX back on`, `MEX · Resumed for this
+session · type mex what to see more`. When a repo or global off still holds,
+the line says so and ends with the command that clears it (`run mex on in a
+terminal` or `run mex on --all in a terminal`).
+
+Every person line ends in a next step that says where to type it. `mex what`,
+`mex pause`, `mex resume` and `mex note` are answered inside the agent, so the
+step says "type"; every other command runs in a terminal (`run mex doctor in a
+terminal`). One helper words the step (`record.NextStep`); when a row would
+pass 120 bytes, the title is shortened, never the step.
+
+### Pausing from a terminal
+
+`mex pause` and `mex resume` in a terminal write through the same Go record
+call as the typed controls (`sessions.paused` plus the `hook-paused` marker),
+through `mex-hook --session-pause` with `{"cwd","session","paused"}` on
+stdin. Without `--session`, they pick from this checkout's sessions in the
+hooks record and the heartbeat files:
+
+- `mex pause` acts on the most recently active session that hasn't ended
+  and whose hooks ran in the last 24 hours. If that one is already paused,
+  it says so and changes nothing.
+- `mex resume` acts on the most recently paused session. A paused session's
+  hooks stop running, so its heartbeat goes quiet; it is found by its pause.
+
+Both name the agent, the session and when it was last active. With no session
+to act on, an unregistered folder, or a write that fails, they say so, change
+nothing and exit 1. `--json` prints `ok`, `action`, `session`, `agent`,
+`lastSeen`, `changed`, `paused`, `repoOff`, `globalOff` and `message`.
+Agents whose hooks can't consume a typed prompt (Copilot, Devin, Kiro,
+OpenCode) have only this terminal control.
 
 Durations are positive numbers followed by `m`, `h` or `d` (for example `30m`,
 `2h`, `0.5d`). A malformed duration is rejected before opening storage.
@@ -38,14 +71,58 @@ and `KindSupport.ConsumePrompt`. Only prompt events support it. Both current
 profiles render it as exit-zero JSON:
 
 ```json
-{"decision":"block","reason":"MEX is paused for this session. Type `mex resume` to resume."}
+{"decision":"block","reason":"MEX · Paused for this session · type mex resume to turn MEX back on"}
 ```
 
-The reason is a confirmation for the person. No model context is attached.
-Tool/stop deny semantics are unchanged. Longer requests, quoted commands,
-case variants and subagent prompts are passed through. The handler requires
+The reason is a confirmation for the person: every host shows it and the
+consumed prompt never reaches the model. No model context is attached.
+Tool/stop deny semantics are unchanged. `mex pause`, `mex resume` and
+`mex what` all match the same way: the whole prompt, ignoring case and the
+spaces or newline around it (the Codex app and Codex in VS Code end a typed
+line with a newline). Longer requests, quoted commands and subagent prompts
+are passed through. The handler requires
 a nonempty session ID and a successful durable state/mirror write before
 consuming a prompt. Failure allows the agent to continue normally.
+
+Claude Code in VS Code puts one `<browser_instruction>…</browser_instruction>`
+block of its own (about 4 KB) before the first prompt of a session. The
+Claude Code adapter removes that one block when it reads the prompt, and only
+when it is closed within 16 KiB at the very start. Every reader of the prompt
+then sees what the person typed: session controls, `mex what`, `mex note:`,
+the rule quote, ranking and capture. Any other text, a second block, or an
+unclosed or oversized block is left as it came, so it is never a control.
+
+Claude Code also writes some prompts itself and sends them like the person's.
+The adapter marks these not typed, by how the prompt starts: it is the host's or
+an agent's text, so it is never quoted back as what the person said, never a
+control, never a prompt moment, and capture records it as pasted. The shapes,
+taken from real sessions' prompts:
+
+- a background task's result: a `<task-notification>` block naming the task;
+- a subagent's hand-back, or another session's message: an `<agent-message>`
+  or `<cross-session-message>` block, its opening tag alone on the first line.
+  The transcript puts the line `Another Claude session sent a message:` before
+  it, but the prompt the hook gets (2.1.340) starts at the block, so both forms
+  count;
+- `[Cross-session idle notice]` with the host's "This is an automated notice";
+- the turn that resumes work after a usage limit resets ("Your … usage limit
+  has reset. Continue the task you were working on when the limit was reached").
+
+Only the start of the prompt is checked, so a person who quotes one of these
+mid-prompt is still the person speaking. Codex's own injected text (its
+environment and instruction blocks, and the prompt a Stop hook continues with)
+never reaches its prompt hook: a probe saw no UserPromptSubmit for a Stop
+continuation. No subagent hand-back prompt is known for Codex.
+
+The Codex app starts a hidden thread of its own when a project opens: it asks
+the model for suggestions, and runs a full turn with tools and every hook. Its
+events have no `transcript_path` and `permission_mode` `bypassPermissions`;
+every thread a person starts, on any surface, has a transcript path. The Codex
+adapter skips every event with both marks: an empty reply, and nothing
+recorded (no session, journal, brief or send-back). Only the anonymous hook
+call count sees it. Should that thread ever get a rollout, its prompt (it
+starts `# Overview` then `Generate 0 to 3 hyperpersonalized suggestions`) is
+still marked not typed.
 
 Both current agent payloads omit typed/pasted provenance. The adapters mark
 prompts typed, so an exact pasted control is indistinguishable from an exact

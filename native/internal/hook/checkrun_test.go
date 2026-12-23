@@ -82,3 +82,43 @@ func TestCheckRunStoredEvaluate(t *testing.T) {
 		t.Fatalf("unopenable store: exit %d: %s", code, out)
 	}
 }
+
+func TestCheckRunIncrementalTracksInputsButExplicitChecksAlwaysRun(t *testing.T) {
+	root, home, records := t.TempDir(), t.TempDir(), t.TempDir()
+	dir := filepath.Join(home, "projects", "p", "notes")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const note = `---
+mex: {"id":"mx_config1","kind":"fact","scope":["config.json"],"source":{"type":"docs","ref":"config.json"},"evidence":"docs","one_line":"Use port 3000.","checks":[{"kind":"key","role":"complete","target":{"file":"config.json","pointer":"/port"},"saw":{"value":3000},"files":{}}],"status":"active","created":"2026-11-14"}
+---
+Use port 3000.
+`
+	if err := os.WriteFile(filepath.Join(dir, "mx_config1.md"), []byte(note), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	write := func(data string) {
+		if err := os.WriteFile(filepath.Join(root, "config.json"), []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run := func(incremental bool, want string, reused int) {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"action": "evaluate", "checkout": root, "project_id": "p", "mex_home": home, "record_directory": records, "store": true, "incremental": incremental})
+		var out bytes.Buffer
+		var reply struct {
+			Stored bool
+			Reused int
+			Counts map[string]int
+		}
+		if code := checkRun(bytes.NewReader(body), &out); code != 0 || json.Unmarshal(out.Bytes(), &reply) != nil || !reply.Stored || reply.Reused != reused || reply.Counts[want] != 1 {
+			t.Fatalf("incremental=%v, want %s, reused=%d: %s", incremental, want, reused, out.String())
+		}
+	}
+	write(`{"port":3000}`)
+	run(true, "held", 0)
+	run(true, "held", 1)
+	run(false, "held", 0)
+	write(`{"port":4000}`)
+	run(true, "broken", 0)
+}

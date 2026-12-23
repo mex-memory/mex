@@ -2,6 +2,7 @@ package hook
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -90,6 +91,16 @@ func TestDeliveryThroughTheHook(t *testing.T) {
 	_, out := run(t, []string{"claude-code", "PostToolBatch"}, bytes.NewReader(batch("s1")), env)
 	if !strings.Contains(out, "formatted on commit") || !strings.Contains(out, `"additionalContext":"[mex `) {
 		t.Fatalf("no delivery: %s", out)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(h.mex, "hooks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var samples int
+	err = db.QueryRow("SELECT sum(calls) FROM hook_speed WHERE project_id=?", projectID).Scan(&samples)
+	db.Close()
+	if err != nil || samples != 1 {
+		t.Fatalf("the read recorded %d speed samples: %v", samples, err)
 	}
 	_, out = run(t, []string{"claude-code", "PostToolBatch"}, bytes.NewReader(batch("s1")), env)
 	assertEmptyReply(t, 0, out)

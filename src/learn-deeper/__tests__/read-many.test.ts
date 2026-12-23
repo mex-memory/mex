@@ -109,6 +109,39 @@ it("streams a tree larger than the old output limit without checking its files o
   await expect(PinnedTree.open(root, "0".repeat(40))).resolves.toBeUndefined();
 }, 20_000);
 
+it("continues beyond 2,000 first-parent commits and resumes a byte-truncated page at its first unread commit", async () => {
+  const sha = (value: number) => value.toString(16).padStart(40, "0");
+  const row = (n: number) => ["", sha(n), "1700000000", sha(n + 1), n >= 2001 ? "Fix regression caused by earlier work" : "Update",
+    "", "\nsrc/app.ts", ""].join("\0");
+  const history = vi.spyOn(gitReads, "historyPrefix")
+    .mockResolvedValueOnce({ truncated: false, text: Array.from({ length: 2_000 }, (_, i) => row(i + 1)).join("") })
+    .mockResolvedValueOnce({ truncated: true, text: row(2_001) + row(2_002).slice(0, -5) })
+    .mockResolvedValueOnce({ truncated: false, text: row(2_002) });
+  try {
+    const head = sha(1);
+    const tree = new PinnedTree(root, head, new Map());
+    const gaps = new Gaps();
+    const options = { checkout: root, head, since: "2020-01-01T00:00:00.000Z", until: "2027-01-01T00:00:00.000Z" } as HarvestOptions;
+    const inventory = await localInventory(options, head, tree, gaps);
+    expect(history.mock.calls.map(([, args]) => args.at(-2))).toEqual([head, sha(2_001), sha(2_002)]);
+    expect(inventory.local.cause.map(point => point.id)).toEqual([sha(2_002), sha(2_001)]);
+    expect(gaps.list()).toEqual([]);
+  } finally { history.mockRestore(); }
+});
+
+it("stops pagination promptly if a history read was cancelled", async () => {
+  const stop = new AbortController();
+  const history = vi.spyOn(gitReads, "historyPrefix").mockImplementationOnce(async () => { stop.abort(); return undefined; });
+  try {
+    const head = "a".repeat(40);
+    const tree = new PinnedTree(root, head, new Map());
+    const options = { checkout: root, head, since: "2020-01-01T00:00:00.000Z", until: "2027-01-01T00:00:00.000Z" } as HarvestOptions;
+    await expect(localInventory(options, head, tree, new Gaps(), stop.signal)).rejects.toBeInstanceOf(Stopped);
+    expect(history).toHaveBeenCalledTimes(1);
+    expect(history.mock.calls[0]?.[4]).toBe(stop.signal);
+  } finally { history.mockRestore(); }
+});
+
 it("uses complete local commits when the Git history sample exceeds its byte limit", async () => {
   const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
   const log = await gitReads.historyPrefix(root, ["log", "-1", "--format=%H%n%H", head], 50, 10_000);
@@ -127,5 +160,6 @@ it("uses complete local commits when the Git history sample exceeds its byte lim
     const inventory = await localInventory(options, head, tree, gaps);
     expect(inventory.local.cause.map(point => point.id)).toEqual([complete]);
     expect([...gaps.messages]).toEqual(["Local history was limited to the newest commit."]);
+    expect(history).toHaveBeenCalledTimes(2); // A repeated page must not loop or duplicate the record.
   } finally { history.mockRestore(); }
 });

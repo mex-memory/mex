@@ -182,7 +182,9 @@ func TestLedgerSessionMetricsUpgradeAndRetry(t *testing.T) {
 	if held, err := hooks.EnrollLedgerTrial(control, trial, true); err != nil || !held {
 		t.Fatal(held, err)
 	}
-	if held, err := ReadLedgerHoldout(location.Hooks, control.SessionID, control.Agent, trial); err != nil || !held {
+	// This checks a cold reader's upgrade semantics. A separate SQLite
+	// connection can take longer than the hook deadline on a loaded host.
+	if held, err := readLedgerHoldoutFile(location.Hooks, control.SessionID, control.Agent, trial, testBudget.reader); err != nil || !held {
 		t.Fatal(held, err)
 	}
 	if saved, err := hooks.SettleLedger(control, end, profile, nil, &metrics, trial); err != nil || !saved {

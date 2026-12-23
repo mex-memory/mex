@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { isLearnedEntry, serializeEntry, validateEntry, type EntryCheck, type KnowledgeEntry } from "../knowledge/entry.js";
+import { CheckSchema, isLearnedEntry, serializeEntry, validateEntry, type EntryCheck, type KnowledgeEntry } from "../knowledge/entry.js";
 import { assertNoSecrets, hasSecret } from "../knowledge/gates.js";
 import type { ModelResult } from "../model-runner/index.js";
 import { JUDGE_LIMITS, hash, readSource, type Candidate, type Evidence } from "./evidence.js";
@@ -25,7 +25,7 @@ export type JudgeAnswer = z.infer<typeof Answer>;
 type RewriteAnswer = Extract<JudgeAnswer, { result: "rewritten" }>;
 type CheckRequest = z.infer<typeof CheckRequest>;
 export interface Recording { checks?: EntryCheck[]; errors: Array<{ index: number; reason: string }> }
-export type JudgeReason = "accepted" | "model-abstained" | "complete-check-conflict" | "checks-rejected" | "unsafe-rewrite"
+export type JudgeReason = "accepted" | "model-abstained" | "complete-check-conflict" | "missing-direct-call" | "checks-rejected" | "unsafe-rewrite"
   | "evidence-unavailable" | "rewrite-invalid" | "inputs-changed" | "repair-cancelled" | "repair-unavailable" | "repair-invalid" | "repair-rejected" | "repaired" | "reply-invalid" | "response-discarded";
 export interface JudgeDiagnostic {
   id: string; phase: "evidence" | "answer" | "repair" | "publication"; model_answer: JudgeAnswer["result"] | "invalid" | "not-called";
@@ -66,23 +66,34 @@ function withObservedFiles(check: EntryCheck, paths: readonly string[] | undefin
 
 export function rebaselineFailedCheck(check: EntryCheck, result: { status: string; now?: unknown; files_changed?: string[] } | undefined, inputs?: Record<string, string>): EntryCheck {
   if (result?.status !== "fail") return check;
-  if (check.kind === "pattern" && typeof result.now === "number" && Number.isSafeInteger(result.now) && result.now >= 0) {
-    return withObservedFiles({ ...check, saw: { count: result.now } }, result.files_changed, inputs);
-  }
-  if (typeof result.now === "string" && check.kind === "quote") {
-    return withObservedFiles({ ...check, target: { ...check.target, exact: result.now } }, result.files_changed, inputs);
-  }
-  if (typeof result.now === "string" && check.kind === "source" && "url" in check.target) {
-    return withObservedFiles({ ...check, saw: { hash: result.now } }, result.files_changed, inputs);
-  }
-  return withObservedFiles(check, result.files_changed, inputs);
+  const now = result.now;
+  // Expiry, missing targets and failing fixtures require a new claim or
+  // proof. Moving a baseline cannot make them hold.
+  if (check.kind === "pattern" && check.target.expect === "present" && now === 0) return check;
+  const proposed = check.kind === "quote" && typeof now === "string"
+    ? { ...check, target: { ...check.target, exact: now }, saw: { hash: hash(now) } }
+    : check.kind === "section" || check.kind === "source" ? { ...check, saw: { hash: now } }
+    : check.kind === "symbol" ? { ...check, saw: { fingerprint: now } }
+    : check.kind === "pattern" || check.kind === "relation" || check.kind === "scope" ? { ...check, saw: { count: now } }
+    : check.kind === "value" || check.kind === "key" ? { ...check, saw: { value: now } }
+    : check.kind === "command" && !check.target.checkScript && now === true ? { ...check, saw: { exists: true } }
+    : undefined;
+  const parsed = CheckSchema.safeParse(proposed);
+  return parsed.success ? withObservedFiles(parsed.data, result.files_changed, inputs) : check;
 }
 
 function renewAfterConfirmation(candidate: Candidate): KnowledgeEntry | undefined {
   const { entry } = candidate;
   if (!isLearnedEntry(entry.mex) || !candidate.checks.some(c => c.status === "fail")) return undefined;
-  const observations = new Map(candidate.checks.map(result => [result.index, result]));
-  const checks = entry.mex.checks.map((check, index): EntryCheck => rebaselineFailedCheck(check, observations.get(index), candidate.inputs));
+  const checks = [...entry.mex.checks];
+  for (const observation of candidate.checks) {
+    if (observation.status !== "fail") continue;
+    const check = checks[observation.index];
+    if (!check) return undefined;
+    const renewed = rebaselineFailedCheck(check, observation, candidate.inputs);
+    if (renewed === check) return undefined;
+    checks[observation.index] = renewed;
+  }
   try {
     const renewed = validateEntry({ ...entry, mex: { ...entry.mex, checks } });
     assertNoSecrets(renewed);
@@ -146,10 +157,15 @@ export async function resolveAnswers(answers: JudgeAnswer[], context: ReplyConte
     const candidate = context.batch.find(c => c.item.id === answer.id)!;
     let attempt: Attempt;
     if (answer.result === "rewritten") attempt = await recordRewrite(context, candidate, answer);
+    else if (answer.result === "still-true" && candidate.checks.some(c => c.missing_direct_call)) {
+      attempt = { value: { id: answer.id, result: "cannot-tell", reason: "missing-direct-call" } };
+    }
     else if (answer.result === "still-true" && candidate.item.verdict === "broken") attempt = { value: { id: answer.id, result: "cannot-tell", reason: "complete-check-conflict" } };
     else {
       const rewrite = answer.result === "still-true" ? renewAfterConfirmation(candidate) : undefined;
-      attempt = { value: { id: answer.id, result: answer.result,
+      if (answer.result === "still-true" && !rewrite && isLearnedEntry(candidate.entry.mex) && candidate.checks.some(check => check.status === "fail")) {
+        attempt = { value: { id: answer.id, result: "cannot-tell", reason: "checks-rejected" } };
+      } else attempt = { value: { id: answer.id, result: answer.result,
         reason: answer.result === "cannot-tell" ? "model-abstained" : "accepted", ...(rewrite ? { rewrite } : {}) } };
     }
     resolved.set(answer.id, attempt.value);

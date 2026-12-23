@@ -9,28 +9,12 @@ on:
       - '.claude/skills/mex-statechart/**'
       - '.agents/skills/mex-statechart/**'
       - 'packages/hub-contracts/src/statechart.ts'
-      - 'packages/hub-web/src/pages/DiagramsPage.tsx'
-      - 'packages/hub-web/src/components/StatechartCanvas*'
-      - 'packages/hub-web/src/lib/statechart-graph*'
-      - 'packages/hub-web/src/api/diagrams-client*'
-      - 'packages/hub-web/src/api/client.ts'
-      - 'packages/hub-web/src/app/App*'
-      - 'packages/hub-web/src/app/diagrams-page*'
-      - 'packages/hub-web/src/app/navigation.ts'
-      - 'packages/hub-web/src/dev/diagram-fixtures.ts'
-      - 'packages/hub-web/src/dev/fixture-api.ts'
-      - 'packages/hub-web/src/styles/diagrams.module.css'
-      - 'packages/hub-web/src/styles/statechart-graph.module.css'
       - 'packages/hub-web/src/styles/global.css'
       - 'packages/hub-web/vite.config.ts'
       - 'packages/hub-web/package.json'
       - 'packages/hub-contracts/package.json'
       - 'tsconfig.json'
       - 'packages/hub-web/scripts/**'
-      - 'src/hub/app.ts'
-      - 'src/hub/services.ts'
-      - 'test/hub-diagrams-integration.test.ts'
-      - 'test/hub-e2e/diagrams*.spec.ts'
       - 'scripts/statechart-*.mjs'
       - 'tsup.config.ts'
       - 'vitest.statechart.config.ts'
@@ -44,13 +28,13 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   checker:
-    # Apple silicon (macos-15); route to macos-15-intel if arm64 capacity runs short.
+    # macOS 15 arm64 hosted runners failed to acquire; CI uses macos-15-intel.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        os: [ubuntu-24.04, macos-15-intel, windows-2022]
     steps:
       - uses: actions/checkout@v5
       # RUNNER_TEMP is on the fast D: disk; the default temporary folder is on C:.

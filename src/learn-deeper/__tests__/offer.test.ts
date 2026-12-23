@@ -28,6 +28,7 @@ import { TerminalBlock } from "../../repo-start/select.js";
 import * as record from "../../record/index.js";
 import { CURSOR_KEY } from "../pipeline.js";
 import { SCHEDULE } from "../weekly-schedule.js";
+import { recentInput, recentReservation } from "../recent-decisions.js";
 
 let root: string, projectId: string, base: string;
 
@@ -53,7 +54,7 @@ beforeEach(() => {
   git("init", "-qb", "main");
   writeFileSync(join(root, "CONTRIBUTING.md"), "# Development\n\nYou must run tests before releasing.\n");
   git("add", "CONTRIBUTING.md");
-  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Add contributor guide");
+  commitFixture("Add contributor guide");
   const writer = openRecord({ isNetwork: () => false, projectPath: root });
   try {
     const checkout = setCheckoutEnabled(writer, root, true);
@@ -74,12 +75,44 @@ function git(...args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
+function commitFixture(message: string, ...options: string[]): void {
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", ...options, "-qm", message);
+}
+
 it("names a failed tree listing after Git resolves the revision", async () => {
   vi.spyOn(PinnedTree, "open").mockResolvedValue(undefined);
   const lines: string[] = [];
   await offerLearning({ root, projectId, dryRun: true, interactive: false, write: line => lines.push(line),
     remote: { ok: true, repo: { host: "github.com", slug: "example/project" } } });
   expect(lines).toEqual(["Deep analysis later: Git couldn't list the files in the current revision."]);
+});
+
+it("refuses a backdated learning window before reading a newer checkout", async () => {
+  const write = vi.fn();
+  const open = vi.spyOn(PinnedTree, "open");
+  const remote = { ok: true, repo: { host: "github.com" as const, slug: "example/project" } };
+  const now = Date.now();
+  try {
+    vi.setSystemTime(now - 24 * 60 * 60_000);
+    await offerLearning({ root, projectId, dryRun: true, interactive: false, write, remote });
+  } finally { vi.useRealTimers(); }
+  expect(write.mock.calls.flat()).toEqual([
+    "Deep analysis later: the current Git commit is newer than the learning window. Use a checkout from within the window.",
+  ]);
+  expect(open).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  assertNoLearningSaved();
+});
+
+it("opens a checkout during a normal run even if the commit date is ahead of the clock", async () => {
+  vi.stubEnv("GIT_COMMITTER_DATE", new Date(Date.now() + 24 * 60 * 60_000).toISOString());
+  commitFixture("Record the next release", "--allow-empty");
+  const open = vi.spyOn(PinnedTree, "open").mockResolvedValue(undefined);
+  const write = vi.fn();
+  await offerLearning({ root, projectId, dryRun: true, interactive: false, write,
+    remote: { ok: true, repo: { host: "github.com", slug: "example/project" } } });
+  expect(open).toHaveBeenCalledWith(root, git("rev-parse", "HEAD").trim());
+  expect(write.mock.calls.flat()).toEqual(["Deep analysis later: Git couldn't list the files in the current revision."]);
 });
 
 function assertNoLearningSaved(): void {
@@ -94,7 +127,7 @@ function assertNoLearningSaved(): void {
   expect(background.ensureBackground).not.toHaveBeenCalled();
 }
 
-it("prints the normal estimate and measured source counts through the non-interactive CLI", async () => {
+it("prints measured source counts without estimates through the non-interactive CLI", async () => {
   git("remote", "add", "origin", "https://github.com/example/memory.git");
   const writer = openRecord();
   try { writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, "learning.deep.issues", "true"); }
@@ -127,13 +160,13 @@ it("prints the normal estimate and measured source counts through the non-intera
   expect(quote[0]).toContain("MEX read 5 pull requests with comments or descriptions from people.");
   expect(quote[0]).toContain("MEX also checked 1 contributor doc and 10 closed issues.");
   expect(quote[0]).not.toContain("newest");
-  expect(details.join("\n")).not.toMatch(/Usage:|tokens of your plan|token ceiling|% of your recorded/u);
+  expect(details.join("\n")).not.toMatch(/Usage:|tokens?|ceiling|estimat|% of your recorded/iu);
   // The fixture's pull requests now carry a reviewer's comment, so the census counts them too.
   expect(details.some(line => line.startsWith("What it found: "))).toBe(true);
   expect(details).toContain("Agent: Codex · uses your ChatGPT plan");
   expect(details.join("\n")).not.toMatch(/Source gap|Opus|Haiku|gpt-/u);
   expect(details).toContain("What it reads: 5 pull requests (reviews, discussions, descriptions), 1 contributor doc, 10 closed issues · last 18 months");
-  expect(details.some(line => line.startsWith("Time:"))).toBe(true);
+  expect(details.some(line => line.startsWith("Time:"))).toBe(false);
   expect(details.some(line => line.startsWith("Afterwards:"))).toBe(false);
   expect(details.join("\n")).not.toMatch(/7–14 days|--no-weekly/u);
   expect(details.some(line => line.startsWith("Stop it:"))).toBe(true);
@@ -147,18 +180,15 @@ it("prints the normal estimate and measured source counts through the non-intera
   } finally { process.chdir(original); }
   const preview = log.mock.calls.flat();
   expect(preview).toEqual([
-    "Deep analysis dry run. Read review history and local Git history. Spent no tokens.",
+    "Deep analysis dry run. Read review history and local Git history. No model calls were made.",
     "We found maintainer expectations in pull request discussions.",
-    expect.stringMatching(/^Estimate [\d,]+ tokens · ceiling [\d,]+ tokens\.$/u),
     "Counted 5 merged or closed pull requests, 0 reverts and past fixes, and 1 doc or decision record.",
     "Counted 10 closed issues for the issues trial.",
     "Read 5 pull requests with comments or descriptions from people.",
     "What MEX left out",
     "  Couldn't check  who closed some changes",
   ]);
-  const amounts = [...String(preview.find(line => String(line).startsWith("Estimate "))).matchAll(/\d[\d,]+/gu)].map(match => Number(match[0].replaceAll(",", "")));
-  expect(amounts[0]).toBeGreaterThan(0);
-  expect(amounts[1]).toBeGreaterThan(Math.floor(1.5 * amounts[0]!));
+  expect(preview.join("\n")).not.toMatch(/tokens?|ceiling|estimate|about [\d,]+ min/iu);
   expect(fetch.mock.calls.length).toBeGreaterThan(4);
   expect(launcher.writeLauncher).not.toHaveBeenCalled();
   assertNoLearningSaved();
@@ -204,10 +234,9 @@ it("reports the same source gap in the offer and preview, even without a local r
   const plain = lines.map(line => stripVTControlCharacters(line));
   const gapRow = `  ${"Not read".padEnd(16)}GitLab merge requests`;
   expect(plain).toEqual([
-    "Deep analysis dry run. Read local Git history. Spent no tokens.",
-    "The estimate assumes Codex because no supported model runner is installed.",
+    "Deep analysis dry run. Read local Git history. No model calls were made.",
+    "Install Codex or Claude Code to start analysis.",
     expect.stringMatching(/^(We found|Most of)/u),
-    expect.stringMatching(/^Estimate [\d,]+ tokens · ceiling [\d,]+ tokens\.$/u),
     "GitLab merge requests aren't read in this version.",
     "Counted 0 reverts and past fixes, and 1 doc or decision record.",
     "What MEX left out",
@@ -261,7 +290,7 @@ it("prints an unmapped gap under Other and the dry run still finishes", async ()
   const lines = write.mock.calls.flat().map(String);
   const plain = lines.map(line => stripVTControlCharacters(line));
   const other = `  ${"Other".padEnd(16)}${unknown}`;
-  expect(plain).toContain("Deep analysis dry run. Read local Git history. Spent no tokens.");
+  expect(plain).toContain("Deep analysis dry run. Read local Git history. No model calls were made.");
   expect(plain).toContain(`  ${"Not read".padEnd(16)}GitLab merge requests`);
   expect(plain.join("\n")).not.toContain("GitHub");
   expect(plain.join("\n")).not.toContain("0 pull requests");
@@ -420,7 +449,7 @@ it("says the skip is only for now when it cannot be saved", async () => {
   assertNoLearningSaved();
 });
 
-it("prints no token estimate when there is nothing to learn, and still previews one", async () => {
+it("omits estimates from the offer and dry run when there is nothing to learn", async () => {
   git("rm", "-q", "CONTRIBUTING.md");
   git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Remove the guide");
   git("remote", "add", "origin", "https://github.com/example/memory.git");
@@ -434,7 +463,7 @@ it("prints no token estimate when there is nothing to learn, and still previews 
   expect(text).not.toMatch(/Estimate |ceiling|tokens of your plan|% of your/u);
   const preview = vi.fn();
   await offerLearning({ root, projectId, write: preview, interactive: false, dryRun: true, explicit: true });
-  expect(preview.mock.calls.flat().join("\n")).toMatch(/Estimate [\d,]+ tokens · ceiling [\d,]+ tokens\./u);
+  expect(preview.mock.calls.flat().join("\n")).not.toMatch(/tokens?|ceiling|estimate/iu);
   assertNoLearningSaved();
 });
 
@@ -580,6 +609,79 @@ it("prints the counting line once on a plain screen and does not redraw it", asy
   expect(lines[0]).not.toMatch(/\r|\x1b/u);
 }, 20_000);
 
+it.each(["prompt", "pull", "adr", "revert", "doc", "header", "expired"] as const)(
+  "checks recent decisions when there are no triage or doc batches (%s)", async kind => {
+    git("rm", "-q", "CONTRIBUTING.md");
+    commitFixture("Remove the guide");
+    git("remote", "add", "origin", "https://github.com/example/memory.git");
+    stubGithub({ merged: 0, closed: 0 });
+    vi.mocked(agents.detectAgents).mockReturnValue([
+      listedAgent("claude-code", "Claude Code", 4),
+      listedAgent("codex", "Codex", 1),
+    ]);
+    const at = new Date(Date.now() - 86_400_000).toISOString();
+    const point = { id: "7", at };
+    const cursor: harvest.HarvestCursor = { sources: {} };
+    if (kind === "prompt" || kind === "header") {
+      cursor.recentPulls = [{ source: "merged", point, title: "Keep the wire format stable", paths: ["src/api.ts"],
+        texts: kind === "header" ? [] : [{ at, cite: true, text: "Preserve the old field name because clients still depend on it." }] }];
+    } else if (kind === "pull" || kind === "expired") {
+      cursor.recentRefs = [{ source: "merged", point: kind === "pull" ? point : { id: "7", at: "2000-01-01T00:00:00.000Z" } }];
+    } else cursor.recentLocal = [{ source: kind, point: { at, id: kind === "revert" ? "a".repeat(40) : "guide.md" } }];
+    // Simulate the recent lane of a completed read, retaining real census and pricing.
+    const preview = harvest.previewHarvest;
+    vi.spyOn(harvest, "previewHarvest").mockImplementation((plan, deps, _, capture) => preview(plan, deps, cursor, capture));
+    const keys = ["down", "enter", "enter"];
+    const read = vi.fn(async () => keys.shift() ?? "quit");
+    const write = vi.fn();
+    await offerLearning({ root, projectId, write, interactive: true, explicit: true, screenWrite: () => {}, read });
+    const reader = openRecordReadOnly()!;
+    try {
+      const job = reader.get<JobRow>("SELECT * FROM jobs WHERE kind=?", LEARN_KIND);
+      if (kind === "header" || kind === "expired" || kind === "doc") {
+        expect(read).not.toHaveBeenCalled();
+        expect(job).toBeUndefined();
+        expect(write.mock.calls.flat().join("\n")).toContain("no sources");
+        return;
+      }
+      expect(job, write.mock.calls.flat().join("\n")).toBeDefined();
+      const plan = Plan.parse(JSON.parse(job!.params));
+      const prompt = recentInput(cursor.recentPulls ?? [], [], plan.until, true, true, true).prompt;
+      expect(Boolean(prompt)).toBe(kind === "prompt");
+      const reserve = recentReservation("codex", prompt || undefined);
+      expect(plan).toMatchObject({ agent: "codex", estimate: reserve.estimate,
+        harvest: { ...reserve, agent: "codex", census: { triageBatches: 0, docBatches: 0 } } });
+    } finally { reader.close(); }
+  }, 30_000,
+);
+
+it("retains the recent-decision allowance when switching agents during a deferred read", async () => {
+  addRemote();
+  vi.mocked(agents.detectAgents).mockReturnValue([
+    listedAgent("claude-code", "Claude Code", 4),
+    listedAgent("codex", "Codex", 1),
+  ]);
+  const controller = new AbortController();
+  const reviewRun: ReviewRun = {
+    window: reviewWindow(), signal: controller.signal, stop: () => controller.abort(),
+    progress: { access: { source: { host: "github.com", slug: "example/memory" }, visibility: "public" },
+      listed: 9000, total: 5000, done: 500 },
+    result: new Promise<never>(() => {}),
+  };
+  const keys = ["down", "enter", "enter"];
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true,
+    screenWrite: () => {}, read: async () => keys.shift() ?? "quit", reviewRun });
+  const reader = openRecordReadOnly()!;
+  try {
+    const job = reader.get<JobRow>("SELECT * FROM jobs WHERE kind=?", LEARN_KIND)!;
+    const reserve = recentReservation("codex");
+    const params = JSON.parse(job.params);
+    expect(params).toMatchObject({ agent: "codex", ceiling: "unlimited",
+      harvest: { agent: "codex", budget: "unlimited", estimate: params.estimate } });
+    expect(params.estimate).toBeGreaterThanOrEqual(reserve.estimate);
+  } finally { reader.close(); }
+}, 30_000);
+
 it("hands a long read to the analysis: the agent list shows at once and the job finishes the read", async () => {
   addRemote();
   writeFileSync(join(root, "AGENTS.md"), "# Agent\n\nYou must run the tests.\n");
@@ -604,13 +706,51 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
     const job = reader.get<JobRow>("SELECT * FROM jobs ORDER BY rowid DESC LIMIT 1")!;
     const params = JSON.parse(job.params) as { reviewRead?: boolean; source?: { slug?: string }; estimate?: number; harvest?: { census?: { agentFiles?: number } } };
     expect(params).toMatchObject({ reviewRead: true, source: { slug: "example/memory" } });
-    // The deferred offer keeps the fixed budget. It does not scan the tree for a quote it throws away.
-    expect(params.estimate).toBe(960_000);
+    expect(params).toMatchObject({ ceiling: "unlimited", harvest: { budget: "unlimited" } });
+    expect(params.estimate).toBeGreaterThanOrEqual(recentReservation("codex").estimate);
     expect(params.harvest?.census?.agentFiles).toBe(0);
     const seeded = readActivity({}, job.id)!;
     expect(seeded.startedAt).toBe(job.created_at);
     expect(seeded.review).toMatchObject({ done: 500, total: 5000 });
   } finally { reader.close(); }
+}, 30_000);
+
+it.each([false, true])("retains the approved scope when a deferred read switches from upstream to a fork (legacy=%s)", async legacy => {
+  addRemote();
+  const stop = new AbortController();
+  const reviewRun: ReviewRun = {
+    window: reviewWindow(), signal: stop.signal, stop: () => stop.abort(),
+    progress: { access: { source: { host: "github.com", slug: "upstream/memory" }, visibility: "public" }, listed: 9000, total: 5000, done: 0 },
+    result: new Promise<never>(() => {}),
+  };
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true, reviewRun });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  expect(plan.source.slug).toBe("upstream/memory");
+  expect(plan).toMatchObject({ ceiling: "unlimited", harvest: { budget: "unlimited" } });
+  if (legacy) {
+    // The same deferred job, approved before the upgrade with numeric limits.
+    plan.ceiling = 180_000;
+    plan.harvest.budget = 120_000;
+    writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(JSON.stringify(plan), job.id);
+  }
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+    githubReadFixture(String(input), init) ?? Response.json({ data: {} })));
+  registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
+  try {
+    for (let step = 0; step < 50 && !JSON.parse(saved().checkpoint ?? "{}").prepared; step++) {
+      expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+      expect(saved().state).not.toBe("done with gaps");
+    }
+    expect(JSON.parse(saved().checkpoint!).prepared).toMatchObject({
+      source: { slug: "example/memory" }, ceiling: plan.ceiling, harvest: { budget: plan.harvest.budget },
+    });
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
 }, 30_000);
 
 it("renders saved review counts while the worker is still reading", async () => {
@@ -637,9 +777,10 @@ it("renders saved review counts while the worker is still reading", async () => 
   registerJobKind(createLearnKind({ model }));
   try {
     // Where one batch ends depends on machine speed now that sorting starts while reading continues.
-    // Step the job until it reads comment text, as the background worker would.
-    for (let step = 0; step < 5 && !duringRead.mock.calls.length; step++) {
-      expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    // Step the job until it reads comment text, as the background worker would. A slow machine needs
+    // more batches, so stop on the read or when the job has no batch left, not after a fixed count.
+    for (let step = 0; step < 200 && !duringRead.mock.calls.length; step++) {
+      if (await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
     }
     expect(duringRead).toHaveBeenCalledWith(5);
     const live = readActivity({ home: writer.location.home }, job.id);
@@ -1012,7 +1153,7 @@ it("maps every harvest gap message, so a new one cannot disappear", () => {
   expect(messages.length).toBeGreaterThan(20);
   expect(messages).toContain("Review history requires an authenticated GitHub source.");
   expect(messages).toContain("Local history was limited to the newest 2000 commits.");
-  expect(messages).toContain("The thread page limit left 2000 review threads unread.");
+  expect(messages).toContain("GitHub returned an incomplete list of thread replies.");
   expect(messages).toContain("Review threads on changes the team later reverted were left out.");
   for (const message of messages) {
     const rows = groupLeftOut([message]);
@@ -1065,7 +1206,7 @@ it("offers only Claude Code and Codex, then confirms before anything starts", as
   const question = text.lastIndexOf("Start deep analysis with Codex?");
   expect(question).toBeGreaterThan(0);
   const confirm = text.slice(question);
-  expect(confirm.replace(/\s+/g, " ")).toContain("It uses your ChatGPT plan and runs in the background.");
+  expect(confirm.replace(/\s+/g, " ")).toContain("It uses your ChatGPT plan and runs in the background. Usage depends on how much history mex reads.");
   expect(confirm).toContain("[Enter] start   [b] go back");
   expect(confirm).not.toContain("[s]");
   expect(confirm).not.toContain("[d]");
@@ -1133,7 +1274,7 @@ it("says deep analysis is coming soon for an agent this beta does not run", asyn
   }
 });
 
-const ALONE = "Use --raise-ceiling by itself to approve a higher token ceiling for the waiting job.";
+const ALONE = "Use --raise-ceiling by itself to approve a higher limit for the waiting job.";
 const START_AGAIN = "The checkout registration changed. Run `mex learn` to start it again.";
 
 async function inRepo(run: () => Promise<void>): Promise<void> {
@@ -1185,8 +1326,9 @@ it("shows the ceiling question, and tells you to start again when the checkout c
       },
     });
   });
-  expect(seen.join("\n")).toContain("Raise the learning ceiling");
-  expect(seen.join("\n")).toContain("tokens");
+  expect(seen.join("\n")).toContain("Allow Deep analysis to use more of your");
+  expect(seen.join("\n")).toContain("another allowance");
+  expect(seen.join("\n")).not.toMatch(/tokens?|estimate/iu);
   expect(seen.join("\n")).not.toMatch(/\bquote\b/iu);
   const waiting = openRecord();
   try {

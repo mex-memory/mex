@@ -179,7 +179,7 @@ function canonicalDirectory(path: string): { path: string; identity: AssetIdenti
   if (!entry.isDirectory() || entry.isSymbolicLink()) {
     throw new TypeError("The Hub asset root must be a directory.");
   }
-  const resolved = realpathSync(requested);
+  const resolved = realpathSync.native(requested);
   const stats = statSync(resolved, { bigint: true });
   return {
     path: resolved,
@@ -256,7 +256,9 @@ function inspectAsset(root: string, path: string): HubAsset {
   if (!entryStats.isFile() || entryStats.isSymbolicLink()) {
     throw new TypeError("A declared Hub asset is not a regular file.");
   }
-  const realPath = realpathSync(joined);
+  // The JS resolver re-walks the entire install path for each manifest entry.
+  // Resolve with the OS after checking every component beneath the root.
+  const realPath = realpathSync.native(joined);
   const relativePath = relative(root, realPath);
   if (
     relativePath === ""

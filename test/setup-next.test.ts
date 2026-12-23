@@ -182,10 +182,10 @@ describe("mex setup next on a real graph", () => {
     expect(result.output).toContain("Applied the shared files: 1 fact.");
     expect(result.output).toContain("MEX setup 1/4: subsystem src/alpha/");
     expect(describeUnfinishedSetup(root)).toMatchObject({ done: 1, total: 4, driver: "queue" });
-    expect(describeUnfinishedSetup(root)!.line).toBe("MEX setup 1/4, not finished. To continue, run `mex setup next --start` in your agent's chat and do what it prints.");
+    expect(describeUnfinishedSetup(root)!.line).toBe("MEX setup 1/4, not finished. To continue, run `mex`.");
     expect(inspectSetupStatus(root).stage).toBe("needs_population");
     expect((await projectSetupStatus(root)).unfinished).toMatchObject({ done: 1, total: 4 });
-    expect(readFileSync(join(root, "CLAUDE.md"), "utf8")).toContain("MEX setup is not finished (1/4). Run `mex setup next --start`");
+    expect(readFileSync(join(root, "CLAUDE.md"), "utf8")).toContain("MEX setup is not finished (1/4). Run `mex` to finish it");
     expect(readFileSync(join(root, "CLAUDE.md"), "utf8")).toContain("\r\n<!-- mex-setup:end -->\r\n");
     expect(readFileSync(join(root, ".windsurfrules"), "utf8")).toBe(USER_RULES);
     expect(await wikiState(root)).toBe("fresh");

@@ -1,215 +1,239 @@
 <div align="center">
 
 <h1 id="mex">
-  <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="1200">
+  <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="560">
 </h1>
 
-**Diga uma vez aos seus agentes. O MEX mantém isso verdadeiro.**
+**Dê ao seu agente de programação uma memória que acompanha a evolução do código.**
 
-Agentes esquecem entre sessões, e as notas que você deixa para eles ficam desatualizadas quando o código muda. O MEX entrega suas notas a cada nova sessão do Claude Code e do Codex e segura as que o código tornou falsas.
-
-[English](README.md) | [简体中文](README.zh-CN.md) | [Español](README.es.md) | **Português (Brasil)**
+O MEX aprende com as revisões de código, compara as orientações salvas com o código do repositório e ajuda o Claude Code e o Codex a rastrear o impacto de mudanças em outros arquivos.
 
 [![npm](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
 [![GitHub stars](https://img.shields.io/github/stars/mex-memory/mex?style=flat)](https://github.com/mex-memory/mex/stargazers)
-[![Site](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
-[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)
-[![Licença: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/mex-memory/mex/actions/workflows/ci.yml/badge.svg)](https://github.com/mex-memory/mex/actions/workflows/ci.yml)
-[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](package.json)
+[![Website](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
+[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)<br>
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/LICENSE)
+[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/package.json)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
 [![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
 
-[Instalação](#install) · [O que você ganha](#what-you-get) · [Veja funcionando](#see-it-work) · [Como funciona](#how-it-works) · [Comandos](#everyday-commands) · [Equipes](#working-with-a-team) · [Perguntas frequentes](#faq) · [Atualizar da 0.8](#upgrading-from-08)
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Español](README.es.md) · **Português (Brasil)** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Русский](README.ru.md)
+
+[Instalação](#install) · [Como&nbsp;funciona](#how-it-works) · [Deep&nbsp;Analysis](#deep-analysis) · [Painel](#dashboard) · [Principais&nbsp;comandos](#key-commands) · [Perguntas&nbsp;frequentes](#faq)
 
 </div>
 
-> [!NOTE]
-> **Este é o MEX 0.9 beta**, uma pré-versão na tag `next` do npm. `npm i mex-agent` ainda instala a 0.8.5.
-> O beta é uma CLI para **Claude Code e Codex**. Ele não tem Hub, servidor MCP nem skills.
-> Está na 0.8? Veja o [README da 0.8.5](https://github.com/mex-memory/mex/blob/v0.8.5/README.pt-BR.md) e [Atualizar da 0.8](#upgrading-from-08).
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/diagrams/readme/final/click-dark.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/diagrams/readme/final/click-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/readme/final/click-dark.gif">
+    <img src="docs/diagrams/readme/final/click-light.gif" width="896" alt="No Click, o Claude escreve um teste que passa. O MEX mostra uma revisão anterior e o Claude remove #3362 da docstring antes de terminar.">
+  </picture>
+</p>
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/first-run-novu-light.gif">
-  <img src="docs/diagrams/readme/first-run-novu.gif" alt="Primeira execução do mex em um clone do Novu: hooks instalados, comandos de teste e build encontrados, uma linha desatualizada de um arquivo de regras sinalizada e, em seguida, uma nota salva com mex note" width="720">
-</picture>
+<p align="center">
+  <strong>Os testes passaram. O MEX identificou o que os revisores do Click já tinham apontado várias vezes.</strong><br>
+  <sub>Ilustração baseada em duas sessões do Claude Code no Click</sub><br>
+  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">Assistir às duas sessões</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Ler a revisão</a> · <a href="docs/testing-0.9/README.md">Notas sobre os testes</a></sub>
+</p>
 
-<a id="install"></a>
+Um mantenedor do Click pediu cinco vezes que os colaboradores mencionassem os números das issues apenas no histórico de alterações. Nas duas sessões, o Claude incluiu `#3362` na docstring de um teste. Sem o MEX, a referência ficou lá. Com o MEX, o Claude viu a orientação do [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514), removeu a referência e executou os testes de novo.
+
+<a name="install"></a>
+
 ## Instalação
 
-Requer Node 22.5 ou posterior (com `node:sqlite`) no Windows, macOS ou Linux, além do Claude Code ou do Codex.
+Você precisa do Node.js 22.17 ou mais recente no macOS, Linux ou Windows e do Claude Code ou Codex. [Como atualizar a partir do MEX 0.8](#upgrading-from-mex-08)
 
 ```sh
-npm i -g mex-agent@next
+npm install -g mex-agent
 cd your-repo
 mex
 ```
 
-Desfazer: `mex off` (este repo) · `mex uninstall` (tudo, mantém as notas)
+Execute `mex` no repositório, escolha o projeto no painel local e inicie a configuração. Se preferir usar o terminal, execute `mex --terminal`. Instale o MEX globalmente porque uma instalação temporária via `npx` não permite instalar os hooks.
 
-O `mex` instala os hooks do MEX nas configurações de usuário do Claude Code e do Codex, lê o repo e mostra o que seus agentes recebem a partir de agora. A primeira tela não faz chamadas a modelos e não adiciona nada ao git.
+**Usa o Codex?** Aprove os hooks uma única vez com `/hooks` na CLI ou **Review hooks** no aplicativo. Até lá, o Codex ignora os hooks.
 
-**Codex:** revise e confie nos hooks do MEX uma vez: `/hooks` na CLI do Codex, ou **Review hooks** ao lado da caixa de mensagem no app do Codex. Até lá o Codex os ignora, e o MEX não faz nada ali.
+Na configuração, o MEX lê os comandos, os arquivos de regras e a estrutura do código sem chamar nenhum modelo. O Deep Analysis é opcional. Algumas verificações em segundo plano podem consumir a franquia do plano do agente mesmo que você pule a análise.
 
-Depois, conte aos seus agentes algo que eles vivem errando:
+Experimente salvar um comando que seu agente costuma esquecer. Se o projeto tiver um script `test:unit`, execute os comandos a seguir.
 
 ```sh
-mex note "<something your agents keep getting wrong here, and why>"
-# por exemplo:
-mex note "Dates are stored in UTC because the reports job compares them across regions"
+mex note "Run npm run test:unit before pushing"
+mex check
+mex brief --agent claude-code
 ```
 
-Inicie uma nova sessão do Claude Code ou do Codex e pergunte sobre isso.
+Para ver o que o Codex receberá ao iniciar a sessão, use `mex brief --agent codex`. Os dois agentes podem usar as mesmas notas do projeto.
 
-Instale globalmente. O MEX não instala hooks a partir de uma execução avulsa com `npx`, porque o npm limpa esse cache.
+<a name="how-it-works"></a>
 
-<a id="what-you-get"></a>
-## O que você ganha
-
-- **Diga uma vez.** `mex note` salva um fato, uma regra ou uma decisão nas suas palavras. Ela chega a cada nova sessão do Claude Code e do Codex, pelo início da sessão e pelos próprios arquivos de regras de cada agente.
-- **Nunca desatualizado.** Cada nota traz verificações contra o código. Quando o código torna uma nota falsa, o MEX a segura. Quando a evidência por trás dela muda, o agente recebe um ponteiro para o código atual em vez da afirmação antiga.
-- **No momento certo.** Uma armadilha de uma pasta aparece quando o agente lê pela primeira vez um arquivo dela, uma única vez. Uma regra que você diz de passagem ("aqui sempre usamos pnpm") é repetida ao agente naquele turno. Os comandos de teste e build do seu repo chegam ao agente sem que você precise escrevê-los.
-- **Você no controle.** `mex what` mostra o que o MEX entregou ou segurou nesta sessão. `mex off` o desliga em um repo. `mex uninstall` restaura suas configurações exatamente e mantém suas notas.
-
-<a id="see-it-work"></a>
-## Veja funcionando
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/claude-session-light.gif">
-  <img src="docs/diagrams/readme/claude-session.gif" alt="Sessão do Claude Code em um pequeno repo de demonstração: mex note salva que o servidor de desenvolvimento roda na porta 3000, definida por PORT em src/config.ts, e o Claude responde 3000. Um commit muda a porta para 4000. Em uma nova sessão, o MEX diz que a nota não corresponde mais ao código e a segura; o Claude responde 4000 e aponta a linha do 3000 como desatualizada, e mex check lista a nota como retida" width="720">
-</picture>
-
-Uma nota dizia que o servidor de desenvolvimento roda na porta 3000, e o Claude respondeu 3000. Depois, um commit mudou para 4000. Na sessão seguinte, o MEX disse que a nota não correspondia mais ao código e a segurou. O Claude respondeu 4000 e apontou a linha antiga do 3000 como desatualizada. O Codex, diante da mesma pergunta em uma execução real em 17 de novembro de 2026, respondeu "desconhecido" em vez de repetir 3000. *(Resumo: [plano de lançamento](docs/design/0.9.0-release-plan.md).)*
-
-<a id="how-it-works"></a>
 ## Como funciona
 
-<p align="center"><img src="docs/diagrams/readme/how-it-works.png" alt="Você conta uma nota ao MEX uma vez, o código muda, e a próxima sessão do Claude Code ou do Codex recebe só as notas que continuam valendo. Equipes compartilham notas por meio de uma branch git revisada." width="1000"></p>
+1. **Salve uma nota ou deixe o MEX aprender.** Escreva uma nota com suas palavras ou deixe o Deep Analysis extrair orientações das revisões.
+2. **Confira a base da orientação.** O MEX pode vincular uma nota ao arquivo, símbolo ou script que ela descreve e verificar se ele ainda existe.
+3. **Leve as orientações para a sessão.** Os hooks podem fornecer contexto relevante no início da sessão, quando você envia uma instrução ou quando o agente usa uma ferramenta.
+4. **Detecte etapas esquecidas.** Antes de o agente encerrar a sessão, a verificação de Stop pode pedir que ele revise o trabalho se pulou um teste ou uma etapa obrigatória de CI ou se faltou um arquivo, como um changeset.
 
-- **Suas notas ficam na sua máquina.** Cada uma é verificada contra o código, e uma nota que o código tornou falsa é segurada.
-- **Cada nova sessão recebe as notas que continuam valendo**, pelos próprios hooks e arquivos de regras do Claude Code e do Codex. Se o MEX falhar, sua sessão segue sem ser afetada.
-- **O MEX nunca edita seu `CLAUDE.md` ou `AGENTS.md`.** Os arquivos de regras dele ficam ignorados pelo git até você compartilhar (veja as [perguntas frequentes](#faq)).
+Testamos dez tarefas por cliente, cada uma com e sem o MEX. Antes da primeira chamada a uma ferramenta, o Codex recebeu os comandos verificados do projeto em **9 de 10** sessões com o MEX e o Claude Code em **8 de 10**. Sem o MEX, cada agente começou com esses comandos em **0 de 10** sessões. Ambos ainda podiam encontrá-los depois. O total de tarefas concluídas com sucesso foi o mesmo com e sem o MEX. [Ver as sessões com os agentes](docs/testing-0.9/README.md#live-sessions)
 
-<a id="everyday-commands"></a>
-## Comandos do dia a dia
+### Rastreie o impacto de uma mudança em outros arquivos
+
+O Hono tem duas funções chamadas [`mergePath`](https://github.com/honojs/hono/blob/676c8f80fcafc49e6e74c847a8f0d9c44cc7faee/src/utils/url.ts#L187). Se você alterar a função auxiliar de URL, consulte os pontos de chamada dessa definição específica para identificar as rotas e requisições que podem ser afetadas.
+
+```text
+$ mex graph callers src/utils/url.ts:mergePath
+Callers (25):
+  src/hono-base.ts:271  in basePath
+  src/hono-base.ts:401  in mount
+  src/hono-base.ts:406  in #addRoute
+  src/hono-base.ts:409  in #addRoute
+  src/hono-base.ts:530  in request
+  …
+```
+
+Execute `mex graph` para atualizar o mapa do código. O MEX oferece suporte a TypeScript, JavaScript, Python, Rust e C#.
+
+Em **195 das 200** definições com nomes únicos da amostra do Hono e do Zod (**97,5%**), o MEX retornou exatamente os mesmos pontos de chamada que o serviço de linguagem do TypeScript. [Ver a amostra e os cinco casos de divergência](docs/testing-0.9/README.md#caller-lists)
+
+<a name="keep-advice-current"></a>
+
+## Orientações atualizadas
+
+Imagine que alguém da equipe renomeie `test:unit` para `test`. Sua nota ainda indica o comando antigo. O MEX confere o `package.json` e pode omitir a nota ou direcionar o agente para o código atual.
+
+```text
+$ mex check
+  withheld  [personal] Run npm run test:unit before pushing
+      supporting key: package.json has no /scripts/test:unit
+```
+
+Esta saída abreviada mostra por que o MEX omitiu a nota. O comando `mex check` é executado localmente e salva os resultados sem chamar nenhum modelo.
+
+Repetimos as verificações das orientações em três revisões de cada projeto da amostra (Hono, Fastify, Flask, Click e Novu).
+
+- Em **99,2%** das verificações de orientações obsoletas, o MEX omitiu o texto desatualizado (122/123). Em 89 casos, não enviou nada. Em 33, indicou o código atual.
+- Em **93,2%** das verificações de orientações válidas, o MEX retornou o texto completo (1.668/1.789).
+
+Algumas entradas foram verificadas mais de uma vez. Das 33 orientações distintas testadas tanto no estado válido quanto no obsoleto, 19 receberam o tratamento correto em todas as verificações. [Como reproduzimos o histórico](docs/testing-0.9/README.md#project-guidance)
+
+## Deep Analysis
+
+Algumas das decisões mais úteis da equipe ficam nos comentários de pull requests. O Deep Analysis transforma o feedback das revisões em regras, confere cada uma na cópia local do código e inclui um link para a fonte.
+
+<p align="center"><a href="docs/diagrams/readme/final/deep-analysis-overview.png"><img src="docs/diagrams/readme/final/deep-analysis-overview.png" alt="Como o Deep Analysis usa o histórico do projeto para extrair uma regra, conferi-la no código e levá-la a uma sessão do agente." width="860"></a></p>
+
+```sh
+mex learn --dry-run
+mex learn
+mex learn --review
+```
+
+- **Confira antes de começar.** A simulação conta as fontes dos últimos 18 meses sem chamar nenhum modelo. O comando `mex learn` mostra qual agente será usado e pede sua aprovação antes de consumir a franquia do plano.
+- **Revise as regras.** O MEX compara as regras propostas com as evidências e o código atual. Algumas começam em fase de teste. Use `mex learn --review` para manter ou descartar regras da última análise.
+- **Fontes.** Você precisa de um repositório remoto no GitHub.com ou no GitLab.com. Para acessar as revisões do GitHub, faça login com `gh auth login`. No GitLab, o MEX usa o histórico local e a documentação para colaboradores. Ele ainda não importa discussões de merge requests.
+
+No exemplo do Click, a verificação de Stop apresentou a regra depois que o teste passou. O revisor já tinha explicado por que essa convenção é importante.
+
+> A documentação e os comentários precisam fazer sentido por si sós.
+>
+> — davidism, [Revisão em pallets/click #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514)
+
+**O mesmo pedido apareceu em cinco pull requests**<br>
+[#3237](https://github.com/pallets/click/pull/3237#discussion_r2869482651) · [#3245](https://github.com/pallets/click/pull/3245#discussion_r3058311821) · [#3239](https://github.com/pallets/click/pull/3239#discussion_r3058361631) · [#3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514) · [#3902](https://github.com/pallets/click/pull/3902#discussion_r4443766637)<br>
+Depois, houve uma correção separada no PR [#3905](https://github.com/pallets/click/pull/3905).
+
+<p align="center"><a href="docs/diagrams/readme/click-same-fix-5-prs-light.png"><img src="docs/diagrams/readme/click-same-fix-5-prs-light.png" width="760" alt="Cinco revisões do Click pedindo que os colaboradores não incluíssem referências a issues ou PRs na documentação e nos comentários, seguidas pelo PR de limpeza #3905."></a></p>
+
+Escolhemos duas sessões para ilustrar o recurso. Na nossa pequena amostra, o número da issue permaneceu em 3 de 4 execuções sem o MEX e em 3 de 8 com ele. Uma regra relevante pode chegar tarde ou nem chegar à sessão. [Sobre a gravação](docs/testing-0.9/README.md#the-click-recording)
+
+<a name="dashboard"></a>
+
+## Painel
+
+Execute `mex` para abrir o painel no seu computador. Em **Activity**, selecione uma sessão para ver que contexto o agente recebeu e em que momento.
+
+Na ilustração da sessão do Click abaixo, **Gave 1 rule** indica que o MEX forneceu uma regra. O texto em destaque é a regra. Logo abaixo, há um link para a revisão original do PR #3333.
+
+<p align="center"><a href="docs/diagrams/readme/dashboard-activity-click.png"><img src="docs/diagrams/readme/dashboard-activity-click.png" alt="Detalhe de Activity em uma sessão do Claude Code no Click, com a regra fornecida pelo MEX e a revisão de origem." width="760"></a></p>
+
+<p align="center"><sub><a href="docs/diagrams/readme/dashboard-activity-click.png">Ver em tamanho original</a></sub></p>
+
+- **Home** resume os últimos sete dias e destaca os itens que precisam da sua atenção.
+- Em **Knowledge**, você pode examinar uma regra, abrir a fonte, executar **Check now**, editar a regra ou marcá-la como incorreta.
+- Em **Settings**, você gerencia as conexões dos agentes, as tarefas em segundo plano, a privacidade e as opções de desinstalação.
+
+<a name="key-commands"></a>
+
+## Principais comandos
 
 | Comando | O que faz |
 | --- | --- |
-| `mex note "<text>"` | Salva uma nota nas suas palavras. Verificada contra o código ao salvar. |
-| `mex recall <words>` | Encontra uma nota, sem chamar modelo. |
-| `mex brief` | Mostra o que uma nova sessão vai receber. |
-| `mex what` | O que o MEX entregou ou segurou nesta sessão. |
-| `mex check` | Verifica quais notas continuam valendo. Somente leitura, sem IA. |
-| `mex check --diff <base>` | O mesmo para uma branch, para pre-push ou CI. Não armazena nada. |
-| `mex edit` · `mex wrong` · `mex forget` | Corrige uma nota, retira uma errada (guardando o motivo) ou a descarta. |
-| `mex share` | Mostra uma prévia de como compartilhar suas notas e arquivos de regras em uma nova branch git. |
-| `mex handoff "<line>"` | Deixa uma passagem de bastão para a próxima pessoa nesta branch. |
-| `mex doctor` | O que o MEX está fazendo aqui, e uma correção para cada problema que ele registrou. |
-| `mex off` · `mex on` | Desliga ou liga o MEX neste repo (`--all` para todos os repos, `--for 2h` para pausar). |
-| `mex uninstall --dry-run` | Lista cada mudança que o MEX fez. Sem `--dry-run`, ele as desfaz e mantém suas notas (`--purge` também as apaga). |
+| `mex` | Abre o painel ou inicia a configuração. |
+| `mex note "<text>"` | Salva uma nota pessoal para este projeto. |
+| `mex recall "<query>"` | Busca orientações salvas. |
+| `mex check` | Verifica as notas novamente com base no código. |
+| `mex graph` | Cria ou atualiza o mapa do código. |
+| `mex learn` | Inicia o Deep Analysis após sua aprovação. |
+| `mex jobs` | Mostra as tarefas em andamento. |
+| `mex off --for 2h` | Pausa o MEX neste repositório por duas horas. |
+| `mex uninstall` | Remove as integrações e mantém suas notas. |
 
-Rode `mex --help` para ver a lista completa.
+Execute `mex --help` para ver todos os comandos.
 
-### Quando seu agente oferece salvar uma nota
+<a name="privacy-cost-and-footprint"></a>
 
-Cada sessão pede ao agente que guarde, com `mex note`, fatos, regras ou decisões duradouros que você disser. Seu agente vai pedir que você aprove esse comando como qualquer outro; o MEX não o aprova de antemão. Notas salvas pelo agente aparecem como `[Claude Code noted, …]` ou `[Codex noted, …]` até você editá-las com `mex edit`. Para salvar suas próprias palavras diretamente, digite `mex note: …` na sessão.
+## Privacidade, custo e uso de recursos
 
-<a id="working-with-a-team"></a>
-## Trabalhando em equipe
+- **Armazenamento local.** As notas pessoais ficam neste computador. Quando o MEX fornece contexto, o agente o recebe. O MEX não exige conta, chave de API nem servidor MCP.
+- **Uso do agente.** Com sua aprovação, o Deep Analysis usa seu plano do Claude Code ou do Codex. A análise pode ser atualizada a cada 7–14 dias em períodos de inatividade. Para uma análise única, execute `mex learn --no-weekly`.
+- **Verificações em segundo plano.** Algumas verificações automáticas usam seu plano. Por padrão, o MEX usa 3% do consumo ponderado recente para estimar um orçamento semanal. Algumas verificações têm uma cota mínima. Esse orçamento não limita o valor da fatura. Você pode pausar o trabalho automático e continuar executando comandos manualmente.
+- **Telemetria.** As contagens de uso vêm ativadas por padrão. Os relatórios usam um identificador aleatório de instalação e não incluem código, caminhos de arquivos, prompts nem nomes de repositórios. Você pode consultar os relatórios ou desativar a telemetria a qualquer momento.
 
-As notas são pessoais até você compartilhá-las. Compartilhar é uma branch git que você revisa como código:
+Use o comando correspondente para pausar o trabalho automático, consultar a telemetria ou desativá-la.
 
 ```sh
-mex share                               # prévia: uma nova branch com suas notas e arquivos de regras
-mex share --apply --expect <rev>        # cria a branch que você viu na prévia
-mex share --apply --expect <rev> --pr   # também faz push e abre um pull request
+mex config set background.enabled off
+mex telemetry inspect
+mex telemetry off
 ```
 
-Sua branch atual não é alterada, e nada é enviado sem `--pr`. Cada nota compartilhada é um arquivo Markdown no PR:
+<a name="faq"></a>
 
-```markdown
-<!-- .mex/learned/mx_f5a7ede674674894feeb10b3.md -->
----
-mex:
-  id: mx_f5a7ede674674894feeb10b3
-  kind: rule
-  scope:
-    - "**"
-  source:
-    type: person
-    ref: mex note 2026-11-18
-    quote: apps/api tests use mocha, not jest, despite the root jest.config.js
-  evidence: person
-  one_line: apps/api tests use mocha, not jest, despite the root jest.config.js
-  checks: []
-  status: active
-  created: 2026-11-18
----
-apps/api tests use mocha, not jest, despite the root jest.config.js
-```
-
-Uma nota com verificações também lista contra o que foi verificada, com hashes de arquivo. Os comandos de teste e build que o MEX encontrou na configuração são compartilhados do mesmo jeito, um arquivo cada. O mesmo PR leva os arquivos de regras gerados: `.claude/rules/mex.md`, um `.claude/rules/mex-area-*.md` para uma pasta que já tem seu próprio `AGENTS.md`, e um novo `AGENTS.md` em cada outra pasta que recebe comandos. Ele também leva `.mex/config.json`, `.mex/sources.json` e `.mex/native.json`. Depois do merge, a sessão do Claude Code ou do Codex de um colega recebe as notas da equipe. Cada máquina mantém seus próprios bancos de dados.
-
-`mex handoff` deixa para a próxima pessoa em uma branch:
-- a branch;
-- os nomes dos arquivos sem commit;
-- seu último pedido;
-- o último comando que falhou;
-- uma linha sua.
-
-Ele passa por uma varredura de segredos e é gravado em `.mex/handoffs/`. Você faz o commit; o MEX nunca faz push. A próxima sessão nessa branch o recebe uma vez.
-
-## Privacidade, telemetria e custo
-
-- **Suas notas ficam na sua máquina** até você compartilhá-las por uma branch git revisada. O MEX não tem serviço hospedado e não precisa de conta no MEX nem de chave de API.
-- **A telemetria vem ligada por padrão.** O MEX envia contagens de uso anônimas: nunca código, caminhos de arquivo, prompts ou nomes de repo. Desligue com `mex telemetry off` ou `DO_NOT_TRACK=1`, e veja o que é enviado com `mex telemetry inspect`. Detalhes: [TELEMETRY.md](TELEMETRY.md).
-- **Custo:** `mex` e a primeira tela custam $0. Parte do trabalho em segundo plano, como reverificar notas, usa o menor modelo do seu agente no seu próprio plano, dentro de um limite que o MEX impõe. `mex doctor` mostra o uso da semana. Aprender com o que você digita fica **desligado** até você rodar `mex config set learning.statements on`.
-
-<a id="faq"></a>
 ## Perguntas frequentes
 
-**Isso substitui o CLAUDE.md ou o AGENTS.md?**
-Não. O MEX lê seus arquivos de regras e sinaliza linhas que parecem desatualizadas, mas nunca os edita e nunca cria um `CLAUDE.md` ou `CLAUDE.local.md`. Ele grava os próprios arquivos ao lado dos seus: `AGENTS.md` só em pastas que não têm um, e `.claude/rules/mex-*.md` para o Claude Code.
+**Posso manter meus arquivos `CLAUDE.md` e `AGENTS.md`?**
 
-**O que o MEX grava no meu repo?**
-- **Os arquivos de regras gerados por ele**, como acima. O git os ignora por meio de um bloco do MEX em `.git/info/exclude`.
-- **Arquivos locais em `.mex/`**, também ignorados.
+Sim. O MEX lê esses arquivos e os mantém intactos. Ele pode adicionar seus próprios arquivos de regras, ignorados pelo Git. As notas também podem incluir verificações que detectam mudanças no código.
 
-Nada é rastreado até você rodar `mex share`, que faz commit de `.mex/learned/*.md`, dos arquivos de regras gerados e de `.mex/config.json`, `sources.json` e `native.json` em uma nova branch. `mex handoff` grava `.mex/handoffs/` para você fazer o commit. Suas notas e os bancos de dados do MEX ficam na pasta do MEX, fora do repo.
+**Como compartilho conhecimento com a equipe?**
 
-**Para onde foram o Hub, a Wiki e o MCP?**
-Eles não estão no beta. Um Hub reconstruído está previsto para a 0.9.0, e o beta não tem servidor MCP. O MEX 0.8.5 continua na tag `latest` do npm, com o seu [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.pt-BR.md). Em um repo 0.8, `mex hub` continua abrindo suas páginas da 0.8.
+O MEX lê arquivos de regras versionados e notas existentes em `.mex/learned/`. Execute `mex handoff` para registrar um resumo em `.mex/handoffs/`. Revise o arquivo e faça um commit para compartilhá-lo. As notas pessoais ficam no seu computador. O MEX 0.9 não inclui o comando `mex share`.
 
-## Limitações conhecidas
+**Como desativo o MEX?**
 
-- O resumo de início de sessão comporta suas notas até cerca de 1.000 caracteres, ou seja, algumas notas curtas. O restante chega ao agente pelos arquivos de regras do MEX.
-- Uma nota restrita a alguns caminhos é corrigida na próxima entrega, não no início da sessão.
-- Os agentes guardam o que você **diz**. O que um agente descobre sozinho ainda não é salvo. Modelos menores do Claude podem salvar uma regra na memória do próprio Claude em vez de no MEX.
+Execute `mex off` neste repositório. Para remover as integrações, confira as mudanças com `mex uninstall --dry-run`, execute `mex uninstall` e depois `npm uninstall -g mex-agent`.
 
-## O que vem na 0.9.0
+<a name="upgrading-from-mex-08"></a>
 
-Este beta é a primeira parte da 0.9.0. A versão completa acrescenta:
+## Como atualizar a partir do MEX 0.8
 
-- **Aprender com o seu histórico:** notas tiradas de pull requests, revisões, CI e histórico de commits, não só do que você diz.
-- **Verificações mais profundas:** notas verificadas contra o que o código significa, começando pelo TypeScript, para pegar mais notas desatualizadas.
-- **O Hub:** uma interface local para as suas notas e as da sua equipe.
-- **Mais agentes:** Cursor e outros, além do Claude Code e do Codex.
-
-<a id="upgrading-from-08"></a>
-## Atualizar da 0.8
+Salve as alterações que não fazem parte da migração, atualize a CLI com `npm install -g mex-agent` e execute `mex` no repositório atual. Confira a prévia da migração antes de aplicá-la.
 
 ```sh
-npm i -g mex-agent@next
-cd your-0.8-repo
-mex upgrade          # só a prévia
+mex upgrade
+mex upgrade --diff
 ```
 
-A prévia lista o que vira nota e o que fica como está. Aplique apenas a revisão exata que ela imprime: aplicar faz commit em uma nova branch local e não envia nada. Adicione `--pr` só se quiser enviá-la com um pull request. Uma seção longa demais para uma nota (mais de 8.192 caracteres) fica no repo como arquivo, e a prévia avisa; salve o que ainda importa com `mex note`. Suas páginas da 0.8 continuam abrindo com `mex hub` enquanto `.mex/ROUTER.md` existir, e `mex doctor --legacy` roda o diagnóstico da 0.8. Veja [COMPATIBILITY.md](COMPATIBILITY.md).
+Revise os itens ignorados e as notas pessoais. Em seguida, execute `mex upgrade --apply --expect <revision>` com a revisão exibida na prévia. As decisões do histórico que atendem aos critérios viram notas pessoais. Os registros de eventos originais permanecem intactos.
 
-## Mais
+As alterações em arquivos versionados ficam em uma branch local para revisão. Por padrão, nada é enviado ao repositório remoto. Toda a equipe precisa atualizar para a versão 0.9 antes do merge. O Hub da versão 0.8, os comandos da wiki, o servidor MCP, o Inbox e o Relay foram descontinuados. [Guia de migração](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/COMPATIBILITY.md)
 
-- [Notas da versão](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Compatibilidade](COMPATIBILITY.md) · [Segurança](SECURITY.md)
-- [Discord](https://discord.gg/FEdNsQ4Qt4) · [mexmemory.com](https://mexmemory.com) · [info@mexmemory.com](mailto:info@mexmemory.com)
+<a name="more"></a>
 
-Licença MIT.
+## Saiba mais
+
+[Notas da versão](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/RELEASE_NOTES.md) · [Histórico de alterações](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/CHANGELOG.md) · [Telemetria](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/TELEMETRY.md) · [Segurança](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/SECURITY.md) · [Notas sobre os testes](docs/testing-0.9/README.md) · [Discord](https://discord.gg/FEdNsQ4Qt4) · [mexmemory.com](https://mexmemory.com) · [Licença MIT](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/LICENSE)

@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { Document, parseDocument, visit as visitYaml } from "yaml";
+import { PracticeRecordSchema } from "../learn-deeper/practice.js";
 import { ENTRY_KINDS, KNOWLEDGE_LIMITS, KnowledgeError } from "./contract.js";
 import { PRODUCER_IDS } from "./producers.js";
+import { isRecentDecision, RECENT_QUOTE_CHARS } from "./recent-decision.js";
 export { ENTRY_KINDS, KNOWLEDGE_LIMITS, KnowledgeError } from "./contract.js";
 
 /** Internal entry-file v0 contract. Location, verdicts and usage are not entry fields. */
@@ -58,6 +60,19 @@ export const sourceQuoteWordCount = (s: string): number => s.trim().split(/\s+/u
 export const isLearnedEntry = ({ id, source }: { id: string; source: { producer?: string; type: string } }): boolean =>
   source.producer === "learn-deeper" || (source.type !== "person" &&
     (source.producer === "judge" || source.producer === undefined) && /^mx_deep[a-f0-9]{32}$/u.test(id));
+
+export function supportingLiteral(check: EntryCheck | Pick<Extract<EntryCheck, { kind: "pattern" }>, "kind" | "role" | "target">): boolean {
+  return check.kind === "pattern" && check.role === "supporting" && check.target.match === "literal" && check.target.expect === "exact";
+}
+
+/** Review links can establish provenance without verifying current behavior. */
+export function reviewGuidanceOnly(entry: KnowledgeEntry): boolean {
+  const { mex } = entry;
+  return isLearnedEntry(mex) && mex.source.type === "review" && !isRecentDecision(entry)
+    && mex.checks.some(check => check.kind === "scope")
+    && mex.checks.every(check => check.kind === "scope" || supportingLiteral(check) || (check.kind === "source" && "url" in check.target));
+}
+
 const fixtureSize = (pairs: Array<{ before: { text: string }; after: { text: string } }>) =>
   pairs.reduce((n, pair) => n + Buffer.byteLength(pair.before.text) + Buffer.byteLength(pair.after.text), 0);
 /** The commit a decision cites. Patch id, subject and files let a squash or rebase copy match it. */
@@ -74,7 +89,8 @@ const match = z.enum(["literal", "structural"]);
 export const CheckSchema = z.discriminatedUnion("kind", [
   z.object({ ...checkBase, kind: z.literal("key"), target: z.object({ file, pointer,
     member: z.string().min(1).max(512).regex(/^\P{Cc}+$/u).refine(s => s === s.trim() && !s.includes("\uFEFF"), "Expected a member name without surrounding whitespace or hidden marks").optional() }).strict(), saw: z.object({ value }).strict() }).strict(),
-  z.object({ ...checkBase, kind: z.literal("command"), target: z.object({ run: line, file, pointer }).strict(), saw: z.object({ exists: z.boolean() }).strict() }).strict(),
+  z.object({ ...checkBase, kind: z.literal("command"), target: z.object({ run: line, file, pointer, checkScript: z.literal(true).optional() }).strict(),
+    saw: z.object({ exists: z.boolean(), hash: hash.optional() }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("section"), target: z.object({ file, heading: line }).strict(), saw: z.object({ hash }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("source"), target: z.union([
     z.object({ file }).strict(), z.object({ url: z.string().url().max(2048).refine(s => /^https?:\/\//u.test(s), "Expected HTTP or HTTPS") }).strict(),
@@ -101,7 +117,10 @@ export const CheckSchema = z.discriminatedUnion("kind", [
   }).strict(), saw: z.object({ hash }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("until"), target: z.object({ file, pointer, version }).strict(),
     saw: z.object({ value: version }).strict() }).strict(),
-]).refine(check => check.kind !== "key" || check.target.member === undefined || check.saw.value === true, "Membership checks must record declared presence as true");
+]).refine(check => check.kind !== "key" || check.target.member === undefined || check.saw.value === true, "Membership checks must record declared presence as true")
+  .refine(check => check.kind !== "command" || (check.target.checkScript
+    ? check.saw.exists && check.saw.hash !== undefined && !!check.target.pointer
+    : check.saw.hash === undefined), "Script checks require an existing script and its SHA-256 digest");
 const metadata = z.object({
   id: EntryIdSchema, kind: z.enum(ENTRY_KINDS), scope: z.array(scope).min(1).max(32),
   source: z.object({
@@ -113,18 +132,28 @@ const metadata = z.object({
   }).strict(),
   evidence: z.enum(["person", "docs", "review", "ci", "mined", "observed"]),
   one_line: line.refine(s => s.length <= KNOWLEDGE_LIMITS.oneLineCharacters, "One-line claim is too long"),
-  when: z.array(z.object({ type: z.enum(["anti", "required", "rejected", "creates"]), match, pattern: line }).strict()).max(32).optional(),
+  // `file` is a checkout-relative path or glob the same turn must add or update.
+  // `required` stays the fixed form of a code pattern.
+  // `hand-in` is not an edit pattern: delivery shows it when work is handed in.
+  when: z.array(z.object({ type: z.enum(["anti", "required", "rejected", "creates", "file", "hand-in"]), match, pattern: line }).strict()).max(32).optional(),
   checks: z.array(CheckSchema).max(32), companions: z.array(EntryIdSchema).max(32).optional(),
   aliases: aliases.optional(), asks: asks.optional(), commit: commit.optional(), fix: fix.optional(),
   supersedes: z.array(EntryIdSchema).max(KNOWLEDGE_LIMITS.supersedes).optional(),
+  // Whether the team's newest merged pull requests follow a learned process rule.
+  // This is not a checkout verdict. An invalid record is refused with the entry.
+  practice: PracticeRecordSchema.optional(),
   // proposed: written by an agent and not yet in force; never delivered as accepted knowledge.
   status: z.enum(["active", "proposed", "retired"]),
   retired: z.object({ reason: line, by: line, at: date }).strict().optional(), created: date,
 }).strict().superRefine((m, ctx) => {
   if (m.source.type === "person" && !m.source.quote) ctx.addIssue({ code: "custom", path: ["source", "quote"], message: "A person source requires the exact typed quote" });
-  if (m.source.type !== "person" && m.source.quote !== undefined && isLearnedEntry(m)
-    && (sourceQuoteWordCount(m.source.quote) === 0 || sourceQuoteWordCount(m.source.quote) > KNOWLEDGE_LIMITS.sourceQuoteWords)) {
-    ctx.addIssue({ code: "custom", path: ["source", "quote"], message: "Expected a source quote of at most 25 words" });
+  if (m.source.type !== "person" && m.source.quote !== undefined && isLearnedEntry(m)) {
+    const words = sourceQuoteWordCount(m.source.quote);
+    const recent = isRecentDecision({ mex: m });
+    if (!words || (recent ? m.source.quote.length > RECENT_QUOTE_CHARS : words > KNOWLEDGE_LIMITS.sourceQuoteWords)) {
+      ctx.addIssue({ code: "custom", path: ["source", "quote"],
+        message: recent ? "Expected a source quote of at most 400 characters" : "Expected a source quote of at most 25 words" });
+    }
   }
   if (m.fix && !["rule", "pitfall", "decision"].includes(m.kind)) {
     ctx.addIssue({ code: "custom", path: ["fix"], message: "Only rules, pitfalls and decisions can carry a fix" });

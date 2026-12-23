@@ -85,10 +85,10 @@ function queryLimit(error: unknown): boolean {
   const type = typeof row?.type === "string" ? row.type : "";
   const message = typeof row?.message === "string" ? row.message : "";
   return type === "TIMEOUT" || type === "RESOURCE_LIMITS"
-    || /\b(?:timeout|resource limit|node limit)\b/iu.test(message);
+    || /\b(?:time[ -]?out|timed out|resource limits?|node limits?)\b/iu.test(message);
 }
 
-/** A 200 whose errors are a server glitch, not a query we can shrink. */
+/** A 200 can report a server failure in its GraphQL errors. */
 function serverGlitch(error: unknown): boolean {
   const message = object(error)?.message;
   return typeof message === "string" && /\bsomething went wrong\b/iu.test(message);
@@ -103,11 +103,12 @@ function splittableGateway(body: string | undefined): boolean {
   if (body === undefined) return false;
   let query = "";
   try { query = String((JSON.parse(body) as { query?: unknown }).query ?? ""); } catch { return false; }
-  if (!/\bquery Harvest(?:Changes|Search|People|ThreadPages)\b/u.test(query)) return false;
+  if (!/\bquery Harvest(?:Changes|Search|People|ThreadPages|ConnectionPages|Replies)\b/u.test(query)) return false;
   const pulls = query.match(/pullRequest\(number:/gu)?.length ?? 0;
   const issues = query.match(/\bissue\(number:/gu)?.length ?? 0;
   const searches = query.match(/\bsearch\(type:/gu)?.length ?? 0;
-  return pulls + issues > 1 || searches > 1;
+  const nodes = query.match(/\bnode\(id:/gu)?.length ?? 0;
+  return pulls + issues > 1 || searches > 1 || nodes > 1;
 }
 
 // GitHub's associations can include read-only access. Use them only when the permission check is unavailable.
@@ -242,9 +243,8 @@ export class ForgeClient {
       const response = object((await this.once("/graphql", false, body))?.value);
       const data = object(response?.data);
       const errors = Array.isArray(response?.errors) ? response.errors : [];
-      // A timeout here is the split signal. A server glitch is only worth repeating.
       if (errors.some(queryLimit)) throw new SourceError("limit", undefined, { retryable: true });
-      if (errors.some(serverGlitch)) throw this.gateway(undefined);
+      if (errors.some(serverGlitch)) throw this.gateway(this.watchRateLimits ? body : undefined);
       // A deleted node can be reported as both null and a path-specific NOT_FOUND.
       // Only the exact status query uses null as deletion evidence.
       const missingNodes = /^query HarvestComment(?:Status|Text)\(/u.test(query) && Array.isArray(data?.nodes)
@@ -277,7 +277,8 @@ export class ForgeClient {
   }
 
   private gateway(body: string | undefined, timedOut = false): SourceError {
-    // A wide HarvestChanges or HarvestSearch can be halved. One row, and every other route, is a blip.
+    // Review connections and node lists can shrink even when the query only reads one pull request.
+    if (this.watchRateLimits && body !== undefined) return new SourceError("limit", undefined, { retryable: true });
     if (splittableGateway(body)) return new SourceError("limit", undefined, { retryable: true, dropped: true });
     const problem = !this.watchRateLimits ? "offline" : timedOut ? "timeout" : "temporary";
     return new SourceError(problem, undefined, { retryable: true });
@@ -296,9 +297,10 @@ export class ForgeClient {
     const failures = codes(object(error)?.cause ?? error);
     if (timed.aborted || failures.some(code => CONNECTION_TIMEOUT.has(code))) throw this.gateway(body, true);
     if (failures.length && failures.every(code => NO_CONNECTION.has(code))) throw new SourceError("offline");
-    if (failures.some(code => CONNECTION_LOST.has(code))) throw this.gateway(undefined);
+    const reviewQuery = this.watchRateLimits ? body : undefined;
+    if (failures.some(code => CONNECTION_LOST.has(code))) throw this.gateway(reviewQuery);
     // Fetch reports other connection failures as TypeError, including errors without a system code.
-    if (error instanceof TypeError && /^(?:fetch failed|terminated)$/u.test(error.message)) throw this.gateway(undefined);
+    if (error instanceof TypeError && /^(?:fetch failed|terminated)$/u.test(error.message)) throw this.gateway(reviewQuery);
     throw error;
   }
 
@@ -370,7 +372,9 @@ export class ForgeClient {
         bytes += value.length;
         // A page of 100 pull requests with long descriptions measured up to 2.3 MB.
         if (bytes > (listPage ? 8 * MAX_RESPONSE : MAX_RESPONSE)) {
-          await reader.cancel(); throw new SourceError("unavailable");
+          await reader.cancel();
+          // The same response will still exceed the cap. Let the review reader ask for less.
+          throw new SourceError(this.watchRateLimits && body !== undefined ? "limit" : "unavailable");
         }
         chunks.push(Buffer.from(value));
       }

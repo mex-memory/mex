@@ -6,6 +6,8 @@ package codex
 
 import (
 	"encoding/json"
+	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/adapter"
 	"github.com/mex-memory/mex/native/internal/contract"
@@ -74,7 +76,20 @@ type payload struct {
 	ToolInput      json.RawMessage `json:"tool_input"`
 	ToolResponse   json.RawMessage `json:"tool_response"`
 	StopHookActive bool            `json:"stop_hook_active"`
+	PermissionMode string          `json:"permission_mode"`
 }
+
+// The Codex app runs a hidden thread of its own when a project opens: a full
+// turn with tools and every hook, but no person. It is the only thread with
+// no rollout that also skips approvals; every thread a person starts, on any
+// surface, has a transcript path.
+func hostThread(p payload) bool {
+	return p.TranscriptPath == nil && p.PermissionMode == "bypassPermissions"
+}
+
+// suggestionsPrompt is that thread's prompt, should a later host give it a
+// rollout. Only the start is read.
+const suggestionsPrompt = "# Overview\n\nGenerate 0 to 3 hyperpersonalized suggestions"
 
 func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 	kind, ok := caps.KindFor(nativeEvent)
@@ -84,6 +99,9 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 	var p payload
 	if err := json.Unmarshal(raw, &p); err != nil {
 		return contract.Event{}, err
+	}
+	if hostThread(p) {
+		return contract.Event{}, adapter.ErrSkip
 	}
 	ev := contract.Event{
 		Agent:     Agent,
@@ -102,7 +120,7 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 		ev.AgentType = p.AgentType
 	case contract.Prompt:
 		// Codex doesn't say whether a prompt was typed or pasted.
-		ev.Prompt = &contract.PromptIn{Text: p.Prompt, Typed: true}
+		ev.Prompt = &contract.PromptIn{Text: p.Prompt, Typed: !strings.HasPrefix(p.Prompt, suggestionsPrompt)}
 	case contract.PreTool:
 		t := parseTool(p.ToolName, p.ToolInput, p.Cwd)
 		ev.Tool = &t
@@ -232,7 +250,21 @@ func responseOutput(raw json.RawMessage) contract.ToolOutput {
 		return contract.ToolOutput{Text: string(raw), OK: true}
 	}
 	body, code := shellparse.Output(s)
-	return contract.ToolOutput{Text: body, OK: code == nil || *code == 0, ExitCode: code}
+	header := s
+	if code != nil {
+		_, header, _ = strings.Cut(header, "\n")
+	}
+	line, rest, _ := strings.Cut(header, "\n")
+	var duration time.Duration
+	if elapsed, found := strings.CutPrefix(strings.TrimSpace(line), "Wall time: "); found &&
+		(strings.HasPrefix(rest, "Output:\n") || strings.HasPrefix(rest, "Output:\r\n")) {
+		value := strings.TrimSuffix(strings.TrimSuffix(elapsed, " seconds"), " second")
+		duration, _ = time.ParseDuration(value + "s")
+		if duration > 24*time.Hour {
+			duration = 0
+		}
+	}
+	return contract.ToolOutput{Text: body, OK: code == nil || *code == 0, ExitCode: code, Duration: duration}
 }
 
 type output struct {

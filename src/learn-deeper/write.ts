@@ -3,6 +3,7 @@ import { globToRegExp, normalizeGlob } from "../file-index/glob.js";
 import { ENTRY_KINDS, KNOWLEDGE_LIMITS } from "../knowledge/entry.js";
 import { ruleFormat } from "../knowledge/rule-files.js";
 import type { Candidate, Region } from "./harvest/types.js";
+import { PracticeCheckSchema } from "./practice.js";
 import { promptText, type PromptParts } from "./prompt-parts.js";
 import { replyJson } from "./reply.js";
 
@@ -37,12 +38,20 @@ export const WriterEntry = z.object({
   lint: z.object({ config: z.string().min(1).max(512), rule: z.string().min(1).max(200) }).strict().optional(),
   until: z.object({ file: z.string().min(1).max(512), pointer: z.string().min(1).max(512), version: z.string().min(1).max(64) }).strict().optional(),
   alternatives: z.array(z.object({ option: z.string().min(1).max(200), reason: z.string().min(1).max(300), rejected: pattern.omit({ type: true }).optional() }).strict()).max(4).optional(),
+  // Repository-relative paths a review said the change must also add. Copied
+  // onto when only while learned follow-ups are switched on. See follow.ts.
+  follow: z.array(z.string().min(1).max(300)).max(4).optional(),
+  // A machine check of a process rule. Absent when the rule is not visible on a pull request.
+  check: PracticeCheckSchema.optional(),
 }).strict();
 export type WriterEntry = z.infer<typeof WriterEntry>;
 const patternFields = WriterEntry.pick({ when: true, symbol: true, fix: true, examples: true })
   .extend({ when: WriterEntry.shape.when.removeDefault() });
 export type PatternFields = z.infer<typeof patternFields>;
 const patternReply = patternFields.extend({ id: z.string() }).strict();
+const alternativeReply = patternReply.omit({ when: true }).extend({
+  alternative: WriterEntry.shape.alternatives.unwrap().element.required(),
+}).required({ fix: true, examples: true });
 const envelope = z.object({ patterns: z.array(z.unknown()).max(64) }).strict();
 
 export interface EvidencePair { member: string; before: Region; after: Region; anchor?: string }
@@ -74,6 +83,7 @@ export interface PatternInput {
   claim: string;
   scope: string[];
   stop: "anti" | "rejected";
+  alternative?: { option: string; reason: string };
   pairs: EvidencePair[];
   previous?: { fields?: PatternFields; failures: string[] };
 }
@@ -103,6 +113,9 @@ export function patternParts(input: readonly PatternInput[], legacy = false): Pr
       : ["If previous is present, use its failures to repair the proposal. Return the full replacement row.",
         "A pair with ref uses the code from the pair marked with that code id in this call. Use the local pair number in fix."]),
     'Reply only with {"patterns":[{"id":"...","when":[{"type":"anti","match":"literal","pattern":"..."}],"fix":{"pair":0,"start":1,"end":1},"examples":{"flag":"...","ok":"..."}}]}. Use the requested stop type, optionally with a required pattern for the fixed form.',
+    ...(input.some(item => item.alternative) ? [
+      'For a supplied alternative you can replace when with "alternative":{"option":"...","reason":"...","rejected":{"match":"literal","pattern":"..."}}. Copy option and reason exactly. The literal must name that option. Give fix and examples as usual. If unsure return when: [].',
+    ] : []),
   ].join("\n") + "\n";
   return { fixed, evidence };
 }
@@ -115,6 +128,7 @@ export function parsePatterns(text: string, input: readonly PatternInput[], lega
   const parsed = envelope.safeParse(replyJson(text));
   const fields = new Map<string, PatternFields>();
   const failures = new Map<string, string>();
+  const nested = new Set<string>();
   const stop = new Map(input.map(item => [item.id, item.stop]));
   const aliases = new Map(input.map(({ id }, index) => [patternId(index), id]));
   const resolve = (id: string) => legacy || stop.has(id) ? id : aliases.get(id) ?? id;
@@ -122,7 +136,30 @@ export function parsePatterns(text: string, input: readonly PatternInput[], lega
     const row = patternReply.safeParse(item);
     if (!row.success) {
       const id = item && typeof item === "object" && "id" in item && typeof item.id === "string" ? resolve(item.id) : undefined;
-      if (typeof id === "string" && stop.has(id) && !fields.has(id)) failures.set(id, "The pattern row was malformed.");
+      if (typeof id !== "string" || !stop.has(id) || fields.has(id)) continue;
+      const offered = input.find(rule => rule.id === id)?.alternative;
+      // Only the pattern stage may propose a stop. A norm's optional matcher
+      // cannot supply examples, or override an explicit empty when.
+      if (!legacy && item && typeof item === "object" && "alternative" in item
+        && "when" in item && Array.isArray(item.when) && !item.when.length) {
+        fields.set(id, { when: [] });
+        failures.delete(id);
+        continue;
+      }
+      if (!legacy && offered && stop.get(id) === "rejected") {
+        const reply = alternativeReply.safeParse(item);
+        if (reply.success) {
+          const { alternative: { option, reason, rejected }, fix, examples, symbol } = reply.data;
+          if (option === offered.option && reason === offered.reason && rejected.match === "literal"
+            && rejected.pattern.split(/[^\w$]+/u).includes(option)) {
+            fields.set(id, { when: [{ type: "rejected", ...rejected }], fix, examples, symbol });
+            nested.add(id);
+            failures.delete(id);
+            continue;
+          }
+        }
+      }
+      failures.set(id, "The pattern row was malformed.");
       continue;
     }
     const { id: reference, when, ...rest } = row.data, id = resolve(reference), type = stop.get(id);
@@ -133,5 +170,5 @@ export function parsePatterns(text: string, input: readonly PatternInput[], lega
   for (const { id } of input) {
     if (!fields.has(id) && !failures.has(id)) failures.set(id, parsed.success ? "The reply omitted this rule's pattern row." : "The pattern reply was malformed.");
   }
-  return { fields, failures };
+  return { fields, failures, nested };
 }

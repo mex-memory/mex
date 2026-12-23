@@ -71,7 +71,12 @@ func readFile(root *os.Root, name string, limit int) ([]byte, error) {
 }
 
 // walkStore stops before retaining an unbounded corpus, and never follows links.
-type scanBudget struct{ bytes, files int }
+// scanBudget bounds an entry scan. skip, when set, leaves a file unread by
+// its name; it still counts toward the file limit.
+type scanBudget struct {
+	bytes, files int
+	skip         func(name string) bool
+}
 
 func walkStore(root *os.Root, folder string, depth int, remaining *scanBudget, visit func(string, []byte)) error {
 	if root == nil {
@@ -108,6 +113,9 @@ func walkStore(root *os.Root, folder string, depth int, remaining *scanBudget, v
 					return err
 				}
 			} else if child.Type().IsRegular() && strings.HasSuffix(child.Name(), ".md") && !strings.HasPrefix(child.Name(), ".") {
+				if remaining.skip != nil && remaining.skip(child.Name()) {
+					continue
+				}
 				if remaining.bytes <= 0 {
 					return errors.New("entry scan exceeds limit")
 				}

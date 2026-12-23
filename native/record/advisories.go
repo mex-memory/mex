@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/mex-memory/mex/native/internal/gitstate"
 	"github.com/mex-memory/mex/native/record/place"
@@ -36,7 +37,7 @@ type AdviceAdvisory struct {
 	} `json:"origin"`
 }
 
-var adviceID = regexp.MustCompile(`^advice\.[a-f0-9]{24}$`)
+var adviceID = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^advice\.[a-f0-9]{24}$`) })
 
 // A missing hint costs only filesystem metadata, never a database open. The
 // hint contains IDs only; the Node-owned database remains authoritative.
@@ -77,7 +78,7 @@ func AdviceIDs(directory, checkout string) []string {
 		return nil
 	}
 	for _, id := range ids {
-		if !adviceID.MatchString(id) {
+		if !adviceID().MatchString(id) {
 			return nil
 		}
 	}
@@ -86,7 +87,7 @@ func AdviceIDs(directory, checkout string) []string {
 func (r *Reader) Advice(project, checkout, branch string, ids []string) []AdviceAdvisory {
 	var out []AdviceAdvisory
 	for _, id := range ids {
-		if !adviceID.MatchString(id) {
+		if !adviceID().MatchString(id) {
 			continue
 		}
 		data, ok, err := r.BoundedSetting(project, id, 64<<10)

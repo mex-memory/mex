@@ -2,13 +2,14 @@ package record
 
 import (
 	"bufio"
-	"bytes"
 	"io"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mex-memory/mex/native/internal/meters"
 )
 
 // Opening hooks.db costs several milliseconds on macOS and Windows, too much to
@@ -19,15 +20,10 @@ import (
 // to the file for the next one. The file holds only counter names and numbers,
 // never a path, payload or session.
 
-// PendingCountersName is the file of counts not yet in hooks.db.
-const PendingCountersName = "counters-pending"
-
-// maxPendingBytes bounds the file: past it, counts are dropped, so a disk that
-// never recovers can't grow it without limit.
-const maxPendingBytes = 64 << 10
-
-// counterFlushBytes is when an ordinary call writes the file to hooks.db.
-const counterFlushBytes = 4 << 10
+// PendingCountersName identifies the counts awaiting their next flush.
+const PendingCountersName = meters.PendingCountersName
+const maxPendingBytes = meters.Max
+const counterFlushBytes = meters.Flush
 
 // counterWriteTimeout is the hook's budget for one counter write.
 const counterWriteTimeout = 10 * time.Millisecond
@@ -37,22 +33,23 @@ const counterWriteTimeout = 10 * time.Millisecond
 // hooks.db. When that write misses its deadline, everything it carried goes
 // back to the pending file. A call that can't append writes directly.
 func RecordHookUsageOrDefer(location Location, day, agent string, sessionStart, failed bool, elapsedMS int64) error {
-	names, err := usageNames(day, agent, sessionStart, failed, elapsedMS)
+	counts, err := meters.Start(location, day, agent, sessionStart, failed, elapsedMS)
 	if err != nil {
 		return err
 	}
-	counts := map[counterKey]int{}
-	for _, name := range names {
-		counts[counterKey{day, name}]++
+	return ResumeUsage(location, counts)
+}
+
+// ResumeUsage completes the handoff from meters.Start exactly once.
+// A nil map needs no work. Otherwise claim any pending counts and add
+// only the supplied direct counts before attempting the bounded write.
+func ResumeUsage(location Location, queued map[meters.Key]int) error {
+	if queued == nil {
+		return nil
 	}
-	if !sessionStart {
-		if size, ok := deferCounts(location, counts); ok {
-			if size < counterFlushBytes {
-				return nil
-			}
-			// This call's counts are in the file the flush claims below.
-			counts = map[counterKey]int{}
-		}
+	counts := make(map[counterKey]int, len(queued))
+	for k, v := range queued {
+		counts[counterKey(k)] = v
 	}
 	for key, n := range claimPendingCounts(location) {
 		counts[key] += n
@@ -74,38 +71,12 @@ func RecordHookUsageOrDefer(location Location, day, agent string, sessionStart, 
 func pendingCountersPath(location Location) string {
 	return filepath.Join(location.Directory, PendingCountersName)
 }
-
-// deferCounts appends counts to the pending file in one write and reports the
-// file's size after it. It never creates the record directory, and skips a
-// file that isn't a plain file or is already full; ok is false when nothing
-// was kept.
-func deferCounts(location Location, counts map[counterKey]int) (size int64, ok bool) {
-	path := pendingCountersPath(location)
-	if info, err := os.Lstat(path); err == nil {
-		if !info.Mode().IsRegular() || info.Size() >= maxPendingBytes {
-			return 0, false
-		}
-		size = info.Size()
+func deferCounts(location Location, counts map[counterKey]int) (int64, bool) {
+	q := make(map[meters.Key]int, len(counts))
+	for k, v := range counts {
+		q[meters.Key(k)] = v
 	}
-	var b bytes.Buffer
-	for key, n := range counts {
-		if n > 0 && validCounter(key) {
-			b.WriteString(key.day + "\t" + key.name + "\t" + strconv.Itoa(n) + "\n")
-		}
-	}
-	if b.Len() == 0 {
-		return size, true
-	}
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return 0, false
-	}
-	written, err := file.Write(b.Bytes())
-	_ = file.Close()
-	if written == 0 && err != nil {
-		return 0, false
-	}
-	return size + int64(written), true
+	return meters.Retry(location, q)
 }
 
 // claimPendingCounts takes the pending file for this call: it renames it
@@ -141,7 +112,7 @@ func parsePendingCounts(r io.Reader) map[counterKey]int {
 		if len(parts) != 3 {
 			continue
 		}
-		key := counterKey{parts[0], parts[1]}
+		key := counterKey{Day: parts[0], Name: parts[1]}
 		n, err := strconv.Atoi(parts[2])
 		if err != nil || n < 1 || n > 1_000_000 || !validCounter(key) {
 			continue
@@ -151,22 +122,4 @@ func parsePendingCounts(r io.Reader) map[counterKey]int {
 	return counts
 }
 
-// validCounter accepts only the rows usageNames produces.
-func validCounter(key counterKey) bool {
-	if _, err := time.Parse("2006-01-02", key.day); err != nil {
-		return false
-	}
-	rest, ok := strings.CutPrefix(key.name, "agent:")
-	if !ok {
-		return false
-	}
-	agent, name, ok := strings.Cut(rest, ":")
-	if !ok || !telemetryAgent(agent) {
-		return false
-	}
-	switch name {
-	case "hook.calls", "sessions", "hook.errors", "hook.ms.0", "hook.ms.1", "hook.ms.2", "hook.ms.3", "hook.ms.4", "hook.ms.5":
-		return true
-	}
-	return false
-}
+func validCounter(k counterKey) bool { return meters.Valid(meters.Key(k)) }

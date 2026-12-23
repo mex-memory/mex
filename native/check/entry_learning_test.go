@@ -13,7 +13,7 @@ import (
 func TestLearnedEntryCodecParity(t *testing.T) {
 	pattern := filepath.Join("..", "delivery", "entries", "testdata", "learn-deeper", "*.md")
 	paths, err := filepath.Glob(pattern)
-	if err != nil || len(paths) != 8 {
+	if err != nil || len(paths) != 9 {
 		t.Fatalf("got %d fixtures: %v", len(paths), err)
 	}
 	for _, path := range paths {

@@ -8,7 +8,7 @@ describe("HubAssetManifest", () => {
   it("serves only manifest-declared files with fixed cache policy", () => {
     const root = fixture();
     const assets = new HubAssetManifest(root);
-    expect(new TextDecoder().decode(assets.read("/index.html").bytes)).toContain("Project Hub");
+    expect(new TextDecoder().decode(assets.read("/index.html").bytes)).toContain("<title>MEX</title>");
     expect(assets.read("/index.html").cacheControl).toBe("no-store");
     expect(assets.read("/assets/app-abc12345.js").cacheControl).toContain("immutable");
     expect(() => assets.read("/assets/not-declared.js")).toThrowError(/does not exist/);
@@ -56,7 +56,7 @@ function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), "mex-hub-assets-"));
   mkdirSync(join(root, ".vite"));
   mkdirSync(join(root, "assets"));
-  writeFileSync(join(root, "index.html"), "<!doctype html><title>Project Hub</title>");
+  writeFileSync(join(root, "index.html"), "<!doctype html><title>MEX</title>");
   writeFileSync(join(root, "assets", "app-abc12345.js"), "export {};\n");
   writeFileSync(join(root, "assets", "not-declared.js"), "secret\n");
   writeFileSync(join(root, ".vite", "manifest.json"), JSON.stringify({

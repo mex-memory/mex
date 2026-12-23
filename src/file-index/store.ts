@@ -51,6 +51,7 @@ export interface Pointer {
    * readers treat counts over a folder or glob as unsettled until the next refresh.
    */
   head?: string;
+  skippedFolders?: readonly string[];
 }
 
 export function checkoutKey(realRoot: string): string { return shortHash(realRoot); }
@@ -370,6 +371,7 @@ export interface CheckoutSnapshot {
   patterns: readonly IndexPattern[];
   /** HEAD before the files were listed. */
   head?: string;
+  skippedFolders?: readonly string[];
 }
 
 /** Write a new checkout snapshot and point the checkout at it. */
@@ -399,7 +401,8 @@ export function writeCheckout(directory: string, key: string, snapshot: Checkout
     if (!written) { try { unlinkSync(scratch); } catch { /* already gone */ } }
   }
   publishDatabase(scratch, join(directory, name));
-  const pointer: Pointer = { version: STORE_VERSION, extractor: EXTRACTOR_VERSION, root: snapshot.root, snapshot: name, base: snapshot.base, as_of: asOf, ...(snapshot.head ? { head: snapshot.head } : {}) };
+  const pointer: Pointer = { version: STORE_VERSION, extractor: EXTRACTOR_VERSION, root: snapshot.root, snapshot: name, base: snapshot.base, as_of: asOf, ...(snapshot.head ? { head: snapshot.head } : {}),
+    ...(snapshot.skippedFolders?.length ? { skippedFolders: snapshot.skippedFolders } : {}) };
   writePointer(directory, key, pointer);
   return pointer;
 }

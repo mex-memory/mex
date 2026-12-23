@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { truncateSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { shareRepo } from "../../knowledge/__tests__/share-fixtures.js";
 import { knowledgeProject } from "../../knowledge/context.js";
@@ -17,13 +18,14 @@ import { UPGRADE_TEAM_NOTICE } from "../team-notice.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
 const ID = "mx_01ARZ3NDEKTSV4RRFFQ69G5FAV";
+const stockSetup = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../../../templates/SETUP.md"), "utf8");
 function put(root: string, path: string, text: string | Buffer) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
 function fixture() {
   const f = shareRepo(), root = realpathSync(f.root);
   put(root, ".mex/context/cache.md", `---\nmex:\n  id: ${ID}\n  type: fact\n  status: promoted\n  grounds_to:\n    - node: function:12345678abcdefab\n      fingerprint: mh2:64:Original_CASE\n      bodyHash: historical-body\n---\n# Cache\nThe cache retains a code fact from the original documentation.\n`);
   put(root, "AGENTS.md", "Human prefix.\n<!-- mex-agent:skills:start -->\nOld wiki instructions.\n<!-- mex-agent:skills:end -->\nHuman suffix.\n");
   put(root, ".mex/ROUTER.md", "# Router\nHuman navigation remains.\n");
-  put(root, ".mex/SETUP.md", "Old setup instructions.\n");
+  put(root, ".mex/SETUP.md", stockSetup);
   put(root, ".mex/inbox/pending.md", "A proposal is still pending.\n");
   put(root, ".mex/relays/open.md", "A Relay is still open.\n");
   f.git("add", "."); f.git("commit", "-qm", "legacy scaffold");
@@ -45,7 +47,7 @@ describe("reviewed legacy upgrade", () => {
     expect(parseEntry(entity.after!).mex.checks.at(-1)).toMatchObject({ kind: "legacy-grounding", saw: { fingerprint: "mh2:64:Original_CASE", bodyHash: "historical-body" }, files: {} });
     expect(parseEntry(p.personal[0].after!).mex.checks).toEqual([]);
     expect(p.personal[0].after).not.toContain("/private/source");
-    expect(p.retained).toEqual(expect.arrayContaining([".mex/inbox/pending.md", ".mex/relays/open.md", ".mex/ROUTER.md"]));
+    expect(p.retained).toEqual(expect.arrayContaining([".mex/inbox/pending.md", ".mex/relays/open.md", ".mex/ROUTER.md", ".mex/events/decisions.jsonl"]));
     expect(f.git("status", "--porcelain=v1")).toBe(before);
     expect(existsSync(p.home)).toBe(false);
     expect(f.git("worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
@@ -106,7 +108,7 @@ describe("reviewed legacy upgrade", () => {
     const p = prepareUpgrade(f.options, now), result = await runUpgrade(f.options, p.revision, { now });
     expect(f.git("rev-parse", "HEAD")).toBe(head);
     expect(f.git("diff", "--cached")).toBe(staged);
-    expect(readFileSync(join(f.root, ".mex/SETUP.md"), "utf8")).toContain("Old setup");
+    expect(readFileSync(join(f.root, ".mex/SETUP.md"), "utf8")).toBe(stockSetup);
     expect(existsSync(join(f.root, ".mex/wiki.db"))).toBe(false);
     expect(existsSync(join(f.root, ".mex/events/decisions.jsonl"))).toBe(true);
     expect(result.personal).toBe(1);
@@ -324,6 +326,47 @@ describe("reviewed legacy upgrade", () => {
     expect(readFileSync(join(f.root, "AGENTS.md"), "utf8")).toContain("Human suffix, edited.");
   });
 
+  it.each([
+    { tracked: true, label: "tracked" },
+    { tracked: false, label: "untracked" },
+  ])("keeps a customized $label SETUP.md and does not carry its dirty copy", async ({ tracked }) => {
+    const f = fixture(), custom = `${stockSetup.replace(/\r\n/gu, "\n")}Human setup note.\n`;
+    if (!tracked) { f.git("rm", "-q", ".mex/SETUP.md"); f.git("commit", "-qm", "drop stock setup"); }
+    put(f.root, ".mex/SETUP.md", custom);
+    if (tracked) { f.git("add", ".mex/SETUP.md"); f.git("commit", "-qm", "custom setup"); }
+    const dirty = `${custom}Later local note.\n`;
+    if (tracked) put(f.root, ".mex/SETUP.md", dirty);
+    const kept = tracked ? dirty : custom;
+    const p = prepareUpgrade(f.options, now);
+    expect(p.ready).toBe(true);
+    expect(p.tracked.find(c => c.path === ".mex/SETUP.md")).toBeUndefined();
+    expect(p.local.find(c => c.path === ".mex/SETUP.md")).toBeUndefined();
+    expect(p.issues).toContainEqual({ code: "OBSOLETE_DOCUMENT_REVIEW", path: ".mex/SETUP.md", blocking: false });
+    expect(p.retained).toContain(".mex/SETUP.md");
+    expect(p.carried).not.toContain(".mex/SETUP.md");
+    const result = await runUpgrade(f.options, p.revision, { now });
+    expect(readFileSync(join(f.root, ".mex/SETUP.md"), "utf8")).toBe(kept);
+    expect(f.git("ls-tree", "--name-only", result.branch, "--", ".mex/SETUP.md")).toBe(tracked ? ".mex/SETUP.md" : "");
+    if (tracked) expect(f.git("rev-parse", `${result.branch}:.mex/SETUP.md`)).toBe(f.git("rev-parse", "HEAD:.mex/SETUP.md"));
+  });
+
+  it("never deletes a committed custom SETUP.md when the checkout is dirty with the stock template", async () => {
+    const f = fixture(), custom = `${stockSetup.replace(/\r\n/gu, "\n")}Human setup note.\n`;
+    put(f.root, ".mex/SETUP.md", custom);
+    f.git("add", ".mex/SETUP.md"); f.git("commit", "-qm", "custom setup");
+    put(f.root, ".mex/SETUP.md", stockSetup);
+    const p = prepareUpgrade(f.options, now);
+    expect(p.ready).toBe(true);
+    expect(p.tracked.find(c => c.path === ".mex/SETUP.md")).toBeUndefined();
+    expect(p.local.find(c => c.path === ".mex/SETUP.md")).toBeUndefined();
+    expect(p.retained).toContain(".mex/SETUP.md");
+    expect(p.carried).not.toContain(".mex/SETUP.md");
+    const result = await runUpgrade(f.options, p.revision, { now });
+    expect(readFileSync(join(f.root, ".mex/SETUP.md"), "utf8")).toBe(stockSetup);
+    expect(f.git("ls-tree", "--name-only", result.branch, "--", ".mex/SETUP.md")).toBe(".mex/SETUP.md");
+    expect(f.git("rev-parse", `${result.branch}:.mex/SETUP.md`)).toBe(f.git("rev-parse", "HEAD:.mex/SETUP.md"));
+  });
+
   it("builds the 0.9 config on 0.8's untracked one and clears the local copy so the merged branch pulls cleanly", async () => {
     const f = fixture(), old = '{\n  "scaffold_id": "kept-id",\n  "origin": null\n}\n';
     put(f.root, ".mex/config.json", old);
@@ -334,6 +377,44 @@ describe("reviewed legacy upgrade", () => {
     expect(JSON.parse(f.git("show", `${result.branch}:.mex/config.json`))).toMatchObject({ scaffold_id: "kept-id", upgrade: { from: "0.8" } });
     expect(existsSync(join(f.root, ".mex/config.json"))).toBe(false);
     f.git("merge", "--quiet", "--ff-only", result.branch);
+  });
+
+  it.each([
+    { label: "untracked", stage: false, tracked: false },
+    { label: "staged", stage: true, tracked: false },
+    { label: "dirty tracked", stage: false, tracked: true },
+  ])("blocks a $label .mex/config.json that holds a secret before the review branch", async ({ stage, tracked }) => {
+    const f = fixture(), dummy = "DUMMY_UPGRADE_CONFIG_SECRET";
+    const secret = `{\n  "scaffold_id": "kept-id",\n  "api_key": "${dummy}",\n  "origin": null\n}\n`;
+    if (tracked) {
+      put(f.root, ".mex/config.json", '{\n  "scaffold_id": "kept-id",\n  "origin": null\n}\n');
+      f.git("add", ".mex/config.json"); f.git("commit", "-qm", "tracked config");
+    }
+    put(f.root, ".mex/config.json", secret);
+    if (stage) f.git("add", ".mex/config.json");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.ready).toBe(false);
+    expect(p.issues).toContainEqual({ code: "CONFIG_SECRET", path: ".mex/config.json", blocking: true });
+    const dumped = JSON.stringify(p);
+    expect(dumped).not.toContain(dummy);
+    expect(p.diff).not.toContain(dummy);
+    expect(p.tracked.some(change => change.path === ".mex/config.json")).toBe(false);
+    expect(p.local.some(change => change.path === ".mex/config.json")).toBe(false);
+    await expect(runUpgrade(f.options, p.revision, { now })).rejects.toMatchObject({ code: "STALE_PREVIEW" });
+    expect(readFileSync(join(f.root, ".mex/config.json"), "utf8")).toBe(secret);
+    expect(existsSync(p.home)).toBe(false);
+    expect(f.git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe("");
+    expect(f.git("worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
+  });
+
+  it("keeps malformed config as invalid JSON rather than a secret finding", () => {
+    const f = fixture();
+    put(f.root, ".mex/config.json", "{not json");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.ready).toBe(false);
+    expect(p.issues.map(issue => issue.code)).toContain("LEGACY_INVALID_CONFIG");
+    expect(p.issues.map(issue => issue.code)).not.toContain("CONFIG_SECRET");
+    expect(readFileSync(join(f.root, ".mex/config.json"), "utf8")).toBe("{not json");
   });
 
   it("treats every checkout of the merged upgrade branch as a 0.9 repo", async () => {

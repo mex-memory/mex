@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from "node:child_process";
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 
 /** What a pid is, for a stop that must not signal a process it cannot name. */
@@ -12,7 +12,7 @@ export interface ProcessIdentity {
 }
 
 export type CommandLookup =
-  | { status: "ok"; command: string }
+  | { status: "ok"; command: string; image?: string }
   | { status: "gone" }
   | { status: "timeout" }
   | { status: "unreadable" };
@@ -88,26 +88,75 @@ export async function identifyProcess(pid: number, lookup: ProcessLookup = {}): 
   return isMexCommand(looked.command) ? { kind: "mex", name } : { kind: "other", name };
 }
 
-function readCommand(pid: number, timeoutMs: number): Promise<CommandLookup> {
-  if (process.platform === "linux") return Promise.resolve(linuxCommand(pid));
+function readCommand(pid: number, timeoutMs: number, verifyImage = false): Promise<CommandLookup> {
+  if (process.platform === "linux") return Promise.resolve(linuxCommand(pid, verifyImage));
   if (process.platform === "win32") {
-    const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}' -ErrorAction SilentlyContinue; if ($null -eq $p) { 'GONE' } else { $p.CommandLine }`;
-    return runCommand("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], timeoutMs);
+    const fields = verifyImage ? "$p.Name; $p.CommandLine" : "$p.CommandLine";
+    const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}' -ErrorAction SilentlyContinue; if ($null -eq $p) { 'GONE' } else { ${fields} }`;
+    const result = runCommand("powershell.exe", windowsPowerShellArgs(script), timeoutMs);
+    if (!verifyImage) return result;
+    return result.then(value => {
+      if (value.status !== "ok") return value;
+      const [image, command] = value.command.split(/\r?\n/u, 2);
+      return command ? { status: "ok", image, command } : { status: "unreadable" };
+    });
   }
-  return runCommand("ps", ["-p", String(pid), "-o", "args="], timeoutMs);
+  const command = runCommand("ps", ["-ww", "-p", String(pid), "-o", "args="], timeoutMs);
+  if (!verifyImage) return command;
+  return Promise.all([command, runCommand("ps", ["-ww", "-p", String(pid), "-o", "comm="], timeoutMs)])
+    .then(([args, image]) => {
+      if (args.status !== "ok") return args;
+      return image.status === "ok" ? { ...args, image: image.command } : image;
+    });
 }
 
 /** A zombie is not holding files. An empty cmdline is not a name. */
-function linuxCommand(pid: number): CommandLookup {
+function linuxCommand(pid: number, preserveArgs = false): CommandLookup {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
     const state = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[0];
     if (state === "Z") return { status: "gone" };
-    const command = readFileSync(`/proc/${pid}/cmdline`).toString("utf8").replaceAll("\0", " ").trim();
-    return command ? { status: "ok", command } : { status: "unreadable" };
+    const argv = readFileSync(`/proc/${pid}/cmdline`).toString("utf8");
+    const command = preserveArgs ? argv : argv.replaceAll("\0", " ").trim();
+    const image = preserveArgs ? readlinkSync(`/proc/${pid}/exe`).replace(/ \(deleted\)$/u, "") : undefined;
+    return command ? { status: "ok", command, image } : { status: "unreadable" };
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === "ENOENT" ? { status: "gone" } : { status: "unreadable" };
   }
+}
+
+/** For signaling: prove the Node image and exact helper invocation for this install and home. */
+export async function identifyBackgroundHelper(pid: number, home: string, entry: string, timeoutMs: number,
+  lookup: ProcessLookup & { platform?: NodeJS.Platform } = {},
+): Promise<ProcessIdentity["kind"]> {
+  if (!Number.isSafeInteger(pid) || pid <= 1 || pid === process.pid || !entry) return "unknown";
+  const alive = lookup.alive ?? processIsAlive;
+  if (!alive(pid)) return "gone";
+  const read = lookup.read ?? ((target: number) => readCommand(target, timeoutMs, true));
+  let looked: CommandLookup;
+  try { looked = await read(pid); }
+  catch { return alive(pid) ? "unknown" : "gone"; }
+  if (!alive(pid) || looked.status === "gone") return "gone";
+  if (looked.status !== "ok" || !looked.command) return "unknown";
+  return isBackgroundInvocation(looked, home, entry, lookup.platform ?? process.platform) ? "mex" : "other";
+}
+
+function isBackgroundInvocation(looked: Extract<CommandLookup, { status: "ok" }>, home: string, entry: string, platform: NodeJS.Platform): boolean {
+  const [, ...args] = commandTokens(looked.command);
+  const image = looked.image?.split(/[\\/]/u).pop();
+  if (!(platform === "win32" ? /^node\.exe$/iu : /^node$/u).test(image ?? "")) return false;
+  const first = /^--max-old-space-size=\d+$/u.test(args[0] ?? "") ? 1 : 0;
+  if (args.length === first + 3 && args[first + 1] === "__background"
+    && pathKey(args[first]!) === pathKey(entry) && pathKey(args[first + 2]!) === pathKey(home)) return true;
+  if (platform !== "darwin") return false;
+  // macOS ps flattens argv, including paths containing spaces. Compare the whole invocation.
+  for (const node of [process.execPath, "node"]) {
+    const prefix = `${node} `;
+    if (!looked.command.startsWith(prefix)) continue;
+    const invocation = looked.command.slice(prefix.length).replace(/^--max-old-space-size=\d+ /u, "");
+    if (invocation === `${entry} __background ${home}`) return true;
+  }
+  return false;
 }
 
 function runCommand(command: string, args: readonly string[], timeoutMs: number): Promise<CommandLookup> {
@@ -148,7 +197,8 @@ function runCommand(command: string, args: readonly string[], timeoutMs: number)
       clearTimeout(timer);
       if (timedOut) { finish({ status: "timeout" }); return; }
       const text = output.trim();
-      if (text === "GONE" || (code !== 0 && !text)) { finish({ status: "gone" }); return; }
+      if (text === "GONE") { finish({ status: "gone" }); return; }
+      if (code !== 0) { finish({ status: "unreadable" }); return; }
       finish(text ? { status: "ok", command: text } : { status: "unreadable" });
     });
   });
@@ -299,18 +349,38 @@ export type ProcessList = { ok: true; processes: ListedProcess[] } | { ok: false
 /** One look at every process command line. A slow or unreadable look is not an empty machine. */
 export function listProcessCommands(): Promise<ProcessList> {
   if (process.platform === "linux") return Promise.resolve(linuxProcessList());
-  if (process.platform === "win32") {
-    // Newlines separate PowerShell statements. A space-joined script is a syntax error, which is not an empty machine.
-    const script = `
-Get-CimInstance Win32_Process | ForEach-Object {
-  $line = $_.CommandLine
-  if ($null -eq $line -or $line -eq '') { return }
+  if (process.platform === "win32") return Promise.resolve(listWindowsProcessCommands());
+  return Promise.resolve(readPsList());
+}
+
+// Read only the two required fields. Buffer the CIM query before emitting rows
+// so a provider error cannot turn a partial list into permission to uninstall.
+const windowsListScript = `
+$ErrorActionPreference = 'Stop'
+foreach ($p in (Get-CimInstance Win32_Process -Property ProcessId,CommandLine)) {
+  $line = $p.CommandLine
+  if ($null -eq $line -or $line -eq '') { continue }
   $bytes = [System.Text.Encoding]::Unicode.GetBytes([string]$line)
-  '{0} {1}' -f $_.ProcessId, [Convert]::ToBase64String($bytes)
+  [Console]::WriteLine(('{0} {1}' -f $p.ProcessId, [Convert]::ToBase64String($bytes)))
 }`;
-    return Promise.resolve(readProcessList("powershell.exe", windowsPowerShellArgs(script), true, PROCESS_LIST_MS));
+
+function windowsSnapshot(): string {
+  return execFileSync("powershell.exe", windowsPowerShellArgs(windowsListScript), {
+    encoding: "utf8", timeout: PROCESS_LIST_MS, maxBuffer: 8_000_000, windowsHide: true,
+  });
+}
+
+export function listWindowsProcessCommands(snapshot = windowsSnapshot): ProcessList {
+  // Cold CIM startup can exceed the first deadline on Windows ARM. Discard
+  // all output from a failed attempt and retry only a timeout, once.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return decodeWindowsList(snapshot());
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ETIMEDOUT") return { ok: false, reason: "unreadable" };
+      if (attempt === 1) return { ok: false, reason: "timeout" };
+    }
   }
-  return Promise.resolve(readProcessList("ps", ["-axww", "-o", "pid=,command="], false));
 }
 
 function linuxProcessList(): ProcessList {
@@ -335,17 +405,17 @@ export function windowsPowerShellArgs(script: string): string[] {
   return ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script];
 }
 
-function readProcessList(command: string, args: readonly string[], encoded: boolean, timeoutMs = LOOKUP_MS): ProcessList {
+function readPsList(): ProcessList {
   try {
-    const output = execFileSync(command, args, {
-      encoding: "utf8", timeout: timeoutMs, maxBuffer: 8_000_000, windowsHide: true,
+    const output = execFileSync("ps", ["-axww", "-o", "pid=,command="], {
+      encoding: "utf8", timeout: LOOKUP_MS, maxBuffer: 8_000_000, windowsHide: true,
     });
-    return encoded ? decodeWindowsList(output) : decodePsList(output);
+    return decodePsList(output);
   } catch (error) {
     const err = error as NodeJS.ErrnoException & { stdout?: unknown };
     if (err.code === "ETIMEDOUT") return { ok: false, reason: "timeout" };
     const output = typeof err.stdout === "string" ? err.stdout : "";
-    if (output.trim()) return encoded ? decodeWindowsList(output) : decodePsList(output);
+    if (output.trim()) return decodePsList(output);
     return { ok: false, reason: "unreadable" };
   }
 }
@@ -362,7 +432,8 @@ function decodeWindowsList(output: string): ProcessList {
       if (command) processes.push({ pid, command });
     } catch { /* one unreadable line is not the whole list */ }
   }
-  return { ok: true, processes };
+  // At least the PowerShell process doing the lookup should be visible.
+  return processes.length ? { ok: true, processes } : { ok: false, reason: "unreadable" };
 }
 
 function decodePsList(output: string): ProcessList {

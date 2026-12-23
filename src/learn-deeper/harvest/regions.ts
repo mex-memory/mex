@@ -1,4 +1,5 @@
-import { command, diffText } from "../git.js";
+import { Stopped } from "../forge.js";
+import { command, diffText, GIT_METADATA_MS } from "../git.js";
 import { sourceDigest } from "../source.js";
 import { safePath, safeRaw, type Gaps } from "./evidence.js";
 import type { Candidate, Region } from "./types.js";
@@ -6,7 +7,7 @@ import type { Candidate, Region } from "./types.js";
 export const oid = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const CONTEXT = 15;
 export const MAX_BLOB = 512 << 10;
-const MAX_BLOB_READS = 96;
+const CACHED_BLOBS = 96;
 const MAX_REGION = 8 << 10;
 const MAX_HUNK = 64 << 10;
 const MAX_ANCHOR_LINES = 16;
@@ -23,41 +24,73 @@ export type ReadReviewedFile = (commit: string, path: string, headRepo?: string,
 export class RegionReader {
   private readonly reads = new Map<string, Promise<string | undefined>>();
   private readonly entries = new Map<string, Promise<string | null | undefined>>();
-  limitReached = false;
-  constructor(readonly root: string, private readonly readRemote?: ReadReviewedFile) {}
+  constructor(readonly root: string, private readonly readRemote?: ReadReviewedFile, readonly signal?: AbortSignal) {}
 
-  read(commit: string, path: string): Promise<string[] | undefined> {
-    return this.local(commit, path).then(raw => raw === undefined ? undefined : splitLines(raw));
+  private check() {
+    if (this.signal?.aborted) throw new Stopped();
+  }
+
+  // Bound retained memory, never the number of files a batch may examine.
+  private remember<T>(cache: Map<string, Promise<T>>, key: string, value: Promise<T>) {
+    if (cache.size >= CACHED_BLOBS) cache.delete(cache.keys().next().value!);
+    cache.set(key, value);
+  }
+
+  async git(args: string[], limit?: number, timeout?: number) {
+    this.check();
+    const result = await command(this.root, "git", args, undefined, limit, timeout, false, this.signal);
+    this.check();
+    return result;
+  }
+
+  async parent(merge: string, known?: string) {
+    if (!oid.test(merge)) return;
+    if (known && oid.test(known)) return known;
+    const parent = (await this.git(["rev-parse", "--verify", merge + "^"]))?.trim();
+    return parent && oid.test(parent) ? parent : undefined;
+  }
+
+  // A path can disappear between the review and merge even if the forge
+  // omitted its replacement from the PR file list. Tree changes are hints,
+  // not proof of a rename. The caller must still obtain a unique code match.
+  async paths(from: string, to: string, change: "A" | "D"): Promise<string[]> {
+    if (!oid.test(from) || !oid.test(to)) return [];
+    const raw = await this.git(["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z", "--no-renames",
+      "--diff-filter=" + change, from, to, "--"], 2 << 20, GIT_METADATA_MS);
+    return (raw ?? "").split("\0").filter(safePath);
+  }
+
+  async read(commit: string, path: string): Promise<string[] | undefined> {
+    const raw = await this.local(commit, path);
+    return raw === undefined ? undefined : splitLines(raw);
   }
 
   private local(commit: string, path: string): Promise<string | undefined> {
+    this.check();
     if (!oid.test(commit) || !safePath(path)) return Promise.resolve(undefined);
     const key = `${commit}:${path}`;
     let read = this.reads.get(key);
     if (!read) {
-      if (this.reads.size >= MAX_BLOB_READS) {
-        this.limitReached = true;
-        return Promise.resolve(undefined);
-      }
-      read = command(this.root, "git", ["show", "--no-ext-diff", "--no-textconv", key], undefined, MAX_BLOB)
+      read = this.git(["show", "--no-ext-diff", "--no-textconv", key], MAX_BLOB)
         .then(raw => raw?.includes("\0") ? undefined : raw);
-      this.reads.set(key, read);
+      this.remember(this.reads, key, read);
     }
     return read;
   }
 
   /** Null means the tree is readable and the path is absent. */
   private entry(commit: string, path: string): Promise<string | null | undefined> {
-    if (!oid.test(commit) || !safePath(path) || this.limitReached) return Promise.resolve(undefined);
+    this.check();
+    if (!oid.test(commit) || !safePath(path)) return Promise.resolve(undefined);
     const key = `${commit}:${path}`;
     let entry = this.entries.get(key);
     if (!entry) {
-      entry = command(this.root, "git", ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path]).then(raw => {
+      entry = this.git(["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path]).then(raw => {
         if (raw === "") return null;
         const match = /^100(?:644|755) blob ([a-f0-9]+)\t([^\0]+)\0$/u.exec(raw ?? "");
         return match?.[2] === path && oid.test(match[1]!) ? match[1] : undefined;
       });
-      this.entries.set(key, entry);
+      this.remember(this.entries, key, entry);
     }
     return entry;
   }
@@ -68,7 +101,7 @@ export class RegionReader {
 
   async reviewed(commit: string, path: string, headRepo?: string, historical = false): Promise<string[] | undefined> {
     const local = await this.read(commit, path);
-    if (local !== undefined || !this.readRemote || this.limitReached || !oid.test(commit) || !safePath(path)) return local;
+    if (local !== undefined || !this.readRemote || !oid.test(commit) || !safePath(path)) return local;
     const remote = await this.remote(commit, path, headRepo, historical);
     return remote === undefined ? undefined : splitLines(remote);
   }
@@ -79,16 +112,19 @@ export class RegionReader {
   }
 
   private async remote(commit: string, path: string, headRepo: string | undefined, historical: boolean): Promise<string | undefined> {
-    if (!this.readRemote || this.limitReached || !oid.test(commit) || !safePath(path)) return undefined;
+    if (!this.readRemote || !oid.test(commit) || !safePath(path)) return undefined;
     const entry = await this.entry(commit, path);
     if (entry === null) return undefined;
     if (entry) {
       // A readable object that failed the local read may be binary or too large.
-      if (await command(this.root, "git", ["cat-file", "-e", entry]) !== undefined) return undefined;
-    } else if (await command(this.root, "git", ["cat-file", "-e", commit]) !== undefined) {
+      if (await this.git(["cat-file", "-e", entry]) !== undefined) return undefined;
+    } else if (await this.git(["cat-file", "-e", commit]) !== undefined) {
       return undefined;
     }
-    return this.readRemote(commit, path, headRepo, entry, historical);
+    this.check();
+    const result = await this.readRemote(commit, path, headRepo, entry, historical);
+    this.check();
+    return result;
   }
 }
 
@@ -291,8 +327,105 @@ function suggestionSpan(span: Span, lines: string[], replacement: string[], full
 
 export interface ReviewLocation {
   path: string; side: string; first: number; last: number; hunk: string; original: string;
-  merge?: string; head: string; changedPaths: string[]; headRepo?: string;
+  merge?: string; mergeParent?: string; head: string; changedPaths: string[]; headRepo?: string;
   suggestion?: string[] | null;
+  continuations?: () => Iterable<string>;
+}
+
+// A continuation must include the exact unified header and every recorded
+// row. It contributes only context for locating the merge. Never expand the
+// saved quote, shift the anchor, or choose between conflicting extensions.
+function continuedSpan(where: ReviewLocation, span: Span): Span | undefined {
+  if (!where.continuations || span.last !== span.lines.length) return;
+  const prefix = where.hunk.replace(/\n$/u, "") + "\n";
+  let longest: string | undefined;
+  for (const diff of where.continuations()) {
+    if (!diff.startsWith(prefix) || Buffer.byteLength(diff) > MAX_HUNK || safeRaw(diff) !== diff) continue;
+    const full = diff.endsWith("\n") ? diff : diff + "\n";
+    if (longest && longest.startsWith(full)) continue;
+    if (longest && !full.startsWith(longest)) return;
+    longest = full;
+  }
+  if (!longest) return;
+  const extended = hunkSpan(longest, "RIGHT", where.first, where.last);
+  if (extended && extended.lines.length > span.last) return extended;
+}
+
+// The wider bracket may include a new block inserted next to the
+// reviewed lines. Only refine it when the ordered line matches lie
+// entirely inside that bracket, with context on both sides.
+function continuedMatch(span: Span, lines: string[]): Span | undefined {
+  const bracket = align(span, lines);
+  if (!bracket || !span.first || span.last >= span.lines.length) return;
+  const narrower = mapSpan(span, lines);
+  const chosen = narrower && narrower.first >= bracket.first && narrower.last <= bracket.last &&
+    narrower.first < narrower.last ? narrower : bracket;
+  return { ...chosen, context: DIFF_CONTEXT };
+}
+
+// Exact unchanged text can still be found when the review ends at the
+// comment or no globally unique line remains for an ordered diff. This
+// recovers context only. It never counts an unchanged line as a fix.
+function unchanged(span: Span, lines: string[]): Span | undefined {
+  const anchor = span.lines.slice(span.first, span.last);
+  if (!anchor.some(line => lineContent.test(line)) || hits(span.lines, anchor).length !== 1) return;
+  const matches = hits(lines, anchor);
+  if (matches.length === 1) return { lines, first: matches[0]!, last: matches[0]! + anchor.length, offset: 0, context: DIFF_CONTEXT };
+}
+
+// A hunk can be much longer than a normal three-line context. Searching
+// line-delimited text avoids a quadratic scan of large repetitive files.
+function uniqueBlock(lines: string[], block: string[]): number | undefined {
+  const text = "\n" + lines.join("\n") + "\n", needle = "\n" + block.join("\n") + "\n";
+  const at = text.indexOf(needle);
+  if (at === -1 || text.indexOf(needle, at + 1) !== -1) return;
+  let first = 0;
+  for (let i = 0; i < at; i++) if (text.charCodeAt(i) === 10) first++;
+  return first;
+}
+
+async function leftSource(where: ReviewLocation, recorded: Span, reader: RegionReader, gaps: Gaps) {
+  const { merge, original, path } = where;
+  const parent = merge && await reader.parent(merge, where.mergeParent);
+  if (!merge || !parent) {
+    gaps.messages.add("Some left-side review bases could not be recovered.");
+    return;
+  }
+  // A squash merge often leaves the reviewed branch absent from the clone.
+  // The pinned first parent can witness the recorded hunk, but never claim
+  // it was the fork point. Cite the commit actually read and require exact,
+  // unique evidence before using any substitute for a known merge base.
+  const base = (await reader.git(["merge-base", "--all", original, parent], 1024, GIT_METADATA_MS))?.trim();
+  const commit = base && oid.test(base) ? base : parent;
+  const locate = (lines: string[], substitute: boolean): Span | undefined => {
+    let start = recorded.offset;
+    if (substitute) {
+      if (!recorded.lines.some(line => lineContent.test(line))) return;
+      const match = uniqueBlock(lines, recorded.lines);
+      if (match === undefined) return;
+      start = match;
+      if (start !== recorded.offset && recorded.lines.filter(line => lineContent.test(line)).length < 2) return;
+    } else if (!same(recorded.lines, lines.slice(start, start + recorded.lines.length))) return;
+    return { lines, offset: 0, first: start + recorded.first, last: start + recorded.last };
+  };
+  const blob = await reader.reviewed(commit, path, undefined, true);
+  const span = blob && locate(blob, commit !== base);
+  if (span) return { path, commit, span };
+  if (!blob && await reader.absent(commit, path)) {
+    // The forge can give the destination path even for a left-side comment.
+    let found: { path: string; commit: string; span: Span } | undefined;
+    for (const source of await reader.paths(commit, merge, "D")) {
+      const lines = await reader.reviewed(commit, source, undefined, true);
+      if (!lines) { found = undefined; break; }
+      const match = locate(lines, true);
+      if (!match) continue;
+      if (found) { found = undefined; break; }
+      found = { path: source, commit, span: match };
+    }
+    if (found) return found;
+  }
+  gaps.messages.add(blob ? "Some left-side review bases did not match the recorded hunk."
+    : "Some left-side review bases could not be recovered.");
 }
 
 export async function reviewRegions(where: ReviewLocation, reader: RegionReader, gaps: Gaps):
@@ -305,24 +438,15 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
   }
   const hunkCode = hunkSpan(hunk, side, first, last);
   if (!hunkCode || !oid.test(where.original)) return { actedOn: false };
-  let original = where.original;
-  if (side === "LEFT") {
-    const base = merge && oid.test(merge) ? (await command(reader.root, "git", ["merge-base", original, merge + "^"]))?.trim() : undefined;
-    if (!base || !oid.test(base)) {
-      gaps.messages.add("Some left-side review bases could not be recovered.");
-      return { actedOn: false };
-    }
-    original = base;
-  }
-  let span = hunkCode;
-  const blob = await reader.reviewed(original, path, side === "RIGHT" ? where.headRepo : undefined);
+  const source = side === "LEFT" ? await leftSource(where, hunkCode, reader, gaps) : undefined;
+  if (side === "LEFT" && !source) return { actedOn: false };
+  const original = source?.commit ?? where.original;
+  let span = source?.span ?? hunkCode;
+  const blob = side === "RIGHT" ? await reader.reviewed(original, path, where.headRepo) : undefined;
   if (blob && same(hunkCode.lines, blob.slice(hunkCode.offset, hunkCode.offset + hunkCode.lines.length))) {
     span = { lines: blob, offset: 0, first: first - 1, last };
-  } else if (side === "LEFT") {
-    gaps.messages.add("Some left-side review bases did not match the recorded hunk.");
-    return { actedOn: false };
   }
-  const before = cut(path, original, span, gaps);
+  const before = cut(source?.path ?? path, original, span, gaps);
   if (!before) return { actedOn: false };
   const anchorLines = span.lines.slice(span.first, span.last);
   const anchor = anchorLines.join("\n");
@@ -332,8 +456,8 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
     // GitHub can end a hunk at the anchor. When the reviewed commit is
     // absent locally, the matching left side can supply the next context.
     const left = hunkSide(hunk, "LEFT"), parent = left && left.start > 0 && left.lines.length >= 2
-      ? (await command(reader.root, "git", ["rev-parse", "--verify", merge + "^"]))?.trim() : undefined;
-    const base = parent && await reader.reviewed(parent, path);
+      ? await reader.parent(merge, where.mergeParent) : undefined;
+    const base = parent && await reader.reviewed(parent, path, undefined, true);
     const end = left ? left.start - 1 + left.lines.length : 0;
     if (base && left && same(left.lines, base.slice(left.start - 1, end))) context = { ...span, lines: [...span.lines, ...base.slice(end, end + 3)] };
   }
@@ -344,14 +468,22 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
     const fullFile = span !== hunkCode;
     const locateAfter = (lines: string[], samePath: boolean) => {
       if (suggestion === null || (suggestion !== undefined && side !== "RIGHT")) return undefined;
-      const mapped = fullFile && samePath ? mapSpan(span, lines) : align(context, lines);
+      const identical = !samePath && fullFile && exact(span.lines, lines);
+      let mapped = fullFile && (samePath || identical) ? mapSpan(span, lines) ?? align(context, lines) : align(context, lines);
+      if (!mapped && samePath && suggestion === undefined) mapped = unchanged(span, lines);
+      if (!mapped && samePath && side === "RIGHT" && !blob) {
+        const extended = continuedSpan(where, span);
+        if (extended) mapped = continuedMatch(extended, lines);
+      }
       return suggestion === undefined ? mapped : suggestionSpan(context, lines, suggestion, fullFile && samePath, mapped);
     };
     if (merged) afterSpan = locateAfter(merged, true);
     else if (await reader.absent(merge, path)) {
       // A short mapped interval alone doesn't establish which changed path is a rename.
       const matches: Array<{ path: string; span: Span }> = [];
-      for (const renamed of where.changedPaths.filter(changed => changed !== path).slice(0, 12)) {
+      const paths = new Set([...where.changedPaths, ...await reader.paths(original, merge, "A")]);
+      for (const renamed of paths) {
+        if (renamed === path || !safePath(renamed)) continue;
         const revised = await reader.reviewed(merge, renamed, undefined, true);
         if (!revised && !await reader.absent(merge, renamed)) {
           matches.length = 0;
@@ -375,11 +507,14 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
     const location = current && mapSpan(afterSpan, current);
     if (location) code.head = cut(afterPath, head, location, gaps);
   }
-  // Insertions beside the anchor can widen the bracket without changing any
-  // of the reviewed lines. Credit only the removal or replacement of those lines.
+  // Insertions beside or between reviewed lines do not show that any of
+  // those lines were fixed. An exact applied suggestion is separate proof.
   const afterLines = afterSpan?.lines.slice(afterSpan.first, afterSpan.last);
-  const actedOn = !!code.after && !!afterLines && (suggestion !== undefined
-    || !afterLines.some((_, i) => same(anchorLines, afterLines.slice(i, i + anchorLines.length))));
+  let retained = 0;
+  for (const line of afterLines ?? []) {
+    if (retained < anchorLines.length && normalize(line) === normalize(anchorLines[retained]!)) retained++;
+  }
+  const actedOn = !!code.after && !!afterLines && (suggestion !== undefined || retained < anchorLines.length);
   return { code, actedOn };
 }
 
@@ -387,8 +522,8 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
 export async function commitRegions(reader: RegionReader, path: string, from: string, to: string, gaps: Gaps):
 Promise<{ before?: Region; after?: Region; anchor?: string }> {
   if (!oid.test(from) || !oid.test(to) || !safePath(path)) return {};
-  let diff = await command(reader.root, "git", ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
-    "--no-color", "--no-renames", "-U0", from, to, "--", path], undefined, MAX_HUNK);
+  let diff = await reader.git(["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
+    "--no-color", "--no-renames", "-U0", from, to, "--", path], MAX_HUNK);
   let snapshots: readonly [string, string] | undefined;
   if (diff === undefined) {
     const before = await reader.snapshot(from, path), after = await reader.snapshot(to, path);

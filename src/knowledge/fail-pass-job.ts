@@ -37,8 +37,8 @@ export interface FailPassRead { proposals: Proposal[]; through: number; more: bo
  * New transitions in this checkout after the cursor. A session is read from its
  * start (bounded), so a failure before the cursor still pairs with a pass after
  * it; only transitions that completed after the cursor are proposed. Scripted
- * sessions and paused sessions never count. Subagent rows and MEX's own runs
- * are never in the journal (the hook leaves them out).
+ * sessions and paused sessions never count. A subagent's edits are stored
+ * under a mex:sub session and are not read here.
  */
 export function readFailPass(writer: RecordWriter, project: string, checkout: string): FailPassRead | undefined {
   const hooks = openHooksReadOnly({ home: writer.location.home });
@@ -46,9 +46,9 @@ export function readFailPass(writer: RecordWriter, project: string, checkout: st
     if (!hooks || hooks.diagnostic) return undefined;
     const after = cursor(writer, project, checkout);
     const page = hooks.all<{ id: number; session_id: string }>(`SELECT j.id,j.session_id FROM journal j JOIN sessions s ON s.session_id=j.session_id
-      WHERE s.project_id=? AND s.checkout=? AND j.id>? AND j.kind IN ('command','edit') ORDER BY j.id LIMIT ?`, project, checkout, after, FAIL_PASS_LIMITS.rows);
+      WHERE s.project_id=? AND s.checkout=? AND j.id>? AND j.kind IN ('command','edit') AND s.session_id NOT LIKE 'mex:%' ORDER BY j.id LIMIT ?`, project, checkout, after, FAIL_PASS_LIMITS.rows);
     const through = page.at(-1)?.id ?? after;
-    const proposals = new Map<string, Proposal>();
+    const latest = new Map<string, { pass: number; proposal: Proposal }>();
     let skipped = 0;
     const sessions = [...new Set(page.map(row => row.session_id))];
     for (const session of sessions) {
@@ -66,10 +66,13 @@ export function readFailPass(writer: RecordWriter, project: string, checkout: st
       for (const transition of findTransitions(rows)) {
         if (transition.pass.id <= after) continue;
         const proposal = transitionProposal(transition, meta.agent);
-        proposals.set(proposal.key!, proposal);
+        // Sessions can interleave. Keep the scope of the last verified pass, not the last session visited.
+        if (proposal && transition.pass.id > (latest.get(proposal.key!)?.pass ?? 0)) {
+          latest.set(proposal.key!, { pass: transition.pass.id, proposal });
+        }
       }
     }
-    return { proposals: [...proposals.values()], through, more: page.length >= FAIL_PASS_LIMITS.rows, sessions: sessions.length, skipped };
+    return { proposals: [...latest.values()].map(item => item.proposal), through, more: page.length >= FAIL_PASS_LIMITS.rows, sessions: sessions.length, skipped };
   } finally { hooks?.close(); }
 }
 

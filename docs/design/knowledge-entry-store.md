@@ -11,7 +11,7 @@ usage and observation clocks are local. The package-root API is unchanged.
   <id>` reads the complete entry.
 - `mex edit <id> "corrected fact and reason"` preserves the entry ID and scope,
   and removes checks/trigger patterns that no longer attest to the new claim.
-- `mex wrong <id> "reason"` and `mex forget <id> "reason"` retire an entry.
+- `mex wrong <id> "reason"` from a person retires an entry. From an agent, a learned rule is held until the judge confirms that report or a person runs `mex review verify <id>`. `mex forget <id> "reason"` retires an entry.
   A personal retirement is a durable, project-scoped local tombstone. Its old
   Markdown bytes cannot reactivate that ID when restored. It is a visibility
   and no-resurrection contract, not secure erasure of backups or old copies.

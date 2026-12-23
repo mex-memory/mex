@@ -12,20 +12,25 @@
  */
 import { createHash } from "node:crypto";
 import { slashPath } from "../file-index/glob.js";
+import { pointer } from "../repo-start/recipes/source.js";
 import { hasSecret } from "../knowledge/gates.js";
 import { KNOWLEDGE_LIMITS } from "../knowledge/entry.js";
 import type { Proposal, ProposedCheck } from "../knowledge/gate.js";
 import { patternCountKey } from "../knowledge/pattern-check.js";
 import type { DraftSupport } from "./draft-evidence.js";
+import type { WriterSource } from "./norm-writer.js";
+import type { ReviewTarget } from "./review-target.js";
 import type { Candidate, Region } from "./harvest/types.js";
 import type { ProofResult, ProvenPattern } from "./prove.js";
 import { stoppingType } from "./prove.js";
 import { squash } from "./lesson-text.js";
 import type { WriterEntry } from "./write.js";
+import { learnedFileWhen } from "./follow.js";
+import { handInProcessRule, uncheckedPractice } from "./practice.js";
 import { LEARNED_TRIAL_LABEL } from "./trial-outcomes.js";
 import type { WriterModel } from "./entries.js";
 
-export const ROUTE_LIMITS = { fixtureLines: 40, fixtureBytes: 12 << 10, sourceChecks: 6, quoteWords: 25, quoteContext: 32 } as const;
+export const ROUTE_LIMITS = { fixtureLines: 40, fixtureBytes: 12 << 10, sourceChecks: 6, quoteWords: KNOWLEDGE_LIMITS.sourceQuoteWords, quoteContext: 32 } as const;
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 
@@ -53,7 +58,7 @@ function pullLink(candidate: Candidate): string | undefined {
 }
 
 /** At most 25 words of a supporting quote, from prose rather than code, with no secret. Personal only (D9). */
-export function keptQuote(proof: ProofResult): { quote: string; text: string } | undefined {
+export function keptQuote(proof: ProofResult, completeQuotes = true): { quote: string; text: string; candidate: Candidate } | undefined {
   const members = new Map(proof.cluster.members.map(member => [member.candidate.id, member.candidate]));
   for (const { id, quote } of proof.quotes) {
     const candidate = members.get(id);
@@ -63,8 +68,11 @@ export function keptQuote(proof: ProofResult): { quote: string; text: string } |
       .find(text => text?.includes(quote.replace(/\s+/gu, " ").trim()));
     if (!prose) continue;
     const words = quote.trim().split(/\s+/u);
-    const cut = words.slice(0, ROUTE_LIMITS.quoteWords).join(" ");
-    if (cut && !hasSecret(cut) && prose.includes(cut)) return { quote: cut, text: prose };
+    // The writer can cite 30 words. The final five can contain the entire
+    // exception. Try the next verified quote before falling back to review.
+    if (completeQuotes && words.length > ROUTE_LIMITS.quoteWords) continue;
+    const kept = words.slice(0, ROUTE_LIMITS.quoteWords).join(" ");
+    if (kept && !hasSecret(kept) && prose.includes(kept)) return { quote: kept, text: prose, candidate };
   }
   return undefined;
 }
@@ -118,15 +126,91 @@ export interface Routed {
   patternCounts: ReadonlyMap<string, number>;
 }
 
+// A change description may summarize the removal, then explain which
+// alternatives remain. Don't turn the summary alone into a blanket ban.
+function omitsChoice(proof: ProofResult, descriptions?: ReadonlyMap<string, Candidate>): boolean {
+  const [item, other] = proof.cluster.observations;
+  if (!descriptions || !item || other || proof.cluster.members.length !== 1
+    || item.sourceKind !== "pr-text" || proof.scope.length !== 1) return false;
+  const source = descriptions.get(item.source.id), file = proof.scope[0]!, quote = item.quote;
+  if (source?.kind !== "pr-text" || source.prState !== "merged" || !source.pull || source.pull !== item.pull
+    || !item.source.node || !source.nodeIds.includes(item.source.node)
+    || !proof.quotes.some(q => q.id === item.id && q.quote === quote)
+    || source.hash !== item.source.hash || source.link !== item.source.link || !source.changedPaths?.includes(file)) return false;
+  const claim = proof.claim.replace(file, "");
+  const ban = /\b(?:do not|don['’]t|never|must not|avoid)\b/iu;
+  if (!ban.test(claim) || ban.test(quote)
+    || /\b(?:if|when|unless|except|otherwise|only|while|until|where|before|after|without)\b/iu.test(claim + " " + quote)
+    || !/\b(?:this|the) (?:PR|pull request|change|patch|update)\b/iu.test(quote)
+    || /\b(?:must|should)\b/iu.test(quote)) return false;
+  const [before, after, repeated] = source.text.split(quote);
+  if (!before || !after || repeated !== undefined) return false;
+  // Compare just the nearby explanation, stopping at a new heading.
+  const window = 560;
+  const next = squash(after.slice(0, window).split(/^#{1,6}\s/mu, 1)[0]!);
+  const choice = /^(.*?)\b(?:if|when)\b.+\b(?:otherwise|else)\b/iu.exec(next);
+  if (!choice) return false;
+  const words = (text: string) => new Set((text.toLowerCase().match(/[a-z]{5,}/gu) ?? []).map(w => w.replace(/s$/u, "")));
+  // Require the same subject before and after the excerpt. If the claim
+  // carries a distinguishing detail from a branch, leave it for the gate.
+  const prior = words(before.slice(-window)), cited = words(quote);
+  const subject = words(choice[1]!), detail = words(next.slice(choice[1]!.length));
+  const terms = [...words(claim)].filter(word => !cited.has(word));
+  return terms.some(word => prior.has(word) && subject.has(word))
+    && !terms.some(word => !prior.has(word) && !subject.has(word) && detail.has(word));
+}
+
+// A one-off example cannot establish a mandate or erase a stated exception.
+// Leave the proposal for a person to review, without rewriting the cited words.
+function overstatesReview(proof: ProofResult, reviewSources?: ReadonlyMap<string, WriterSource>,
+  descriptions?: ReadonlyMap<string, Candidate>): boolean {
+  if (proof.cluster.source !== "review") return false;
+  if (omitsChoice(proof, descriptions)) return true;
+  const general = new Set(proof.cluster.observations.filter(item => item.stated_as_rule).map(item => item.id));
+  const prose = (text: string) => text.replace(/`[^`]*`/gu, " ");
+  const quotes = proof.quotes.filter(item => general.has(item.id)).map(item => prose(item.quote));
+  const claim = prose(proof.claim);
+  // Some reviewers describe a usual practice or explicitly compare choices.
+  // Look at the advice itself, excluding the explanation ("usually costly").
+  // A separate, firmer source may still establish the requirement.
+  if (reviewSources && proof.quotes.length && proof.quotes.every(({ id }) => reviewSources.get(id)?.needsReview)) return true;
+  if (reviewSources && proof.quotes.length && !/\b(?:prefer\w*|generally|usually|normally|ideally|where possible|when possible|consider|can|may)\b/iu.test(claim)) {
+    const tentative = /\b(?:ideally|usually|preferably|(?:would|might) be (?:better|preferable))\b/iu;
+    if (proof.quotes.every(({ quote }) => {
+      const instruction = prose(quote).split(/(?:[.!?;]|,\s+(?:it['’]s|this|that)|\b(?:because|since|so that)\b)/iu, 1)[0]!;
+      return tentative.test(instruction) && !/\b(?:always|must|require\w*|never)\b/iu.test(instruction);
+    })) return true;
+  }
+  if (!quotes.length) return false;
+  // "Every other" describes the cases left after an exclusion. A universal
+  // claim still needs independent support if it leaves that exclusion out.
+  const exception = /\b(?:(?:all|every)\s+other|all\s+but|except|unless|excluding|other\s+than|with\s+the\s+exception\s+of)\b/iu;
+  if (/\b(?:every|each|all|always|never)\b/iu.test(claim) && !exception.test(claim)
+    && quotes.every(quote => exception.test(quote))) return true;
+  const preference = /\b(?:prefers?|preferred|preferably|preference)\b/iu;
+  if (!quotes.every(quote => preference.test(quote))) return false;
+  return /\b(?:must|mandatory|required|always|never)\b/iu.test(claim)
+    || !preference.test(claim) && !/\b(?:generally|normally|ideally|where possible|when possible)\b/iu.test(claim);
+}
+
 /** Build the gate proposal for one proven lesson, or say why there is none. */
-export function routeEntry(proof: ProofResult, plan: { host: string; slug: string }, model: WriterModel, gateKept = true): Routed | { dropped: string } {
+export function routeEntry(proof: ProofResult, plan: { host: string; slug: string }, model: WriterModel,
+  { gateKept = true, checkPreferences = false, reviewSources, descriptions, completeQuotes = true, target }:
+  { gateKept?: boolean; checkPreferences?: boolean; reviewSources?: ReadonlyMap<string, WriterSource>;
+    descriptions?: ReadonlyMap<string, Candidate>; completeQuotes?: boolean; target?: ReviewTarget } = {}): Routed | { dropped: string } {
   if (proof.dropped) return { dropped: proof.dropped };
   const { cluster, draft } = proof;
   const members = cluster.members.map(member => member.candidate);
   const checks: ProposedCheck[] = [];
   const scopes = proof.scope;
   for (const scope of scopes) checks.push({ kind: "scope", role: "complete", target: { glob: scope } } as ProposedCheck);
+  const kept = keptQuote(proof, completeQuotes);
+  const cited = completeQuotes ? kept?.candidate : undefined;
   const reviews = members.filter(candidate => pullLink(candidate) && candidate.nodeIds.length);
+  // Keep the quoted review covered by the source check budget even when
+  // earlier reviews supplied only longer quotations.
+  const citedIndex = cited ? reviews.indexOf(cited) : -1;
+  if (citedIndex >= ROUTE_LIMITS.sourceChecks) reviews.unshift(...reviews.splice(citedIndex, 1));
   for (const candidate of [...new Map(reviews.map(candidate => [candidate.link + "\n" + candidate.hash, candidate])).values()].slice(0, ROUTE_LIMITS.sourceChecks)) {
     checks.push({ kind: "source", role: "supporting", target: { url: candidate.link }, saw: { hash: candidate.hash } } as ProposedCheck);
   }
@@ -136,6 +220,15 @@ export function routeEntry(proof: ProofResult, plan: { host: string; slug: strin
   checks.push(...quotes);
   if (proof.symbol) checks.push({ kind: "symbol", role: "supporting", target: { file: proof.symbol.file, symbol: proof.symbol.name } } as ProposedCheck);
   if (draft.until) checks.push({ kind: "until", role: "complete", target: draft.until } as ProposedCheck);
+  if (target && "file" in target) {
+    if (scopes.length !== 1 || scopes[0] !== target.file) return { dropped: "the reviewed target changed during proof" };
+    for (const symbol of target.symbols) {
+      checks.push({ kind: "symbol", role: "complete", target: { file: target.file, symbol } } as ProposedCheck);
+    }
+    checks.push({ kind: "pattern", role: "complete", target: {
+      scope: target.file, pattern: target.identifier, match: "literal", expect: "present",
+    } });
+  }
 
   const stop = stoppingType(draft);
   const stored: ProvenPattern[] = [];
@@ -174,17 +267,21 @@ export function routeEntry(proof: ProofResult, plan: { host: string; slug: strin
   }
   const proven = stored.some(item => item.type === stop);
   if (proven) checks.push(...patternChecks);
-  // Trial: "enable rule X". Its check says the config doesn't name the rule yet; once the team enables it the linter
-  // enforces the lesson, the check fails and the suggestion is withheld.
+  // Keep disabled and absent rules distinct. Recheck the pinned severity on publication.
   if (proof.lint && !proven) {
-    checks.push({ kind: "pattern", role: "complete", target: { scope: proof.lint.config, pattern: proof.lint.rule, match: "literal", expect: "exact" }, saw: { count: 0 } } as ProposedCheck);
+    const { config, rule, disabled } = proof.lint;
+    if (disabled) {
+      const path = disabled.array ? pointer("rules", rule, 0) : pointer("rules", rule);
+      checks.push({ kind: "key", role: "complete", target: { file: config, pointer: path }, saw: { value: disabled.value } });
+    } else {
+      checks.push({ kind: "pattern", role: "complete", target: { scope: config, pattern: rule, match: "literal", expect: "exact" }, saw: { count: 0 } });
+    }
   }
   if (!checks.length || checks.length > 32) return { dropped: "the checks could not hold it within the entry limit" };
 
-  const first = primary(cluster);
-  const ref = cluster.source === "docs" ? first.path ?? first.link : pullLink(reviews[0] ?? first) ?? first.link;
+  const first = cited ?? primary(cluster);
+  const ref = cluster.source === "docs" ? first.path ?? first.link : pullLink(cited ?? reviews[0] ?? first) ?? first.link;
   const sourceType = cluster.source === "docs" ? "docs" : "review";
-  const kept = keptQuote(proof);
   const lint = proof.lint && !proven ? [`This repo's linter can enforce it: enable \`${proof.lint.rule}\` in \`${proof.lint.config}\`.`] : [];
   const alternatives = proof.alternatives.map(item => `Considered and ruled out: ${item.option} (${item.reason}).`);
   const newUsesOnly = proven && stored.some(item => item.newUsesOnly);
@@ -194,17 +291,27 @@ export function routeEntry(proof: ProofResult, plan: { host: string; slug: strin
   // A proven stop uses the ordinary rule delivery. The gate also needs the
   // existing rule fallback for a prose pitfall with no narrow scope or symbol.
   const convertedPitfall = draft.kind === "pitfall" && (proven || scopes.length === 1 && scopes[0] === "**" && !proof.symbol);
-  const status = learnedStatus(gateKept, !!cluster.refused, !!kept);
+  const review = checkPreferences && overstatesReview(proof, reviewSources, proven || draft.route === "process-rule" ? undefined : descriptions);
+  const status = learnedStatus(gateKept && !review && !(target && "review" in target), !!cluster.refused, !!kept);
   const key = JSON.stringify([plan.host, plan.slug.toLowerCase(), "lesson", cluster.key]);
+  // Shown when work is handed in. It is not matched against an edit.
+  const handIn = draft.route === "process-rule" ? [{ type: "hand-in" as const, match: "structural" as const, pattern: "hand-in" }] : [];
+  const when = [...(stored.length ? stored.map(({ type, match, pattern }) => ({ type, match, pattern })) : []), ...learnedFileWhen(draft.follow), ...handIn];
+  const oneLine = proof.claim.slice(0, KNOWLEDGE_LIMITS.oneLineCharacters);
+  const kind = convertedPitfall ? "rule" : draft.kind;
+  // Score every rule hand-in would show, including one the writer did not label a process rule.
+  const practice = handInProcessRule({ learned: true, kind, oneLine, when }) ? uncheckedPractice(draft.check) : undefined;
   const proposal: Proposal = {
     producer: "learn-deeper", ...(cluster.earlier ? { id: cluster.earlier } : { key }),
-    kind: convertedPitfall ? "rule" : draft.kind as Proposal["kind"], text, oneLine: proof.claim.slice(0, KNOWLEDGE_LIMITS.oneLineCharacters),
+    kind: kind as Proposal["kind"], text, oneLine,
     ...(draft.aliases.length ? { aliases: draft.aliases } : {}),
     ...(proof.fix && fixKinds.has(draft.kind) ? { fix: { ...proof.fix, path: slashPath(proof.fix.path) } } : {}),
     source: { type: sourceType, ref, ...(kept ? { quote: kept.quote, text: kept.text } : {}) },
     evidenceClass: sourceType, evidence: members.map(candidate => candidate.id).slice(0, 32),
-    anchors: { scope: scopes, ...(stored.length ? { when: stored.map(({ type, match, pattern }) => ({ type, match, pattern })) } : {}) },
+    anchors: { scope: scopes, ...(when.length ? { when } : {}) },
     checks, model, label: `${status === "active" ? LEARNED_TRIAL_LABEL : ""}${label(cluster)}`.slice(0, 80 - labelSuffix.length) + labelSuffix, status,
+    // Scored at the end of the run. Until then it can only add context.
+    ...(practice ? { practice } : {}),
   };
   const patternCounts = new Map<string, number>();
   for (const item of stored) {

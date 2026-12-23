@@ -34,6 +34,8 @@ Names live only in `src/model-runner/models.ts`, not in process or task logic.
 | Claude Code | `haiku` | `opus` |
 | Codex | `gpt-6-luna` | `gpt-6.1-sol` |
 
+The knowledge maintenance judge and its check repair use `claude-haiku-5-5` for Claude Code and `gpt-6-luna` for Codex, both at high effort. This selection is independent of the learning setup. If the CLI rejects the effort setting, maintenance cannot silently retry at a lower effort. **Check now** runs locally without a model.
+
 `mixed` selects cheap for a cheap-role task and best for a best-role task.
 `best-only` selects best for both. Missing cheap selects best. The default role
 is best, including setup writing. Both strategies and replacement tables are

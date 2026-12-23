@@ -296,7 +296,7 @@ export function runJobsDemo(options: { batches?: number; delay?: number; failAt?
     const identity = stored ? undefined : projectIdentity(process.cwd());
     if (identity?.kind === "unknown") throw new UnresolvedProject(identity);
     const project = stored ?? identity!.id;
-    const { existing } = queueJob(writer, { kind: "demo", projectId: project, params: {
+    const { existing } = queueJob(writer, { kind: "demo", projectId: project, manual: true, params: {
       batches: options.batches, delayMs: options.delay, failAt: options.failAt, waitFile: options.waitFile, traceFile: options.traceFile,
     } });
     console.log(existing ? "A demo job is already queued for this folder." : "Queued a demo job.");

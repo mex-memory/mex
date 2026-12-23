@@ -10,6 +10,7 @@ import (
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/shellparse"
+	"github.com/mex-memory/mex/native/record"
 )
 
 func prompt(text string) contract.Event {
@@ -69,10 +70,23 @@ func TestSubagentsTypeNothing(t *testing.T) {
 	if rows := Rows(ev, Env{}); rows != nil {
 		t.Fatal(rows)
 	}
+	// A subagent's command goes to the hook's subagent record, never the
+	// journal: its failure is not the person's last failing command.
 	cmd := shell(contract.PostToolFailure, "claude-code", "npm test", &contract.ToolOutput{})
-	cmd.AgentID = "sub-1"
-	if rows := Rows(cmd, Env{}); rows != nil {
-		t.Fatal(rows)
+	cmd.SessionID, cmd.ProjectID, cmd.AgentID = "s", "p", "sub-1"
+	dir := t.TempDir()
+	var kept []record.JournalRow
+	if err := Save(cmd, Env{RecordDirectory: dir, Subagent: func(_ string, rows []record.JournalRow) error {
+		kept = append(kept, rows...)
+		return nil
+	}}); err != nil || len(kept) != 1 || kept[0].Kind != "command" || kept[0].Text != "npm test" {
+		t.Fatalf("%+v %v", kept, err)
+	}
+	if err := Save(cmd, Env{RecordDirectory: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hooks.db")); !os.IsNotExist(err) {
+		t.Fatalf("a subagent's row reached the journal: %v", err)
 	}
 }
 
@@ -267,7 +281,7 @@ func TestEditRowsArePathsInTheCheckout(t *testing.T) {
 		name string
 		ev   contract.Event
 		want string
-	}{"subagent", sub, ""})
+	}{"subagent", sub, "w.md"})
 	for _, c := range cases {
 		var got []string
 		for _, r := range Rows(c.ev, Env{}) {
@@ -355,13 +369,18 @@ func TestUnnamedShellWriteIsJournaledFromGit(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "core"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "core", "order.js"), []byte("export const n = 1\n"), 0o600); err != nil {
+	file := filepath.Join(root, "core", "order.js")
+	if err := os.WriteFile(file, []byte("export const n = 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("init")
 	git("add", "-A")
 	git("commit", "-m", "base")
-	if err := os.WriteFile(filepath.Join(root, "core", "order.js"), []byte("export const n = 2\n"), 0o600); err != nil {
+	tracked, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("export const n = 2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "core", "order.js.tmp"), []byte("scratch\n"), 0o600); err != nil {
@@ -376,12 +395,39 @@ func TestUnnamedShellWriteIsJournaledFromGit(t *testing.T) {
 		}
 		return strings.Join(parts, "|")
 	}
-	env := Env{Now: time.Now().Add(time.Minute)}
+	// Give the same-size rewrite a different timestamp from the index.
+	// Counting back from wall time could set it back to the staged stamp.
+	mtime := tracked.ModTime().Add(3 * time.Second)
+	env := Env{Now: mtime.Add(time.Second)}
+	ok.Duration = 30 * time.Second
+	if err := os.Chtimes(file, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	share := &Share{}
+	if patch, _, ok := share.Snapshot(t.Context(), root); !ok || !strings.Contains(patch, "+++ b/core/order.js") {
+		t.Fatal("the fixture's same-size rewrite is missing from the Git snapshot")
+	}
+	env.Share = share
 	wrote := shell(contract.PostTool, "claude-code", "node scripts/fix.js", ok)
 	wrote.Checkout = root
 	wrote.Cwd = root
 	if got := text(wrote, env); got != "edit:core/order.js|command:node scripts/fix.js" {
 		t.Fatalf("unnamed write: %q", got)
+	}
+	rows := Rows(wrote, env)
+	if len(rows) != 2 || rows[0].ShellPart != -1 {
+		t.Fatalf("dirty file must carry discovered origin: %+v", rows)
+	}
+	if got := text(wrote, Env{Now: env.Now.Add(time.Minute), Share: share}); strings.Contains(got, "edit:") {
+		t.Fatalf("a file written before the call was attributed: %q", got)
+	}
+	code := 1
+	failed := wrote
+	tool := *wrote.Tool
+	tool.Output = &contract.ToolOutput{ExitCode: &code, Duration: ok.Duration}
+	failed.Kind, failed.Tool = contract.PostToolFailure, &tool
+	if got := text(failed, env); strings.Contains(got, "edit:") {
+		t.Fatalf("a failed call claimed a dirty file it didn't name: %q", got)
 	}
 	before := GitCalls()
 	logged := shell(contract.PostTool, "claude-code", "git log -1", ok)
@@ -400,12 +446,8 @@ func TestUnnamedShellWriteIsJournaledFromGit(t *testing.T) {
 	attributed := shell(contract.PostTool, "claude-code", "node scripts/fix.js", ok)
 	attributed.Checkout = root
 	attributed.Cwd = root
-	if got := text(attributed, Env{Now: env.Now, Attributed: []string{"core/order.js"}}); strings.Contains(got, "edit:") {
+	if got := text(attributed, Env{Now: env.Now, Share: share, Attributed: []string{"core/order.js"}}); strings.Contains(got, "edit:") {
 		t.Fatalf("already recorded edit journaled again: %q", got)
-	}
-	share := &Share{}
-	if _, _, ok := share.Snapshot(t.Context(), root); !ok {
-		t.Fatal("snapshot")
 	}
 	before = GitCalls()
 	if got := text(wrote, Env{Now: env.Now, Share: share}); got != "edit:core/order.js|command:node scripts/fix.js" || GitCalls() != before {

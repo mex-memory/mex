@@ -41,6 +41,24 @@ it.each([
   expect(readHookErrors(directory)).toBeNull();
 });
 
+it("keeps a code and still rejects an unknown kind or version", () => {
+  const coded = {
+    ...journal,
+    counts: { busy: 3 },
+    codes: { deadline: 3 },
+    code_since: { deadline: first },
+    recent: [{ ...recent[0], code: "deadline" }],
+  };
+  writeFileSync(file, JSON.stringify(coded));
+  expect(readHookErrors(directory)).toEqual({
+    total: 3, announced: 0, counts: coded.counts, codes: coded.codes, codeSince: coded.code_since, first, recent: coded.recent,
+  });
+  writeFileSync(file, JSON.stringify({ ...journal, counts: { deadline: 1 }, recent: [{ ...recent[0], kind: "deadline" }] }));
+  expect(readHookErrors(directory)).toBeNull();
+  writeFileSync(file, JSON.stringify({ ...coded, version: 2 }));
+  expect(readHookErrors(directory)).toBeNull();
+});
+
 it("accepts up to 64 KiB and ignores a file one byte over the limit", () => {
   const text = JSON.stringify(journal);
   writeFileSync(file, text.padEnd(64 << 10));

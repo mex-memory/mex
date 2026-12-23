@@ -74,12 +74,14 @@ func observeLever(ev contract.Event, directory string, state *leverState, reply 
 		}
 		if reply.ReplaceOutput != nil {
 			return &localrecord.LeverObservation{Lever: localrecord.LeverOutline, Kind: "saving",
+				OriginalBytes: len(original.File.Content),
 				TokensRemoved: removedTokens(len(original.File.Content), len(reply.ReplaceOutput.Text))}
 		}
 		return &localrecord.LeverObservation{Lever: localrecord.LeverOutline, Kind: "refetch"}
 	case tool.Name == contract.ToolShell:
 		if ev.Agent == "claude-code" && reply.ReplaceOutput != nil {
 			return &localrecord.LeverObservation{Lever: localrecord.LeverShellTrim, Kind: "saving",
+				OriginalBytes: len(tool.Output.Text),
 				TokensRemoved: removedTokens(len(tool.Output.Text), len(reply.ReplaceOutput.Text))}
 		}
 		if lever := savedOutputRefetch(ev, directory); lever != "" {
@@ -141,7 +143,7 @@ func hookSession(ev contract.Event) localrecord.Session {
 
 type ledgerPersonNotice struct{ id, text string }
 
-func ledgerNotice(ev contract.Event, h home, directory string, now time.Time) string {
+func ledgerNotice(ev contract.Event, h home, directory string, now time.Time, queue ...func(ledgerPersonNotice)) string {
 	if !h.outputLevers() || directory == "" || ev.Kind != contract.SessionStart || ev.AgentID != "" || ev.SessionID == "" || capture.Scripted(ev.Agent, h.env) {
 		return ""
 	}
@@ -179,8 +181,15 @@ func ledgerNotice(ev contract.Event, h home, directory string, now time.Time) st
 	if len(pending) == 0 {
 		return ""
 	}
+	if len(queue) != 0 {
+		for _, notice := range pending {
+			queue[0](notice)
+		}
+		return ""
+	}
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, directory))
 	if err != nil {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, now, activityFor(ev, now))
 		return ""
 	}
 	defer hooks.Close()

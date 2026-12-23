@@ -3,8 +3,10 @@ package check
 import (
 	"errors"
 	"fmt"
+	"path"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
@@ -45,6 +47,8 @@ type CheckResult struct {
 	Kind   string `json:"kind"`
 	Role   string `json:"role"`
 	Status Status `json:"status"`
+	// MissingDirectCall vetoes a model confirmation, never a proposed rewrite.
+	MissingDirectCall bool `json:"missing_direct_call,omitempty"`
 	// Reason is a short plain sentence for people, "" on a pass.
 	Reason string `json:"reason,omitempty"`
 	// Now is what the check reads today, when it could read it.
@@ -56,8 +60,12 @@ type CheckResult struct {
 }
 
 // CompleteGone reports a complete check whose target no longer exists.
-// The file left; an edit that still has the file is not this.
+// The file left; an edit that still has the file is not this. A generated
+// claim that was never true counts too: no uncommitted edit explains it.
 func (r Result) CompleteGone() bool {
+	if r.setup {
+		return true
+	}
 	for _, c := range r.Checks {
 		if c.Role == Complete && c.Status == Gone {
 			return true
@@ -68,20 +76,27 @@ func (r Result) CompleteGone() bool {
 
 // Result is one entry's verdict and why.
 type Result struct {
-	EntryID string        `json:"entry_id"`
-	Verdict string        `json:"verdict"`
-	Checks  []CheckResult `json:"checks"`
+	Conflict string        `json:"conflict,omitempty"`
+	EntryID  string        `json:"entry_id"`
+	Verdict  string        `json:"verdict"`
+	Checks   []CheckResult `json:"checks"`
 	// Inputs maps every file the evaluation read to its hash today
 	// ("missing" or "unreadable" when it couldn't be read).
 	Inputs         map[string]string `json:"inputs"`
 	EvaluationHash string            `json:"evaluation_hash,omitempty"`
 	Label          string            `json:"label,omitempty"`
+	// setup: a saved Setup claim contradicts its own evidence (setup_guard.go).
+	setup bool
 }
 
 // Evaluator evaluates entries against one checkout. It reads each file once.
 type Evaluator struct {
+	layers       *layerStage
+	policies     []policyText
+	conflicts    map[*Entry]counterEvidence
 	files        *files
 	scopeMissing map[string]bool
+	scopeFiles   map[string]Status
 	deadline     time.Time
 	index        Index
 	graph        Graph
@@ -91,6 +106,9 @@ type Evaluator struct {
 	// A delivery check proves scope membership on disk and uses only exact
 	// symbol spans. It cannot wait for an index refresh or search for moves.
 	deliveryScopes map[string]bool
+	// owners caches whether a CODEOWNERS pattern names a file or a folder.
+	owners      map[string]string
+	setupChecks map[*Entry]setupFinding
 }
 
 // NewEvaluator opens a checkout for reading. Reads never leave it.
@@ -114,32 +132,68 @@ func (ev *Evaluator) overdue() bool {
 	return !ev.deadline.IsZero() && !time.Now().Before(ev.deadline)
 }
 
-// MissingScope checks the concrete path named by a scope without walking the
-// checkout. A glob with no fixed prefix has no path to disprove this way.
+// MissingScope checks concrete paths without walking the checkout. Globs
+// without a fixed prefix have no path to disprove this way. A workflow can
+// depend on many different packages, so overlap a bounded batch of cold
+// metadata reads. The caller alone reads and writes the per-evaluator cache.
 func (ev *Evaluator) MissingScope(scopes []string) bool {
-	for _, scope := range scopes {
-		prefix := scope
-		if i := strings.IndexAny(prefix, "*?[]{}"); i >= 0 {
-			slash := strings.LastIndex(prefix[:i], "/")
-			if slash < 0 {
+	type lookup struct {
+		scope, prefix string
+		missing       bool
+	}
+	const batchSize = 8
+	for len(scopes) > 0 {
+		var batch [batchSize]lookup
+		n := 0
+		for len(scopes) > 0 && n < batchSize {
+			scope := scopes[0]
+			scopes = scopes[1:]
+			if missing, seen := ev.scopeMissing[scope]; seen {
+				if missing {
+					return true
+				}
 				continue
 			}
-			prefix = prefix[:slash]
+			prefix := scope
+			if i := strings.IndexAny(prefix, "*?[]{}"); i >= 0 {
+				slash := strings.LastIndex(prefix[:i], "/")
+				if slash < 0 {
+					continue
+				}
+				prefix = prefix[:slash]
+			}
+			if safeRelative(prefix) {
+				batch[n] = lookup{scope: scope, prefix: prefix}
+				n++
+			}
 		}
-		if !safeRelative(prefix) {
-			continue
+		if n == 0 {
+			break
 		}
 		if ev.scopeMissing == nil {
 			ev.scopeMissing = map[string]bool{}
 		}
-		missing, seen := ev.scopeMissing[scope]
-		if !seen {
-			info, err := ev.files.root.Stat(prefix)
-			missing = err != nil || (prefix != scope && !info.IsDir())
-			ev.scopeMissing[scope] = missing
+		read := func(p *lookup) {
+			info, err := ev.files.root.Stat(p.prefix)
+			p.missing = err != nil || p.prefix != p.scope && !info.IsDir()
 		}
-		if missing {
-			return true
+		if n < 3 {
+			for i := range n {
+				read(&batch[i])
+			}
+		} else {
+			var wg sync.WaitGroup
+			for i := 1; i < n; i++ {
+				wg.Go(func() { read(&batch[i]) })
+			}
+			read(&batch[0])
+			wg.Wait()
+		}
+		for _, p := range batch[:n] {
+			ev.scopeMissing[p.scope] = p.missing
+			if p.missing {
+				return true
+			}
 		}
 	}
 	return false
@@ -151,7 +205,7 @@ func (ev *Evaluator) Close() error { return ev.files.Close() }
 // EvaluateItem projects the delivery codec onto the evaluator, preserving
 // trigger-dependent checks as well as the ordinary file checks.
 func (ev *Evaluator) EvaluateItem(e *entries.Entry) Result {
-	entry := Entry{ID: e.ID, Status: e.Status, When: e.When}
+	entry := Entry{OneLine: e.OneLine, ID: e.ID, Kind: e.Kind, Status: e.Status, When: e.When, Source: e.Source}
 	for _, c := range e.Checks {
 		entry.Checks = append(entry.Checks, Check(c))
 	}
@@ -187,15 +241,76 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	// about, so no judgment is needed and it is broken however the checks
 	// were weighted.
 	scriptsGone := len(e.Checks) > 0
+	legacyWorkflow := workflowWithoutSteps(e)
+	claims := workflowClaims(e)
+	unsupportedCI := claims != nil && !ev.supportsWorkflowClaims(e, claims)
+	if unsupportedCI {
+		if shifted := ev.shiftedWorkflow(e, claims); shifted != e && ev.supportsWorkflowClaims(shifted, claims) {
+			e, unsupportedCI = shifted, false
+		} else {
+			raise(Changed)
+		}
+	}
+	learned := e.pinsSymbols()
 	for i, c := range e.Checks {
 		if ev.overdue() {
 			res.Verdict = Unknown
 			return res
 		}
-		r := ev.runWithTriggers(c, e.When)
+		var r CheckResult
+		if e.headerCheck() {
+			if ev.headerMatches(e.Source.Ref, c) {
+				r = CheckResult{Status: Pass, Now: c.Saw["count"]}
+			} else if _, miss, ok := ev.readTarget(e.Source.Ref); !ok {
+				r = miss
+			} else {
+				r = CheckResult{Status: Fail, Reason: "the generated file marker no longer matches the header"}
+			}
+		} else if c.Kind == "symbol" && learned {
+			// A matching implementation under another name cannot vouch
+			// for prose naming this particular declaration.
+			r = ev.symbolCheck(c, true)
+			if r.Status == Gone && ev.deliveryScopes == nil {
+				r = ev.learnedMove(e, c, r)
+			}
+		} else {
+			r = ev.runWithTriggers(c, e.When)
+		}
+		if r.Status == Pass && ev.unindexedLayer(e, c) {
+			r = CheckResult{Status: Floor, Reason: "the file index has not verified the current source directory"}
+			raise(Unknown)
+		}
 		r.Index, r.Kind, r.Role = i, c.Kind, c.Role
+		if c.Kind == "symbol" && r.Status == Fail {
+			if target := e.directCall(); target != "" && !ev.hasDirectCall(c, target) {
+				r.MissingDirectCall = true
+				r.Reason = "the changed definition no longer shows the stated direct call to " + target
+			}
+		}
 		if c.Kind != "legacy-grounding" && c.Kind != "fixture" {
 			r.FilesChanged = ev.floor(c, res.Inputs)
+		}
+		if r.Status == Pass && legacyScript(e, c) && (c.Files[str(c.Target, "file")] == "" || len(r.FilesChanged) > 0) {
+			r.Status, r.Reason = Floor, "the manifest changed before the original script could be verified"
+			raise(Changed)
+		}
+		// Older CI procedures only recorded the trigger and a local
+		// script. A changed workflow might have dropped the invocation.
+		// We cannot reconstruct the old steps from a file digest alone.
+		if legacyWorkflow && c.Kind == "key" && str(c.Target, "file") == e.Source.Ref && r.Status == Pass && len(r.FilesChanged) > 0 {
+			r.Status, r.Reason = Floor, "workflow changed since its commands were observed"
+		}
+		if unsupportedCI && r.Status == Pass && str(c.Target, "file") == e.Source.Ref && (c.Kind == "key" || legacyWorkflow) {
+			r.Status, r.Reason = Floor, "the workflow no longer confirms the stated command or when and where it runs"
+		}
+		// A moved line range is stale even if the words still match. A
+		// learned locator must pass the same exact check during recall.
+		if e.Kind == "rule" && e.Source.PackageNotice(e.ID) && c.Kind == "source" && r.Status == Pass {
+			doc := str(c.Target, "file")
+			if c.Files[doc] == "" || len(r.FilesChanged) > 0 &&
+				(len(r.FilesChanged) != 1 || r.FilesChanged[0] != doc || !ev.files.read(doc).samePackageDocument(c.Files[doc])) {
+				r.Status, r.Reason = Fail, "package guidance needs a fresh location"
+			}
 		}
 		if r.Relink != nil {
 			res.Inputs[r.Relink.File] = inputState(ev.files.read(r.Relink.File))
@@ -222,6 +337,20 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	}
 	if scriptsGone {
 		raise(Broken)
+	}
+	// Matching hashes prove the evidence is unchanged, not that an earlier
+	// Setup build read it correctly.
+	if i, reason := ev.setupProblem(e); reason != "" {
+		res.setup = true
+		res.Conflict = reason
+		if c := &res.Checks[i]; c.Status == Pass || c.Status == Floor {
+			c.Status, c.Reason = Fail, reason
+		}
+		raise(Broken)
+	}
+	if evidence := ev.conflict(e); evidence.reason != "" {
+		res.Conflict = evidence.reason
+		raise(Changed)
 	}
 	res.Verdict = verdict
 	if ev.overdue() {
@@ -305,7 +434,7 @@ func (ev *Evaluator) runWithTriggers(c Check, when []entries.Trigger) CheckResul
 	case "value":
 		return ev.valueCheck(c)
 	case "symbol":
-		return ev.symbolCheck(c)
+		return ev.symbolCheck(c, false)
 	case "legacy-grounding":
 		return CheckResult{Status: Floor, Reason: "legacy grounding needs review"}
 	case "pattern":
@@ -380,6 +509,39 @@ func (ev *Evaluator) key(c Check) CheckResult {
 	return CheckResult{Status: Pass, Now: now}
 }
 
+func (e *Entry) pinsSymbols() bool {
+	return e.Source.Learned(e.ID) || entries.LearnedID(e.ID)
+}
+
+// An existence-only Setup check predates script hashes. It can be
+// upgraded only from the original bytes. A changed manifest cannot be
+// the source of both the new baseline and the proof that nothing changed.
+func legacyScript(e *Entry, c Check) bool {
+	if c.Kind != "command" || c.Target["checkScript"] != nil {
+		return false
+	}
+	setup := e.Kind == "recipe" && e.Source.Producer == "setup-recipe"
+	ci := e.Kind == "procedure" && e.Source.Type == "ci" && (e.Source.Producer == "code-facts" ||
+		(e.Source.Producer == "" && strings.HasPrefix(e.ID, "mx_fact") && c.Files[str(c.Target, "file")] != ""))
+	file, pointer := str(c.Target, "file"), str(c.Target, "pointer")
+	return (setup || ci) && (path.Base(file) == "package.json" && strings.HasPrefix(pointer, "/scripts/") ||
+		file == "tox.ini" && strings.HasSuffix(pointer, "/commands"))
+}
+
+// workflowWithoutSteps detects the legacy trigger-only workflow check.
+// An exact hash of the invocation permits unrelated workflow edits.
+func workflowWithoutSteps(e *Entry) bool {
+	if e.Kind != "procedure" || e.Source.Type != "ci" {
+		return false
+	}
+	for _, c := range e.Checks {
+		if c.Kind == "command" && c.Target["checkScript"] == true && str(c.Target, "file") == e.Source.Ref {
+			return false
+		}
+	}
+	return true
+}
+
 // command: the script, target or step a command runs still exists.
 func (ev *Evaluator) command(c Check) CheckResult {
 	file, pointer := str(c.Target, "file"), str(c.Target, "pointer")
@@ -387,8 +549,13 @@ func (ev *Evaluator) command(c Check) CheckResult {
 	if !ok {
 		return res
 	}
+	_, pinned := c.Target["checkScript"]
+	_, hashed := c.Saw["hash"]
+	if pinned != hashed || pinned && (c.Target["checkScript"] != true || c.Saw["exists"] != true || pointer == "" || !hashPattern().MatchString(str(c.Saw, "hash"))) {
+		return CheckResult{Status: Fail, Reason: "invalid script proof"}
+	}
 	exists := false
-	if isMakefile(file) {
+	if isMakefile(file) && !pinned {
 		exists = makeTargets(data)[strings.TrimPrefix(strings.ReplaceAll(strings.ReplaceAll(pointer, "~1", "/"), "~0", "~"), "/")]
 	} else {
 		doc, err := parseConfig(file, data)
@@ -398,15 +565,26 @@ func (ev *Evaluator) command(c Check) CheckResult {
 			// and not empty. An edit that leaves it non-empty keeps the check: the
 			// command the person runs is unchanged, the same way a make target stays
 			// held while its recipe changes. A real pointer on a parsed file still has to resolve.
-			if errors.Is(err, errUnsupported) && (pointer == "" || pointer == "/") {
+			if !pinned && errors.Is(err, errUnsupported) && (pointer == "" || pointer == "/") {
 				exists = len(strings.TrimSpace(string(data))) > 0
 			} else {
 				return CheckResult{Status: Floor, Reason: file + " can't be parsed"}
 			}
 		} else {
 			value, found := resolvePointer(doc, pointer)
-			if s, isString := value.(string); found && (!isString || strings.TrimSpace(s) != "") {
-				exists = true
+			body, text := value.(string)
+			script := path.Base(file) == "package.json" && strings.HasPrefix(pointer, "/scripts/")
+			exists = found && (text && strings.TrimSpace(body) != "" || !text && !script && !pinned)
+			if exists && script {
+				if selector := workspaceSelector(str(c.Target, "run")); selector != "" {
+					name, _ := resolvePointer(doc, "/name")
+					if name != selector {
+						return CheckResult{Status: Fail, Reason: file + " no longer names the selected workspace"}
+					}
+				}
+			}
+			if exists && pinned && hashBytes([]byte(body)) != str(c.Saw, "hash") {
+				return CheckResult{Status: Fail, Reason: file + " script text changed", Now: true}
 			}
 		}
 	}
@@ -418,6 +596,23 @@ func (ev *Evaluator) command(c Check) CheckResult {
 		return CheckResult{Status: Gone, Reason: fmt.Sprintf("%s no longer defines %s", file, pointer), Now: false}
 	}
 	return CheckResult{Status: Fail, Reason: fmt.Sprintf("%s now defines %s", file, pointer), Now: true}
+}
+
+// Match only name selectors emitted by setup. npm's workspace selector
+// names a directory, so a package rename does not invalidate it.
+func workspaceSelector(run string) string {
+	w := strings.Fields(run)
+	if len(w) != 5 {
+		return ""
+	}
+	switch {
+	case w[0] == "pnpm" && w[1] == "--filter" && w[3] == "run",
+		w[0] == "yarn" && w[1] == "workspace" && w[3] == "run":
+		return w[2]
+	case w[0] == "bun" && w[1] == "run" && w[2] == "--filter":
+		return w[3]
+	}
+	return ""
 }
 
 // section: a Markdown section's text, ignoring whitespace.

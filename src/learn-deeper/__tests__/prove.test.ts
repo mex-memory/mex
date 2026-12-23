@@ -9,7 +9,8 @@ import { realPath } from "../../record/project.js";
 import { draftSupport, type DraftSupport as Cluster } from "../draft-evidence.js";
 import type { PinnedTree } from "../git.js";
 import type { Candidate, Region } from "../harvest/types.js";
-import { parseDocs } from "../norm-writer.js";
+import { parseDocs, parseNorms } from "../norm-writer.js";
+import { candidate, fixtureNorm, fixturePath, observation } from "./fixtures/observations.js";
 import { PIPELINE_LIMITS } from "../pipeline.js";
 import { addedOccurrences, gitHistory, historyPathspecs, proveEntry, processConfirmed, type ProofContext } from "../prove.js";
 import { keptQuote, routeEntry } from "../route.js";
@@ -144,6 +145,127 @@ it("keeps a quote that runs over a line break, as the gate will look for it", ()
     expect(kept.text).toContain(kept.quote);
   }
   expect(keptQuote(proof("Handlers use the api logger.", "Handlers use console."))).toBeUndefined();
+});
+
+it("keeps a complete source quote or leaves the lesson proposed when the exception cannot fit", async () => {
+  const claim = "Run the repository integration checks on every change to the API before sending the pull request to the team for their review and final approval";
+  expect(claim.split(" ")).toHaveLength(25);
+  const long = claim + " unless the change is documentation.";
+  const plan = { host: "github.com", slug: "acme/app" };
+  const model = { id: "best", version: "test" };
+  const proof = await proveDoc(long, long, long);
+  const current = routeEntry(proof, plan, model);
+  expect(current).toMatchObject({ status: "proposed", proposal: { status: "proposed" } });
+  if ("dropped" in current) throw new Error(current.dropped);
+  expect(current.proposal.source.quote).toBeUndefined();
+  expect(current.proposal.checks).toContainEqual(expect.objectContaining({
+    kind: "quote", target: expect.objectContaining({ exact: long }),
+  }));
+  expect(routeEntry(proof, plan, model, { completeQuotes: false })).toMatchObject({
+    status: "active", proposal: { source: { quote: claim } },
+  });
+  const fits = await proveDoc(claim, claim, claim);
+  expect(routeEntry(fits, plan, model)).toMatchObject({ status: "active", proposal: { source: { quote: claim } } });
+});
+
+it("attributes a shorter verified alternative to the pull request that supplied it", async () => {
+  const long = "Use the shared API logger for all messages emitted from inside service request handlers in this project to keep our diagnostic information consistent across all services.";
+  const earlier = Array.from({ length: 6 }, (_, i) => thread(i + 3, "packages/api/src/users.ts", { text: long }));
+  const cited = thread(40, "packages/api/src/orders.ts");
+  const cluster = clusterOf([...earlier, cited]);
+  const entry = draft(cluster);
+  entry.clauses[0]!.quotes = [...earlier.map(item => ({ id: item.id, quote: long })), { id: cited.id, quote: loggingClaim }];
+  const proof = await proveEntry(entry, cluster, context());
+  expect(proof.quotes.map(item => item.quote)).toEqual([...earlier.map(() => long), loggingClaim]);
+  const routed = routeEntry(proof, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
+  expect(routed).toMatchObject({ status: "active", proposal: {
+    source: { ref: "https://github.com/acme/app/pull/40", quote: loggingClaim, text: cited.text },
+  } });
+  if ("dropped" in routed) throw new Error(routed.dropped);
+  const checks = routed.proposal.checks!.filter(check => check.kind === "source");
+  expect(checks).toHaveLength(6);
+  expect(checks).toContainEqual(expect.objectContaining({ target: { url: cited.link }, saw: { hash: cited.hash } }));
+  expect(proof.cluster.members.map(member => member.candidate.id)).toEqual([...earlier, cited].map(item => item.id));
+});
+
+async function review(claim: string, quotes: string[], checkPreferences = true, checkQualifiers = false) {
+  const items = quotes.map((quote, i) => observation(i + 1, { quote, norm: claim }));
+  const { drafts } = parseNorms(JSON.stringify({ norms: [{
+    text: claim, kind: "api-design", scope: [fixturePath], support: items.map(x => x.id), patternable: false,
+  }] }), items, [], new Map(), [fixturePath]);
+  const { entry, support } = drafts[0]!;
+  const proof = await proveEntry(entry, support, context({ tree: tree({ [fixturePath]: "queueTransport" }) }));
+  return routeEntry(proof, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" },
+    { gateKept: true, checkPreferences, reviewSources: checkQualifiers ? new Map() : undefined });
+}
+
+it("holds only an unqualified ban from the same verified description and file", async () => {
+  const quote = "This patch replaces the implicit retry queue.";
+  const prior = "The old worker duplicated delivery attempts.";
+  const choice = "The delivery policy is now conditional. When the queue is busy, retry asynchronously. Otherwise, wait.";
+  const claim = "Never retry delivery attempts.";
+  const check = async (line: string, next: string, changed: Partial<Candidate> = {}, old = false) => {
+    const text = [prior, quote, next].join(" ");
+    const source = candidate(1, text, { kind: "pr-text", prState: "merged", prText: text, reviewers: [] });
+    const item = observation(1, { sourceKind: "pr-text", quote, norm: line,
+      source: { id: source.id, link: source.link, hash: source.hash, node: source.nodeIds[0] } });
+    const { drafts } = parseNorms(JSON.stringify({ norms: [{
+      text: line, kind: "pitfall", scope: [fixturePath], support: [item.id], patternable: false,
+    }] }), [item], [], new Map([[source.id, source]]), [fixturePath, "src/other.ts"]);
+    const { entry, support } = drafts[0]!;
+    const proof = await proveEntry(entry, support, context({ tree: tree({ [fixturePath]: "scheduleRetry();" }) }));
+    return routeEntry(proof, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" },
+      { checkPreferences: true, descriptions: old ? undefined : new Map([[source.id, { ...source, ...changed }]]) });
+  };
+  expect(await check(claim, choice)).toMatchObject({ status: "proposed", proposal: { oneLine: claim, source: { quote } } });
+  expect(await check(claim, "For each delivery:\n- If offline, delay it.\n- Else, retry.")).toMatchObject({ status: "proposed" });
+  expect(await check(claim, choice, {}, true)).toMatchObject({ status: "active" });
+  expect(await check(claim, choice, { hash: sha("edited") })).toMatchObject({ status: "active" });
+  expect(await check(claim, choice, { changedPaths: ["other.ts"] })).toMatchObject({ status: "active" });
+  expect(await check(claim, "For logging, if verbose emit details, otherwise omit them.")).toMatchObject({ status: "active" });
+  expect(await check("Never retry delivery when the queue is idle.", choice)).toMatchObject({ status: "active" });
+  expect(await check("Never retry delivery asynchronously.", choice)).toMatchObject({ status: "active" });
+});
+
+it("holds an imperative backed only by a general preference for review, even after a keep", async () => {
+  const preferred = "We prefer `queueTransport` for new retry paths in `src/queue.ts`.";
+  expect(await review(fixtureNorm, [preferred])).toMatchObject({ status: "proposed", proposal: { status: "proposed" } });
+  expect(await review(fixtureNorm, [preferred], false)).toMatchObject({ status: "active" });
+  expect(await review("Prefer `queueTransport` for new retry paths in `src/queue.ts`.", [preferred])).toMatchObject({ status: "active" });
+  expect(await review(fixtureNorm, [preferred, fixtureNorm])).toMatchObject({ status: "active" });
+  expect(await review(fixtureNorm, ["Use `queueTransport` instead of `prefer` for retries."])).toMatchObject({ status: "active" });
+});
+
+it("holds a new absolute claim drawn only from tentative instructions, including file-scoped ones", async () => {
+  const suggestion = "It would be better to use queueTransport for retries.";
+  for (const quote of [suggestion, "The client usually retries via queueTransport.", "Ideally retries use queueTransport."]) {
+    expect(await review(fixtureNorm, [quote], true, true)).toMatchObject({ status: "proposed" });
+    expect(await review(fixtureNorm, [quote])).toMatchObject({ status: "active" });
+    expect(await review("Prefer queueTransport for new retries.", [quote], true, true)).toMatchObject({ status: "active" });
+  }
+  for (const quote of [fixtureNorm, "Use queueTransport because retries are usually expensive.",
+    "Use queueTransport, it's usually faster.", "Use the `usually` option in queueTransport."]) {
+    expect(await review(fixtureNorm, [suggestion, quote], true, true)).toMatchObject({ status: "active" });
+  }
+});
+
+it("keeps a universal instruction as a proposal when its only general evidence excludes cases", async () => {
+  const blanket = "Use `queueTransport` on every retry path.";
+  const other = "Every other retry path already uses `queueTransport`.";
+  const except = "Use `queueTransport` on all retry paths except the offline worker.";
+  const unless = "Always use `queueTransport` unless the worker is offline.";
+  for (const sources of [[other], [except], [unless], [except, other]]) {
+    expect(await review(blanket, sources)).toMatchObject({
+      status: "proposed", proposal: { status: "proposed", oneLine: blanket, source: { quote: sources[0] } },
+    });
+  }
+  expect(await review(blanket, [other], false)).toMatchObject({ status: "active" });
+  expect(await review(blanket, [other, blanket])).toMatchObject({ status: "active" });
+  expect(await review(except, [except])).toMatchObject({ status: "active" });
+  expect(await review(unless, [unless])).toMatchObject({ status: "active" });
+  expect(await review("Use `queueTransport` on every other retry path.", [other])).toMatchObject({ status: "active" });
+  expect(await review("Use `queueTransport` in `all` mode.", [except])).toMatchObject({ status: "active" });
+  expect(await review(blanket, ["Use `queueTransport` to recover from `except` on all retry paths."])).toMatchObject({ status: "active" });
 });
 
 it("proves a submission policy reference with the normal pinned document checks", async () => {
@@ -423,11 +545,13 @@ describe("proving a learned rule", () => {
     const one = clusterOf([thread(3, "packages/api/src/users.ts")]);
     const single = await proveEntry(draft(one), one, context({ patterns: fakePatterns(new Set(["console.log("])) }));
     expect(single.when).toEqual([]);
-    expect(single.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Narrow the scope");
+    expect(single.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Use a more specific pattern");
+    const resumed = await proveEntry(draft(one), one, context({ patterns: fakePatterns(new Set(["console.log("])), legacyRepair: true }));
+    expect(resumed.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Narrow the scope or remove this pattern.");
     const two = clusterOf([thread(3, "packages/api/src/users.ts"), thread(40, "packages/api/src/orders.ts")]);
     const double = await proveEntry(draft(two), two, context({ patterns: fakePatterns(new Set(["console.log("])) }));
     expect(double.when).toEqual([]);
-    expect(double.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Narrow the scope");
+    expect(double.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Use a more specific pattern");
   });
 
   it("keeps four existing uses in 4,640 files as new uses only from one PR", async () => {
@@ -454,7 +578,7 @@ describe("proving a learned rule", () => {
       patterns: candidates => fakePatterns()(candidates).map(verdict => ({ ...verdict, files: 2 })),
     }));
     expect(proof.when).toEqual([]);
-    expect(proof.failures).toEqual([expect.stringContaining("could not be checked in all 3 scoped files at HEAD")]);
+    expect(proof.failures).toEqual([expect.stringContaining("could not be checked in all 3 scoped files at HEAD. Return when: []")]);
   });
 
   it("reports the files missing after the 2,000-file staging cap without checking the sample", async () => {
@@ -475,7 +599,7 @@ describe("proving a learned rule", () => {
     expect(readable.size).toBe(2000);
     expect(patterns).not.toHaveBeenCalled();
     expect(proof.when).toEqual([]);
-    expect(proof.failures).toEqual([expect.stringContaining(`Could not read 1 scoped file ("${missing}"). Narrow the scope`)]);
+    expect(proof.failures).toEqual([expect.stringContaining(`Could not read 1 scoped file ("${missing}"). Return when: []`)]);
   });
 
   it("removes an unsupported clause and drops an entry whose claim is invented", async () => {
@@ -580,6 +704,32 @@ describe("proving a learned rule", () => {
     expect("dropped" in reviewedRouted ? reviewedRouted.dropped : reviewedRouted.proposal.label).toBe("Learned, trial. Learned from 2 PRs, 2 maintainers");
   });
 
+  it("counts each named fix once and does not treat a content hash as a commit", () => {
+    const snapshot = "b".repeat(40);
+    const cause = (sha: string): Candidate => ({
+      ...thread(1, "src/cache/lru.ts"), id: `git:cause:${sha}`, kind: "cause-commit", pull: undefined, reviewers: [],
+      link: `https://github.com/acme/app/commit/${sha}`, text: "Evict one key.",
+    });
+    const first = cause("a".repeat(40));
+    const second = cause("c".repeat(40));
+    expect(first.code?.after?.commit).toBe(snapshot);
+    expect(second.code?.after?.commit).toBe(snapshot);
+    const counted = clusterOf([first, second]);
+    expect(counted.commits).toEqual(["a".repeat(40), "c".repeat(40)]);
+    expect(counted.support).toBe(2);
+    expect(counted.commits).not.toContain(snapshot);
+
+    const longHash = "ab".repeat(32);
+    expect(clusterOf([cause(longHash)]).commits).toEqual([longHash]);
+    expect(clusterOf([{ ...first, id: `git:revert:${"d".repeat(40)}`, kind: "revert" }]).commits).toEqual(["d".repeat(40)]);
+
+    const observed = { ...first, id: `sha256:${"ab".repeat(32)}` };
+    expect(clusterOf([observed]).commits).toEqual([snapshot]);
+    expect(clusterOf([{ ...first, id: `sha256:${"cd".repeat(32)}`, code: undefined }]).commits).toEqual([]);
+    expect(clusterOf([{ ...first, id: `other:${"e".repeat(40)}`, code: undefined }]).commits).toEqual([]);
+    expect(clusterOf([thread(4, "src/cache/lru.ts", { id: `gh:thread:${"f".repeat(40)}` })]).commits).toEqual([]);
+  });
+
   it("drops a ruled-out lesson without a maintainer's contrastive reason", async () => {
     const closed = thread(12, "packages/api/src/users.ts", { kind: "closed-pr", text: "The repo has one logger." });
     const cluster = clusterOf([closed], "Don't add a second logger package.");
@@ -590,10 +740,48 @@ describe("proving a learned rule", () => {
 
   it("makes a confirmed process rule repo-wide and routes an unconfirmed one as scoped prose", async () => {
     const cluster = clusterOf([thread(3, "packages/api/src/users.ts", { text: "Commit messages start with a conventional prefix." })]);
-    const process = await proveEntry(draft(cluster, { route: "process-rule", when: [], fix: undefined, scope: ["**"], claim: "Commit messages start with a conventional prefix.",
+    const branchCheck = { form: "commit-message" as const, types: ["feat" as const, "fix" as const] };
+    const process = await proveEntry(draft(cluster, { route: "process-rule", when: [], fix: undefined, scope: ["**"], check: branchCheck, claim: "Commit messages start with a conventional prefix.",
       clauses: [{ text: "Commit messages start with a conventional prefix.", quotes: [{ id: cluster.members[0]!.candidate.id, quote: "Commit messages start with a conventional prefix." }] }] }), cluster, context());
     expect(process.scope).toEqual(["**"]);
     expect(processConfirmed({ claim: "Name handlers after their route.", why: "" })).toBe(false);
+    const routed = routeEntry(process, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
+    if ("dropped" in routed) throw new Error(routed.dropped);
+    expect(routed.proposal.anchors?.when).toContainEqual({ type: "hand-in", match: "structural", pattern: "hand-in" });
+    expect(routed.proposal.practice).toEqual({ verdict: "unchecked", form: "commit-message", check: branchCheck });
+    expect(routed.route).toBe("process-rule");
+    const files = tree({ [fixturePath]: "export const queueTransport = {};\n" });
+    // The writer's "process" label does not route the claim. These words are a code rule.
+    const parsed = parseNorms(JSON.stringify({ norms: [{ text: fixtureNorm, kind: "process", scope: ["repo"], support: ["o1"], patternable: false }] }),
+      [observation(1, { stated_as_rule: false })], [], new Map(), [fixturePath]);
+    expect(parsed.drops).toEqual({});
+    const trial = parsed.drafts[0]!;
+    expect(trial.entry.route).toBe("code-rule");
+    expect(trial.entry.scope).toEqual([fixturePath]);
+    const proved = await proveEntry(trial.entry, trial.support, context({ tree: files }));
+    expect(proved.dropped).toBeUndefined();
+    const trialRouted = routeEntry(proved, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
+    if ("dropped" in trialRouted) throw new Error(trialRouted.dropped);
+    expect(trialRouted.proposal.anchors?.scope).toEqual([fixturePath]);
+    expect(trialRouted.proposal.anchors?.when ?? []).not.toContainEqual({ type: "hand-in", match: "structural", pattern: "hand-in" });
+    expect(trialRouted.proposal.practice).toBeUndefined();
+    expect(trialRouted.proposal.label?.startsWith("Learned, trial.")).toBe(true);
+
+    const processText = "Add a changelog fragment in `src/queue.ts` before you commit.";
+    const processParsed = parseNorms(JSON.stringify({ norms: [{ text: processText, kind: "conventions", scope: ["repo"], support: ["o1"], patternable: false }] }),
+      [observation(1, { stated_as_rule: false, norm: processText, quote: processText })], [], new Map(), [fixturePath]);
+    expect(processParsed.drops).toEqual({});
+    const processTrial = processParsed.drafts[0]!;
+    expect(processTrial.entry.route).toBe("process-rule");
+    expect(processTrial.entry.scope).toEqual([fixturePath]);
+    const processProved = await proveEntry(processTrial.entry, processTrial.support, context({ tree: files }));
+    expect(processProved.dropped).toBeUndefined();
+    const processRouted = routeEntry(processProved, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
+    if ("dropped" in processRouted) throw new Error(processRouted.dropped);
+    expect(processRouted.proposal.anchors?.scope).toEqual([fixturePath]);
+    expect(processRouted.proposal.anchors?.when).toContainEqual({ type: "hand-in", match: "structural", pattern: "hand-in" });
+    expect(processRouted.proposal.practice).toEqual({ verdict: "unchecked" });
+    expect(processRouted.proposal.label?.startsWith("Learned, trial.")).toBe(true);
   });
 
   it("anchors a doc lesson to its quoted passage, complete when the doc is the only evidence", async () => {
@@ -721,7 +909,9 @@ describe("pattern replies", () => {
   });
   it("distinguishes a deliberate abstention from an omitted row or trigger list", () => {
     const parse = (patterns: unknown[]) => parsePatterns(JSON.stringify({ patterns }), [item]);
-    expect(parse([{ id: item.id, when: [] }])).toEqual({ fields: new Map([[item.id, { when: [] }]]), failures: new Map() });
+    expect(parse([{ id: item.id, when: [] }])).toEqual({
+      fields: new Map([[item.id, { when: [] }]]), failures: new Map(), nested: new Set(),
+    });
     expect(parse([{ id: item.id }]).failures.get(item.id)).toBe("The pattern row was malformed.");
     expect(parse([]).failures.get(item.id)).toBe("The reply omitted this rule's pattern row.");
   });
@@ -765,7 +955,7 @@ describe("trials", () => {
     const entry = draft(cluster, { when: [], fix: undefined, lint: { config: ".eslintrc.json", rule: "no-console" } });
     const off = await proveEntry(entry, cluster, context({ tree: tree({ ...HEAD, ".eslintrc.json": "{ \"rules\": { \"no-console\": \"off\" } }\n" }) }));
     expect(off.dropped).toBeUndefined();
-    expect(off.lint).toEqual({ config: ".eslintrc.json", rule: "no-console" });
+    expect(off.lint).toEqual({ config: ".eslintrc.json", rule: "no-console", disabled: { value: "off", array: false } });
     const comment = await proveEntry(entry, cluster, context({ tree: tree({ ...HEAD, ".eslintrc.json": "// no-console is the name people use\n" }) }));
     expect(comment.dropped).toBeUndefined();
     expect(comment.lint).toBeUndefined();

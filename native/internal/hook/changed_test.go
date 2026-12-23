@@ -38,6 +38,26 @@ func TestChangedLinesPerSession(t *testing.T) {
 	}
 }
 
+func TestSubagentEditsJoinTheMainChangedFiles(t *testing.T) {
+	dir := t.TempDir()
+	ev := contract.Event{Agent: "claude-code", SessionID: "s1", AgentID: "sub-1", Kind: contract.PostTool,
+		Tool: &contract.Tool{Name: contract.ToolEdit}}
+	noteChanged(ev, dir, []fileEdit{{indexed: true, path: "/repo/a.ts", rel: "a.ts", ranges: []shift.Range{{From: 2, To: 2}}, placed: true}}, time.Now())
+	parent := ev
+	parent.AgentID = ""
+	got := sessionChanged(parent, dir)
+	if len(got.Lines["/repo/a.ts"]) != 1 {
+		t.Fatalf("main session lines: %+v", got.Lines)
+	}
+	if len(got.StopEdits) != 0 {
+		t.Fatalf("main stop list copied the subagent edit: %+v", got.StopEdits)
+	}
+	sub := sessionChanged(ev, dir)
+	if len(sub.Lines["/repo/a.ts"]) != 1 || len(sub.StopEdits) != 1 || sub.StopEdits[0].Path != "a.ts" {
+		t.Fatalf("subagent file: %+v", sub)
+	}
+}
+
 func TestShellChangedUpdatesLegacySession(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "changed.json")
 	write(t, file, `{"/repo/a.ts":[{"from":2,"to":3}]}`)

@@ -12,6 +12,7 @@ import { SetupStopped } from "../deeper-steps.js";
 import { clearEarlyHeader, drawEarlyHeader } from "../early-header.js";
 import { runRepoStart } from "../command.js";
 import { finishWork } from "../finish.js";
+import { setupCheckpoint, setupChildren, setupForPath } from "../setup-job-state.js";
 import { screenMode } from "../screen.js";
 import { openRecord } from "../../record/index.js";
 import { enqueueJob } from "../../record/jobs.js";
@@ -196,6 +197,25 @@ it("agrees on the next step when no agent is installed, and still hooks an agent
   }
 });
 
+it("finishes the foreground setup job after waiting for its children with background work off", async () => {
+  const home = mkdtempSync(join(tmpdir(), "mex-foreground-")); temps.push(home);
+  const root = join(home, "repo"); mkdirSync(root); git(root, "init", "-q");
+  writeFileSync(join(root, "index.ts"), "export const value = 1;\n");
+  git(root, "add", "."); git(root, "commit", "-qm", "init");
+  await withHome(home, async env => {
+    const result = await runRepoStart({ cwd: root, caller: "agent", install: false, freeOnly: true, env, write: () => {} });
+    expect(result.exitCode).toBe(0);
+    const writer = openRecord();
+    try {
+      const setup = setupForPath(writer, writer.checkout(root)!.path)!;
+      expect(setup).toMatchObject({ state: "done", owner: null });
+      const checkpoint = setupCheckpoint(setup);
+      expect(checkpoint.repoId).toBe(result.projectId);
+      expect(setupChildren(writer, checkpoint).map(job => job.kind)).toContain("file-index");
+    } finally { writer.close(); }
+  });
+});
+
 it("does not map an empty folder or an empty git history", async () => {
   const home = mkdtempSync(join(tmpdir(), "mex-empty-")); temps.push(home);
   const repo = join(home, "empty-repo"); mkdirSync(repo); git(repo, "init", "-q");
@@ -262,5 +282,27 @@ it("draws the header once before the command continues, and skips it when setup 
     expect(drawEarlyHeader({ argv: [], cwd: plain, env, write: line => skipped.push(line) })).toBe(false);
     expect(drawEarlyHeader({ argv: [], cwd: home, env, write: line => skipped.push(line) })).toBe(false);
     expect(skipped).toEqual([]);
+  });
+});
+
+it("does not say defaults were added to agents' instructions when only Codex's session start carries them", async () => {
+  const home = mkdtempSync(join(tmpdir(), "mex-defaults-line-")); temps.push(home);
+  const root = join(home, "repo"); mkdirSync(root); git(root, "init", "-q");
+  // The repo's own AGENTS.md is the person's, so no rule file can be written for Codex or for Claude Code.
+  writeFileSync(join(root, "AGENTS.md"), "# Our rules\nUse the release lane.\n"); git(root, "add", "."); git(root, "commit", "-qm", "init");
+  await withHome(home, async env => {
+    for (const name of ["claude", "codex"]) {
+      const file = join(env.Path!, name + (process.platform === "win32" ? ".exe" : ""));
+      writeFileSync(file, "fixture", { mode: 0o755 });
+    }
+    // Setup with hooks skipped: no agent list, so only the repo's own signs say which agents are in use.
+    const lines: string[] = [];
+    await runRepoStart({ cwd: root, caller: "script", install: false, wait: false, env, write: line => lines.push(line) });
+    const text = lines.join("\n");
+    expect(text).toContain("Defaults:");
+    expect(text).not.toContain("added to your agents' instructions");
+    expect(text).toContain("given to Codex when a session starts");
+    expect(text).toContain("not available for Claude Code");
+    expect(existsSync(join(root, ".claude"))).toBe(false);
   });
 });

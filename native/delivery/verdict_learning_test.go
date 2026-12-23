@@ -10,6 +10,61 @@ import (
 	"github.com/mex-memory/mex/native/record"
 )
 
+func TestNotFollowedLearnedRuleLeavesEveryShapedRoute(t *testing.T) {
+	for _, tc := range []struct {
+		name, practice, action string
+	}{
+		{"followed", followedPracticeYAML, "given"},
+		{"too-few", tooFewPracticeYAML, "given"},
+		{"unchecked", uncheckedPracticeYAML, "given"},
+		{"missing", "", "given"},
+		{"not-followed", notFollowedPracticeYAML, "withheld"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.file("src/a.ts", "export {}")
+			id := "mx_deep" + strings.Repeat("c", 32)
+			f.heldLearned(spec{id: id, kind: "rule", level: "personal", scope: "src/**", source: "review", evidence: "review",
+				producer: "learn-deeper", oneLine: "Use the checked loader.", practice: tc.practice})
+			snap, err := entries.Load(f.dir, f.home, f.project, f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var it *entries.Item
+			for i := range snap.Items {
+				if snap.Items[i].Entry.ID == id {
+					it = &snap.Items[i]
+				}
+			}
+			if it == nil {
+				t.Fatal("entry not loaded")
+			}
+			h, err := record.OpenHooks(record.Location{Directory: f.dir, Hooks: filepath.Join(f.dir, "hooks.db")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer h.Close()
+			senv := &shapeEnv{recordDirectory: f.dir, project: f.project, checkout: f.root, hooks: h}
+			defer senv.close()
+			got := shape(candidate{item: it, rel: "src/a.ts"}, held, senv)
+			if got.action != tc.action {
+				t.Fatalf("want %s: %+v", tc.action, got)
+			}
+			if tc.action == "withheld" && (got.full != "" || got.oneLine != "") {
+				t.Fatalf("withheld rule still has text: %+v", got)
+			}
+			if tc.action == "given" && !strings.Contains(got.full, "Use the checked loader.") {
+				t.Fatalf("given without its text: %q", got.full)
+			}
+			it.Entry.OneLine = "Use release/4 for changes to the loader."
+			pinned := shape(candidate{item: it, rel: "src/a.ts"}, held, senv)
+			if (pinned.action == "given") != (tc.name == "followed") {
+				t.Fatalf("release pin did not require followed practice: %+v", pinned)
+			}
+		})
+	}
+}
+
 func TestLearnedShapingParity(t *testing.T) {
 	for _, level := range []string{"personal", "team"} {
 		for _, kind := range []string{"rule", "pitfall", "decision", "procedure"} {
@@ -53,7 +108,8 @@ func TestLearnedHeldNeedsCurrentInputs(t *testing.T) {
 				{"unrelated file", "given", func(f *fixture) { f.file("README.md", "Edited elsewhere.") }},
 				{"same value", "given", func(f *fixture) { f.file("policy.json", `{"active": true}`) }},
 				{"value changed", "withheld", func(f *fixture) { f.file("policy.json", `{"active":false}`) }},
-				{"input unreadable", "replaced", func(f *fixture) {
+				// The stage reads the same gone file and stores broken.
+				{"input unreadable", "withheld", func(f *fixture) {
 					if err := os.Remove(filepath.Join(f.root, "policy.json")); err != nil {
 						t.Fatal(err)
 					}

@@ -81,6 +81,8 @@ describe("bare mex in a repository", () => {
 
   it("gives agent callers the short next step", () => {
     const f = fixture();
+    // The dashboard is the default; this checks terminal setup, the saved ui=terminal choice.
+    expect(f.run(["config", "set", "ui", "terminal"]).status).toBe(0);
     const result = f.run([], { env: { CLAUDECODE: "1" } });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Saved notes reach new sessions; mex note "<fact>" adds one.');
@@ -115,7 +117,9 @@ describe("bare mex in a repository", () => {
     expect(setup).toMatchObject({ version: 1, caller: "script", exclude: { file: f.exclude, block: true } });
     expect(Number.isInteger(setup.ms)).toBe(true);
 
-    // `mex setup` is an alias; a second run journals nothing new.
+    // `mex setup` is an alias; a second run journals nothing new. An agent gets the dashboard
+    // unless terminal setup is the saved choice.
+    expect(f.run(["config", "set", "ui", "terminal"]).status).toBe(0);
     const again = f.run(["setup"], { env: { CLAUDECODE: "1" } });
     expect(again.status, again.stderr).toBe(0);
     expect(again.stdout.split("\n")[0]).toBe("MEX - repo");
@@ -322,28 +326,23 @@ describe("bare mex in a repository", () => {
     expect(existsSync(join(plain, ".mex"))).toBe(false);
   });
 
-  it("hands the folder question to an agent through `mex setup next`", () => {
+  it("points the removed `mex setup next` to plain `mex` and sets nothing up", () => {
     const f = fixture();
     const plain = join(f.base, "plain"); mkdirSync(plain);
     const result = f.run(["setup", "next"], { cwd: plain, env: { CLAUDECODE: "1" } });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('Ask the person: "Not a git repo. MEX can remember notes, rules and recipes for agents here, but can\'t learn from history, index code by git, or share. Turn on here?"');
-    expect(result.stdout).toContain("On yes, run: mex --folder");
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("mex setup next was removed in 0.9; run mex in a repo. The page opens for the person.\n");
     expect(existsSync(join(f.home, "record.db"))).toBe(false);
   });
 
-  it("never starts a paid offer for an agent or a script; it prints the command and `setup next` hands it over", () => {
+  it("never starts a paid offer for an agent or a script; it prints the command", () => {
     const f = fixture();
     const started = join(f.base, "offer-started");
     const script = f.run([], { env: { MEX_TEST_FAKE_OFFER: started } });
     expect(script.status, script.stderr).toBe(0);
     expect(script.stdout).toContain("Learn this repo more deeply from its history? (about $0.10 (test)). Nothing paid was started; to start it, run: mex test-fake-offer --start");
-    const agent = f.run(["setup", "next"], { env: { MEX_TEST_FAKE_OFFER: started, CLAUDECODE: "1" } });
-    expect(agent.stdout).toContain('Ask the person: "Learn this repo more deeply from its history?" (about $0.10 (test))');
-    expect(agent.stdout).toContain("On yes, run: mex test-fake-offer --start");
     expect(existsSync(started)).toBe(false);
-    const quiet = f.run(["setup", "next"], { env: { CLAUDECODE: "1" } });
-    expect(quiet.stdout.trimEnd().split("\n").at(-1)).toBe("Nothing to ask; MEX is on here.");
     expect(f.status()).toBe("");
   });
 

@@ -8,6 +8,7 @@ export const AUTHENTICATED_READS = 4;
  */
 export const HEAVY_READS = 2;
 const RATE_LIMIT_TRIES = 3;
+const RECOVERY_READS = 12;
 
 /**
  * Bound how many source reads run at once, and wait out a rate limit before trying again.
@@ -16,11 +17,13 @@ const RATE_LIMIT_TRIES = 3;
  * `sleep` and `now` are injectable for tests.
  */
 export function requestPace(limit: number, sleep?: (ms: number) => Promise<void>, now = () => Date.now(), heavyLimit = limit,
-  onLimit?: (until: number) => boolean) {
+  onLimit?: (until: number) => boolean, adaptHeavy = false) {
   if (!Number.isInteger(limit) || limit < 1) throw new Error("Read pace needs a positive limit.");
   if (!Number.isInteger(heavyLimit) || heavyLimit < 1 || heavyLimit > limit) throw new Error("Heavy reads need a positive limit within the pace.");
   let active = 0;
   let heavyActive = 0;
+  const heavyCeiling = heavyLimit;
+  let heavySuccesses = 0;
   const waiting: Array<() => void> = [];
   let blockedUntil = 0;
 
@@ -75,11 +78,24 @@ export function requestPace(limit: number, sleep?: (ms: number) => Promise<void>
 
   async function run<T>(task: () => Promise<T>, signal?: AbortSignal, heavy = false): Promise<T> {
     await acquire(signal, heavy);
+    const startedAtLimit = heavyLimit;
     try {
       for (let attempt = 0; ; attempt++) {
-        try { return await task(); }
+        try {
+          const result = await task();
+          if (adaptHeavy && heavy && heavyLimit < heavyCeiling && ++heavySuccesses === RECOVERY_READS) {
+            heavyLimit++;
+            heavySuccesses = 0;
+          }
+          return result;
+        }
         catch (error) {
           if (signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
+          // Several requests in the same wave can fail together. Lower the cap once for that wave.
+          if (adaptHeavy && heavy && error instanceof SourceError && error.problem === "limit" && startedAtLimit === heavyLimit) {
+            heavyLimit = Math.max(1, Math.floor(heavyLimit / 2));
+            heavySuccesses = 0;
+          }
           if (!(error instanceof SourceError) || error.problem !== "rate-limit") throw error;
           const until = error.retryAt ?? now() + 60_000;
           blockedUntil = Math.max(blockedUntil, until);

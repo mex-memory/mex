@@ -87,23 +87,96 @@ func (ev *Evaluator) readValue(file, symbol string) (any, CheckResult, bool) {
 	return now, CheckResult{}, true
 }
 
+// A direct call names a particular receiver. An equivalent helper can preserve
+// behavior without preserving that implementation fact. Only use this as a
+// veto for explicit positive claims about one symbol, never as proof by itself.
+var directInvocation = lazy("(?i)\\b(?:calls?|invokes?|calling|invoking)\\s+(directly\\s+)?`?([a-z_$][a-z0-9_$]*(?:\\.[a-z_$][a-z0-9_$]*){1,7})(?:\\(\\))?`?(\\s+directly\\b)?")
+var negativeInvocation = lazy("(?i)\\b(?:not|never|without|no|avoid|instead|except|unless|doesn't|don't)\\b")
+
+func (e *Entry) directCall() string {
+	if e.Kind != "fact" || len(e.Checks) != 1 || e.Checks[0].Kind != "symbol" || e.Checks[0].Role != Supporting {
+		return ""
+	}
+	lang := languageOf(str(e.Checks[0].Target, "file"))
+	if lang != langJS && lang != langPython {
+		return ""
+	}
+	m := directInvocation().FindAllStringSubmatch(e.OneLine, 2)
+	if len(m) != 1 || (m[0][1] == "" && m[0][3] == "") || negativeInvocation().MatchString(e.OneLine) {
+		return ""
+	}
+	return m[0][2]
+}
+
+// Only count executable tokens inside the original indexed definition. An
+// old spelling in documentation, a string, or a sibling is insufficient.
+func (ev *Evaluator) definitionTokens(c Check) []token {
+	file, name := str(c.Target, "file"), str(c.Target, "symbol")
+	if ev.index == nil {
+		return nil
+	}
+	o, miss := ev.index.Outline(file)
+	if miss != nil || o.Dropped != 0 {
+		return nil
+	}
+	at := findSymbol(o.Symbols, strings.Split(name, "."), true)
+	if at < 0 {
+		return nil
+	}
+	if ok, _ := ev.indexAgreement(file); !ok {
+		return nil
+	}
+	start, end := overloadSpan(o.Symbols, at)
+	tokens := tokenize(ev.files.read(file).data, languageOf(file))
+	for len(tokens) > 0 && tokens[0].line < start {
+		tokens = tokens[1:]
+	}
+	for len(tokens) > 0 && tokens[len(tokens)-1].line > end {
+		tokens = tokens[:len(tokens)-1]
+	}
+	return tokens
+}
+
+func (ev *Evaluator) hasDirectCall(c Check, target string) bool {
+	tokens := ev.definitionTokens(c)
+	parts := strings.Split(target, ".")
+	for i, t := range tokens {
+		if t.kind != tIdent || t.text != parts[0] ||
+			(i > 0 && tokens[i-1].kind == tPunct && tokens[i-1].text == ".") {
+			continue
+		}
+		j := i + 1
+		for k := 1; k < len(parts) && j+1 < len(tokens); k++ {
+			if tokens[j].kind != tPunct || tokens[j].text != "." || tokens[j+1].kind != tIdent || tokens[j+1].text != parts[k] {
+				break
+			}
+			j += 2
+		}
+		if j == i+2*len(parts)-1 && j < len(tokens) && tokens[j].kind == tPunct && tokens[j].text == "(" {
+			return true
+		}
+	}
+	return false
+}
+
 // symbol: the code of one definition, compared as a token stream, so layout,
 // comments, quotes, semicolons and trailing commas don't count. A symbol
-// that moved or was renamed is found again by its fingerprint.
-func (ev *Evaluator) symbolCheck(c Check) CheckResult {
+// that moved or was renamed is found again by its fingerprint only
+// when the claim does not pin its declaration.
+func (ev *Evaluator) symbolCheck(c Check, pinned bool) CheckResult {
 	file, symbol := str(c.Target, "file"), str(c.Target, "symbol")
 	want := str(c.Saw, "fingerprint")
 	if ev.index == nil {
 		return CheckResult{Status: Floor, Reason: "no file index for symbol checks"}
 	}
-	fp, res, ok := ev.fingerprint(file, symbol, want)
+	fp, res, ok := ev.fingerprint(file, symbol, want, pinned)
 	if ok {
 		if fp == want {
 			return CheckResult{Status: Pass, Now: fp}
 		}
 		return CheckResult{Status: Fail, Reason: fmt.Sprintf("%s in %s changed", symbol, file), Now: fp}
 	}
-	if res.Status != Gone || ev.deliveryScopes != nil {
+	if res.Status != Gone || pinned || ev.deliveryScopes != nil {
 		return res
 	}
 	if where, found := ev.relink(file, symbol, want); found {
@@ -112,10 +185,45 @@ func (ev *Evaluator) symbolCheck(c Check) CheckResult {
 	return res
 }
 
+// A complete scope still breaks when its file disappears. Give background
+// maintenance a repair candidate only for a unique, byte-identical move.
+// Delivery must wait until the new scope and symbol have both been recorded.
+func (ev *Evaluator) learnedMove(e *Entry, c Check, missing CheckResult) CheckResult {
+	file, symbol := str(c.Target, "file"), str(c.Target, "symbol")
+	if e.Kind != "rule" || c.Role != Supporting || c.Files[file] == "" ||
+		strings.Contains(e.OneLine, file) || ev.files.read(file).err != errMissing {
+		return missing
+	}
+	scoped := false
+	for _, check := range e.Checks {
+		if check.Kind == "scope" && check.Role == Complete && str(check.Target, "glob") == file {
+			scoped = true
+			break
+		}
+	}
+	if !scoped || strings.ContainsAny(file, "*?[]{}") || ev.indexBehindHead() {
+		return missing
+	}
+	hits, err := ev.index.SymbolsNamed(symbol[strings.LastIndex(symbol, ".")+1:])
+	if err != nil || len(hits) != 1 {
+		return missing
+	}
+	to := hits[0].Path
+	if ev.files.read(to).hash != c.Files[file] {
+		return missing
+	}
+	want := str(c.Saw, "fingerprint")
+	if fp, _, ok := ev.fingerprint(to, symbol, want, true); !ok || fp != want {
+		return missing
+	}
+	return CheckResult{Status: Pass, Reason: fmt.Sprintf("%s moved to %s", symbol, to), Now: want,
+		Relink: &SymbolRelink{File: to, Symbol: symbol}}
+}
+
 // fingerprint finds a symbol in a file through the index and fingerprints
 // its current text. A fingerprint recorded in a checkout with CRLF line endings
 // before they were left out still matches there.
-func (ev *Evaluator) fingerprint(file, symbol, want string) (string, CheckResult, bool) {
+func (ev *Evaluator) fingerprint(file, symbol, want string, pinned bool) (string, CheckResult, bool) {
 	data, res, ok := ev.readTarget(file)
 	if !ok {
 		return "", res, false
@@ -125,7 +233,7 @@ func (ev *Evaluator) fingerprint(file, symbol, want string) (string, CheckResult
 		return "", CheckResult{Status: Floor, Reason: fmt.Sprintf("%s: %s", file, miss.NotIndexed)}, false
 	}
 	path := strings.Split(symbol, ".")
-	at := findSymbol(outline.Symbols, path)
+	at := findSymbol(outline.Symbols, path, pinned)
 	if at < 0 {
 		if outline.Dropped > 0 {
 			return "", CheckResult{Status: Floor, Reason: file + " changed since the last parse"}, false
@@ -133,7 +241,7 @@ func (ev *Evaluator) fingerprint(file, symbol, want string) (string, CheckResult
 		return "", CheckResult{Status: Gone, Reason: fmt.Sprintf("%s has no %s", file, symbol)}, false
 	}
 	s := outline.Symbols[at]
-	if !ev.spanTrusted(file, data, s.Start, s.Name) {
+	if !ev.spanTrusted(file, data, s.Start, s.Name, pinned, want == "") {
 		return "", CheckResult{Status: Floor, Reason: file + " changed since the last parse"}, false
 	}
 	start, end := overloadSpan(outline.Symbols, at)
@@ -160,14 +268,23 @@ func overloadSpan(symbols []index.Symbol, at int) (start, end int) {
 	return start, end
 }
 
-// spanTrusted guards against an index older than the file: when the hashes
-// differ, the symbol's first line must still carry its name.
-func (ev *Evaluator) spanTrusted(file string, data []byte, start int, name string) bool {
+// indexAgreement distinguishes an unindexed file from a stale parse.
+func (ev *Evaluator) indexAgreement(file string) (matches, indexed bool) {
 	info, miss := ev.index.FileInfo(file)
-	if miss == nil && strings.HasPrefix(strings.TrimPrefix(hashBytes(data), "sha256:"), info.Hash) && info.Hash != "" {
+	if miss != nil {
+		return false, false
+	}
+	return len(info.Hash) >= 32 && strings.HasPrefix(strings.TrimPrefix(ev.files.read(file).hash, "sha256:"), info.Hash), true
+}
+
+// A moved span can retain its old first line. Never use that approximation
+// for learned claims, delivery, or recording against a mismatched index.
+func (ev *Evaluator) spanTrusted(file string, data []byte, start int, name string, pinned, recording bool) bool {
+	matches, indexed := ev.indexAgreement(file)
+	if matches {
 		return true
 	}
-	if ev.deliveryScopes != nil {
+	if pinned || ev.deliveryScopes != nil || recording && indexed {
 		return false
 	}
 	lines := strings.Split(string(data), "\n")
@@ -191,20 +308,20 @@ func (ev *Evaluator) spanTrusted(file string, data []byte, start int, name strin
 }
 
 // findSymbol matches "Outer.inner" against an outline's parent chain.
-func findSymbol(symbols []index.Symbol, path []string) int {
+func findSymbol(symbols []index.Symbol, path []string, pinned bool) int {
 	for i, s := range symbols {
 		if s.Name != path[len(path)-1] {
 			continue
 		}
 		at, ok := s.Parent, true
 		for j := len(path) - 2; j >= 0; j-- {
-			if at == nil || symbols[*at].Name != path[j] {
+			if at == nil || *at < 0 || *at >= len(symbols) || symbols[*at].Name != path[j] {
 				ok = false
 				break
 			}
 			at = symbols[*at].Parent
 		}
-		if ok {
+		if ok && (!pinned || at == nil) {
 			return i
 		}
 	}
@@ -329,7 +446,7 @@ func exactPatternFile(target map[string]any) string {
 // pattern: how often a literal pattern occurs in scope, from the file
 // index's counts (re-counted when the index refreshes).
 func (ev *Evaluator) patternCheck(c Check) CheckResult {
-	count, res, ok := ev.patternCount(c.Target)
+	count, res, ok := ev.patternCount(c)
 	if !ok {
 		return res
 	}
@@ -352,9 +469,16 @@ func (ev *Evaluator) patternCheck(c Check) CheckResult {
 	return CheckResult{Status: Pass, Now: count}
 }
 
-func (ev *Evaluator) patternCount(target map[string]any) (int, CheckResult, bool) {
+func (ev *Evaluator) patternCount(c Check) (int, CheckResult, bool) {
+	target := c.Target
 	match, expect := str(target, "match"), str(target, "expect")
 	file := exactPatternFile(target)
+	// Supporting exact literals can watch a directive or import even before
+	// the first occurrence. Use the same bounded file read as live delivery.
+	// A missing file is never a count of zero. Globs still require the index.
+	if file != "" && c.Role == Supporting && match == "literal" && expect == "exact" && str(target, "pattern") != "" {
+		return ev.liveLiteralCount(file, str(target, "pattern"))
+	}
 	if file != "" && (expect == "present" || expect == "at-most") {
 		data, res, ok := ev.readTarget(file)
 		if !ok {

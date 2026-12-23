@@ -1,215 +1,239 @@
 <div align="center">
 
 <h1 id="mex">
-  <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="1200">
+  <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="560">
 </h1>
 
-**告诉智能体一次，MEX 让它一直正确。**
+**让编程智能体的记忆跟上代码的变化。**
 
-智能体在会话之间会遗忘，你留给它们的笔记也会随着代码变化而过时。MEX 把你的笔记送到每个新的 Claude Code 和 Codex 会话中，并扣下那些已被代码证伪的笔记。
-
-[English](README.md) | **简体中文** | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md)
+MEX 从代码审查中学习，对照仓库中的代码核实已保存的建议，并帮助 Claude Code 和 Codex 跨文件追踪改动的影响。
 
 [![npm](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
 [![GitHub stars](https://img.shields.io/github/stars/mex-memory/mex?style=flat)](https://github.com/mex-memory/mex/stargazers)
-[![网站](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
-[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)
-[![许可证：MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/mex-memory/mex/actions/workflows/ci.yml/badge.svg)](https://github.com/mex-memory/mex/actions/workflows/ci.yml)
-[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](package.json)
+[![Website](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
+[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)<br>
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/LICENSE)
+[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/package.json)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
 [![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
 
-[安装](#install) · [你能得到什么](#what-you-get) · [实际效果](#see-it-work) · [工作原理](#how-it-works) · [命令](#everyday-commands) · [团队](#working-with-a-team) · [常见问题](#faq) · [从 0.8 升级](#upgrading-from-08)
+[English](README.md) · **简体中文** · [繁體中文](README.zh-TW.md) · [Español](README.es.md) · [Português&nbsp;(Brasil)](README.pt-BR.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Русский](README.ru.md)
+
+[安装](#install) · [工作原理](#how-it-works) · [Deep&nbsp;Analysis](#deep-analysis) · [仪表盘](#dashboard) · [常用命令](#key-commands) · [常见问题](#faq)
 
 </div>
 
-> [!NOTE]
-> **这是 MEX 0.9 beta**，发布在 npm 的 `next` 标签上的预发布版。`npm i mex-agent` 仍然安装 0.8.5。
-> 这个 beta 是面向 **Claude Code 和 Codex** 的命令行工具，不包含 Hub、MCP 服务器或技能（skills）。
-> 还在用 0.8？请看 [0.8.5 版 README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md) 和[从 0.8 升级](#upgrading-from-08)。
+<p align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/diagrams/readme/final/click-dark.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/diagrams/readme/final/click-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/readme/final/click-dark.gif">
+    <img src="docs/diagrams/readme/final/click-light.gif" width="896" alt="在 Click 项目中，Claude 编写的测试通过了。MEX 提醒它注意一条以往的审查意见，Claude 在结束任务前从文档字符串中移除了 #3362。">
+  </picture>
+</p>
 
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/first-run-novu-light.gif">
-  <img src="docs/diagrams/readme/first-run-novu.gif" alt="在 Novu 的克隆上首次运行 mex：安装钩子，找到测试和构建命令，标出一条过时的规则文件内容，然后用 mex note 保存一条笔记" width="720">
-</picture>
+<p align="center">
+  <strong>测试通过了。MEX 仍然发现了 Click 审查者反复指出的问题。</strong><br>
+  <sub>动画根据 Click 项目中的两次 Claude Code 会话制作</sub><br>
+  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">观看两次运行的对比</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">阅读审查原文</a> · <a href="docs/testing-0.9/README.md">测试说明</a></sub>
+</p>
 
-<a id="install"></a>
+Click 的一位维护者先后五次提醒贡献者，只有更新日志里才应出现议题编号。两次会话中，Claude 都在测试的文档字符串里写入了 `#3362`。未使用 MEX 时，编号保留了下来。使用 MEX 时，Claude 看到了来自 [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514) 的审查意见，移除了编号，随后重新运行了测试。
+
+<a name="install"></a>
+
 ## 安装
 
-需要 Node 22.5 或更高版本（带 `node:sqlite`），支持 Windows、macOS 和 Linux，并需要 Claude Code 或 Codex。
+需要 macOS、Linux 或 Windows，Node.js 22.17 或更高版本，以及 Claude Code 或 Codex。 [从 MEX 0.8 升级](#upgrading-from-mex-08)
 
 ```sh
-npm i -g mex-agent@next
+npm install -g mex-agent
 cd your-repo
 mex
 ```
 
-撤销：`mex off`（当前仓库）· `mex uninstall`（全部，保留笔记）
+在仓库中运行 `mex`，然后在本地仪表盘中选择项目，开始配置。如果想在终端中配置，请运行 `mex --terminal`。请全局安装 MEX，因为通过 `npx` 临时安装的版本无法安装钩子。
 
-`mex` 会在你的 Claude Code 和 Codex 用户设置中安装 MEX 的钩子，读取仓库，并显示从现在起智能体会得到什么。首屏不调用任何模型，也不向 git 添加任何内容。
+**使用 Codex？** 请在命令行中输入 `/hooks`，或在应用中选择 **Review hooks**，一次性批准钩子。在你批准前，Codex 会跳过这些钩子。
 
-**Codex：** 需要查看并信任一次 MEX 的钩子：在 Codex CLI 中用 `/hooks`，在 Codex 应用中点输入框旁的 **Review hooks**。在此之前 Codex 会跳过它们，MEX 在那里不起作用。
+配置期间，MEX 会读取项目命令、规则文件和代码结构，无需调用模型。Deep Analysis 是可选功能。即使跳过它，部分后台检查仍可能消耗智能体套餐的用量。
 
-然后告诉智能体一件它们总是弄错的事：
+试着保存一条智能体经常漏掉的命令。如果项目有 `test:unit` 脚本，可以运行以下命令。
 
 ```sh
-mex note "<something your agents keep getting wrong here, and why>"
-# 例如：
-mex note "Dates are stored in UTC because the reports job compares them across regions"
+mex note "Run npm run test:unit before pushing"
+mex check
+mex brief --agent claude-code
 ```
 
-开启一个新的 Claude Code 或 Codex 会话，问问它这件事。
+要预览 Codex 会话的初始上下文，请改用 `mex brief --agent codex`。两个智能体都能使用同一份项目笔记。
 
-请全局安装。用一次性的 `npx` 运行时，MEX 不会安装钩子，因为 npm 会清理那个缓存。
+<a name="how-it-works"></a>
 
-<a id="what-you-get"></a>
-## 你能得到什么
-
-- **说一次就够。** `mex note` 用你自己的话保存一条事实、规则或决定。它会通过会话开始时的简报和各智能体自己的规则文件，送到每个新的 Claude Code 和 Codex 会话。
-- **不喂过时的内容。** 每条笔记都带有针对代码的检查。代码让笔记失效时，MEX 会扣下它；笔记依据的内容变了时，智能体得到的是指向当前代码的提示，而不是旧的说法。
-- **在对的时刻出现。** 某个文件夹的坑，会在智能体第一次读取那里的文件时出现一次。你随口说出的规则（“这里我们一直用 pnpm”）会在那一轮里再提醒智能体一次。仓库的测试和构建命令无需你写下来，也会送到智能体。
-- **由你掌控。** `mex what` 显示本次会话中 MEX 给出或扣下了什么。`mex off` 在某个仓库停用它。`mex uninstall` 完整恢复你的设置并保留你的笔记。
-
-<a id="see-it-work"></a>
-## 实际效果
-
-<picture>
-  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/claude-session-light.gif">
-  <img src="docs/diagrams/readme/claude-session.gif" alt="在一个小型演示仓库中的 Claude Code 会话：mex note 保存了开发服务器运行在 3000 端口（由 src/config.ts 中的 PORT 设置），Claude 回答 3000。一次提交把端口改成 4000。在新会话中，MEX 指出这条笔记与代码不再一致并将其扣下，Claude 回答 4000 并指出 3000 那条已经过时，mex check 将这条笔记列为已扣下" width="720">
-</picture>
-
-一条笔记说开发服务器运行在 3000 端口，Claude 回答了 3000。随后一次提交把它改成了 4000。在下一个会话中，MEX 指出这条笔记与代码不再一致并把它扣下。Claude 回答 4000，并指出旧的 3000 那条已经过时。2026 年 11 月 17 日的一次实测中，Codex 被问到同样的问题时回答“不知道”，而不是重复 3000。*（概要：[发布计划](docs/design/0.9.0-release-plan.md)。）*
-
-<a id="how-it-works"></a>
 ## 工作原理
 
-<p align="center"><img src="docs/diagrams/readme/how-it-works.png" alt="你把一条笔记告诉 MEX 一次，代码发生变化，下一个 Claude Code 或 Codex 会话只会得到仍然成立的笔记。团队通过经过审查的 git 分支共享笔记。" width="1000"></p>
+1. **保存或学习。** 你可以用自己的话写下笔记，也可以让 Deep Analysis 从审查意见中提炼规则。
+2. **核实依据。** MEX 可以将笔记与其中提到的文件、符号或脚本关联起来，检查这些对象是否仍然存在。
+3. **在会话中提供建议。** 会话启动、收到提示或智能体使用工具时，钩子都可以提供相关建议。
+4. **发现遗漏的步骤。** 在智能体结束任务前，Stop 检查可以让它再检查一次，补跑跳过的测试、完成必需的 CI 步骤，或补上缺失的 changeset 等文件。
 
-- **你的笔记留在你的机器上。** 每条笔记都会对照代码检查，被代码证伪的笔记会被扣下。
-- **每个新会话都会得到仍然成立的笔记**，通过 Claude Code 和 Codex 自己的钩子和规则文件送达。即使 MEX 出错，你的会话也照常进行、不受影响。
-- **MEX 从不编辑你的 `CLAUDE.md` 或 `AGENTS.md`。** 它自己的规则文件在你共享之前都被 git 忽略（见[常见问题](#faq)）。
+我们对每个客户端分别进行了十组配对测试。使用 MEX 时，在首次调用工具之前就收到已核实的项目命令的会话，Codex 有 **9/10**，Claude Code 有 **8/10**。未使用 MEX 时，两者一开始拿到这些命令的会话均为 **0/10**，但之后仍可自行找到。最终通过的任务数没有变化。 [查看实际会话](docs/testing-0.9/README.md#live-sessions)
 
-<a id="everyday-commands"></a>
+### 跨文件追踪改动的影响
+
+Hono 有两个函数都叫 [`mergePath`](https://github.com/honojs/hono/blob/676c8f80fcafc49e6e74c847a8f0d9c44cc7faee/src/utils/url.ts#L187)。如果要改动处理 URL 的辅助函数，可以查询这个具体定义的调用方，看看哪些路由和请求可能受影响。
+
+```text
+$ mex graph callers src/utils/url.ts:mergePath
+Callers (25):
+  src/hono-base.ts:271  in basePath
+  src/hono-base.ts:401  in mount
+  src/hono-base.ts:406  in #addRoute
+  src/hono-base.ts:409  in #addRoute
+  src/hono-base.ts:530  in request
+  …
+```
+
+运行 `mex graph` 刷新代码图谱。MEX 支持 TypeScript、JavaScript、Python、Rust 和 C#。
+
+我们在 Hono 和 Zod 中抽取了名称唯一的定义，MEX 返回的全部调用位置与 TypeScript 语言服务完全一致的有 **195/200**（**97.5%**）。 [查看样本和五个不一致的案例](docs/testing-0.9/README.md#caller-lists)
+
+<a name="keep-advice-current"></a>
+
+## 让建议保持有效
+
+假设同事把 `test:unit` 改名为 `test`，而你保存的笔记仍然写着旧命令。MEX 会检查 `package.json`，可以暂不发送这条笔记，或引导智能体查看当前代码。
+
+```text
+$ mex check
+  withheld  [personal] Run npm run test:unit before pushing
+      supporting key: package.json has no /scripts/test:unit
+```
+
+这段精简后的输出说明了 MEX 为什么没有发送该笔记。`mex check` 在本地运行并保存结果，无需调用模型。
+
+我们分别选取 Hono、Fastify、Flask、Click 和 Novu 的三个历史版本，回放了各项目的指导信息。
+
+- 对过时建议的检查中，**99.2%** 没有返回过时原文（122/123）。其中 89 次未提供任何信息，33 次引导智能体查看当前代码。
+- 对仍然有效的建议的检查中，**93.2%** 返回了完整原文（1,668/1,789）。
+
+这些检查包含对同一条目的多次观察。有 33 条不同的陈述在有效和过时两种状态下都经过测试，其中 19 条在每个检查点的处理结果都正确。 [了解回放方法](docs/testing-0.9/README.md#project-guidance)
+
+## Deep Analysis
+
+团队的一些关键决策只记录在拉取请求的评论里。Deep Analysis 会从审查意见中提炼规则，对照当前工作区的代码核实内容，并为每条规则附上来源链接。
+
+<p align="center"><a href="docs/diagrams/readme/final/deep-analysis-overview.png"><img src="docs/diagrams/readme/final/deep-analysis-overview.png" alt="Deep Analysis 如何从项目历史中提炼规则，对照代码进行核实，再将其提供给智能体会话。" width="860"></a></p>
+
+```sh
+mex learn --dry-run
+mex learn
+mex learn --review
+```
+
+- **先预览。** 预览会统计过去 18 个月的资料来源数量，无需调用模型。`mex learn` 会显示将使用的智能体，征得你同意后才会使用套餐额度。
+- **审核规则。** MEX 会对照原始证据和当前代码核实候选规则。部分规则会先进入试用期。使用 `mex learn --review` 可以保留或丢弃最近一次分析生成的规则。
+- **资料来源。** 需要 GitHub.com 或 GitLab.com 上的远程仓库。要读取 GitHub 的审查意见，请先运行 `gh auth login` 登录。对于 GitLab 项目，MEX 使用本地历史和贡献者文档，暂不导入合并请求的讨论。
+
+在 Click 示例中，测试通过后，Stop 检查才提示了这条规则。审查者曾解释过这项约定为何重要。
+
+> 文档和注释必须让人不依赖其他资料就能读懂。
+>
+> — davidism, [pallets/click 的审查意见 #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514)
+
+**同一项要求在五个拉取请求中出现过**<br>
+[#3237](https://github.com/pallets/click/pull/3237#discussion_r2869482651) · [#3245](https://github.com/pallets/click/pull/3245#discussion_r3058311821) · [#3239](https://github.com/pallets/click/pull/3239#discussion_r3058361631) · [#3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514) · [#3902](https://github.com/pallets/click/pull/3902#discussion_r4443766637)<br>
+随后另有一次专门的清理，见 [#3905](https://github.com/pallets/click/pull/3905)。
+
+<p align="center"><a href="docs/diagrams/readme/click-same-fix-5-prs-light.png"><img src="docs/diagrams/readme/click-same-fix-5-prs-light.png" width="760" alt="Click 的五次审查要求贡献者避免在文档和注释中引用议题和 PR。之后的 PR #3905 专门清理了这些引用。"></a></p>
+
+我们选取了两次会话演示此功能。在这组小规模测试中，未使用 MEX 时有 3/4 的运行保留了议题编号，使用 MEX 时有 3/8。相关规则可能来得太晚，也可能根本没有传入会话。 [关于这段录像](docs/testing-0.9/README.md#the-click-recording)
+
+<a name="dashboard"></a>
+
+## 仪表盘
+
+运行 `mex` 在本机打开仪表盘。在 **Activity** 中选择一次会话，即可查看智能体何时收到了哪些上下文。
+
+在下图的 Click 会话中，**Gave 1 rule** 标明 MEX 提供了一条规则。高亮文字是规则内容，下面的来源链接指向 PR #3333 的审查意见。
+
+<p align="center"><a href="docs/diagrams/readme/dashboard-activity-click.png"><img src="docs/diagrams/readme/dashboard-activity-click.png" alt="Click 项目中一次 Claude Code 会话的 Activity 详情，显示 MEX 提供的规则及其来源审查意见。" width="760"></a></p>
+
+<p align="center"><sub><a href="docs/diagrams/readme/dashboard-activity-click.png">查看原图</a></sub></p>
+
+- **Home** 汇总过去七天的情况，突出显示需要你关注的事项。
+- 在 **Knowledge** 中，你可以查看规则、打开来源、运行 **Check now**、编辑规则或将其标记为错误。
+- 在 **Settings** 中，可以管理智能体连接、后台任务、隐私和卸载选项。
+
+<a name="key-commands"></a>
+
 ## 常用命令
 
-| 命令 | 作用 |
+| 命令 | 用途 |
 | --- | --- |
-| `mex note "<text>"` | 用你的话保存一条笔记，保存时即对照代码检查。 |
-| `mex recall <words>` | 查找笔记，不调用模型。 |
-| `mex brief` | 预览新会话会收到的内容。 |
-| `mex what` | 本次会话中 MEX 给出或扣下了什么。 |
-| `mex check` | 检查哪些笔记仍然成立。只读，不用 AI。 |
-| `mex check --diff <base>` | 对一个分支做同样的检查，用于 pre-push 或 CI。不存储任何内容。 |
-| `mex edit` · `mex wrong` · `mex forget` | 修正一条笔记、撤下一条错误的笔记（保留原因），或删掉它。 |
-| `mex share` | 预览在新的 git 分支上共享你的笔记和规则文件。 |
-| `mex handoff "<line>"` | 给这个分支上的下一个人留一份交接。 |
-| `mex doctor` | MEX 在这里做什么，以及它记录到的每个问题的解决办法。 |
-| `mex off` · `mex on` | 在这个仓库关闭或开启 MEX（`--all` 作用于所有仓库，`--for 2h` 暂停）。 |
-| `mex uninstall --dry-run` | 列出 MEX 做过的每一处改动。不带 `--dry-run` 时会还原这些改动并保留笔记（`--purge` 会一并删除笔记）。 |
+| `mex` | 打开仪表盘或开始配置。 |
+| `mex note "<text>"` | 为此项目保存一条个人笔记。 |
+| `mex recall "<query>"` | 查找已保存的建议。 |
+| `mex check` | 对照代码重新检查笔记。 |
+| `mex graph` | 构建或刷新代码图谱。 |
+| `mex learn` | 经你批准后启动 Deep Analysis。 |
+| `mex jobs` | 查看正在运行的任务。 |
+| `mex off --for 2h` | 在此仓库中暂停 MEX 两小时。 |
+| `mex uninstall` | 移除集成并保留笔记。 |
 
-运行 `mex --help` 查看完整列表。
+运行 `mex --help` 查看全部命令。
 
-### 当智能体提出要保存笔记时
+<a name="privacy-cost-and-footprint"></a>
 
-每个会话都会请智能体用 `mex note` 记下你说出的长期有效的事实、规则或决定。智能体会像对待其他命令一样请你批准这个命令，MEX 不会预先批准它。智能体保存的笔记会标为 `[Claude Code noted, …]` 或 `[Codex noted, …]`，直到你用 `mex edit` 修改它们。想直接保存你自己的原话，在会话里输入 `mex note: …`。
+## 隐私、费用与资源占用
 
-<a id="working-with-a-team"></a>
-## 团队协作
+- **本地存储。** 个人笔记保存在本机。MEX 提供的上下文会传给你的智能体。使用 MEX 无需注册账号、申请 API 密钥或搭建 MCP 服务器。
+- **智能体用量。** 经你批准后，Deep Analysis 会使用 Claude Code 或 Codex 的套餐额度。空闲时可每隔 7–14 天刷新一次。如果只想分析一次，请运行 `mex learn --no-weekly`。
+- **后台检查。** 部分自动检查会使用套餐额度。默认情况下，MEX 会按近期加权用量的 3% 估算每周预算。部分检查设有最低额度。这项预算不会限制账单金额。你可以暂停自动任务，同时继续手动运行命令。
+- **遥测。** 默认启用使用次数统计。报告采用随机生成的安装 ID，不包含代码、文件路径、提示词或仓库名称。你可以随时检查报告或关闭遥测。
 
-在你共享之前，笔记都是个人的。共享就是一个像代码一样审查的 git 分支：
+使用相应命令暂停自动任务、查看遥测报告或关闭遥测。
 
 ```sh
-mex share                               # 预览：一个包含你的笔记和规则文件的新分支
-mex share --apply --expect <rev>        # 创建你预览过的分支
-mex share --apply --expect <rev> --pr   # 同时推送并发起 pull request
+mex config set background.enabled off
+mex telemetry inspect
+mex telemetry off
 ```
 
-你当前的分支不受影响，不加 `--pr` 就不会推送任何内容。每条共享的笔记在 PR 中是一个 Markdown 文件：
+<a name="faq"></a>
 
-```markdown
-<!-- .mex/learned/mx_f5a7ede674674894feeb10b3.md -->
----
-mex:
-  id: mx_f5a7ede674674894feeb10b3
-  kind: rule
-  scope:
-    - "**"
-  source:
-    type: person
-    ref: mex note 2026-11-18
-    quote: apps/api tests use mocha, not jest, despite the root jest.config.js
-  evidence: person
-  one_line: apps/api tests use mocha, not jest, despite the root jest.config.js
-  checks: []
-  status: active
-  created: 2026-11-18
----
-apps/api tests use mocha, not jest, despite the root jest.config.js
-```
-
-带检查的笔记还会列出它对照检查过的内容及文件哈希。MEX 在初始化时找到的测试和构建命令也以同样方式共享，每条一个文件。同一个 PR 还包含生成的规则文件：`.claude/rules/mex.md`；对已有自己 `AGENTS.md` 的文件夹，生成 `.claude/rules/mex-area-*.md`；对其他需要命令的文件夹，各生成一个新的 `AGENTS.md`。它还包含 `.mex/config.json`、`.mex/sources.json` 和 `.mex/native.json`。合并之后，队友的 Claude Code 或 Codex 会话就会得到团队笔记。每台机器各自保留自己的数据库。
-
-`mex handoff` 给这个分支上的下一个人留下：
-- 分支；
-- 未提交的文件名；
-- 你最后的请求；
-- 最后一个失败的命令；
-- 你写的一行话。
-
-它会通过机密信息扫描，并写入 `.mex/handoffs/`。由你提交，MEX 从不推送。这个分支上的下一个会话会收到它一次。
-
-## 隐私、遥测与费用
-
-- **你的笔记留在你的机器上**，直到你通过经过审查的 git 分支共享它们。MEX 没有托管服务，不需要 MEX 账号或 API 密钥。
-- **遥测默认开启。** MEX 发送匿名的使用计数：从不包含代码、文件路径、提示词或仓库名。用 `mex telemetry off` 或 `DO_NOT_TRACK=1` 关闭，用 `mex telemetry inspect` 查看发送的内容。详情：[TELEMETRY.md](TELEMETRY.md)。
-- **费用：** `mex` 和首屏都是 $0。一些后台工作（比如重新检查笔记）会在你自己的套餐内使用智能体最小的模型，并受 MEX 强制执行的上限约束。`mex doctor` 显示本周的用量。从你输入的内容中学习默认**关闭**，直到你运行 `mex config set learning.statements on`。
-
-<a id="faq"></a>
 ## 常见问题
 
-**它会取代 CLAUDE.md 或 AGENTS.md 吗？**
-不会。MEX 会读取你的规则文件并标出看起来过时的内容，但从不编辑它们，也从不创建 `CLAUDE.md` 或 `CLAUDE.local.md`。它把自己的文件写在你的文件旁边：只在没有 `AGENTS.md` 的文件夹里写 `AGENTS.md`，为 Claude Code 写 `.claude/rules/mex-*.md`。
+**能保留现有的 `CLAUDE.md` 和 `AGENTS.md` 吗？**
 
-**MEX 会在我的仓库里写什么？**
-- **它生成的规则文件**，如上所述。git 通过 `.git/info/exclude` 中的一个 MEX 区块忽略它们。
-- **`.mex/` 下的本地文件**，同样被忽略。
+可以。MEX 会读取这些文件，保留原有内容。它可以添加自己的规则文件，Git 会忽略这些文件。笔记也可以包含用于检测代码变化的检查项。
 
-在你运行 `mex share` 之前，什么都不会被跟踪；`mex share` 会在新分支上提交 `.mex/learned/*.md`、生成的规则文件，以及 `.mex/config.json`、`sources.json` 和 `native.json`。`mex handoff` 写入 `.mex/handoffs/`，由你提交。你的笔记和 MEX 的数据库保存在仓库之外的 MEX 主目录中。
+**如何与团队共享知识？**
 
-**Hub、Wiki 和 MCP 去哪了？**
-它们不在这个 beta 里。重建的 Hub 计划在 0.9.0 推出，beta 没有 MCP 服务器。MEX 0.8.5 仍在 npm 的 `latest` 标签上，见它的 [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md)。在 0.8 的仓库里，`mex hub` 仍会打开你的 0.8 页面。
+MEX 会读取 Git 跟踪的规则文件和 `.mex/learned/` 中的现有笔记。运行 `mex handoff` 可在 `.mex/handoffs/` 下生成交接文档，审核并提交后即可共享。个人笔记保留在本机。MEX 0.9 没有 `mex share` 命令。
 
-## 已知限制
+**如何关闭 MEX？**
 
-- 会话开始时的简报最多容纳约 1,000 个字符的笔记，也就是几条简短的笔记。其余的通过 MEX 的规则文件送达智能体。
-- 限定在某些路径上的笔记，会在下一次送达时修正，而不是在会话开始时。
-- 智能体会记住你**说出**的内容。智能体自己推断出的东西目前还不会保存。较小的 Claude 模型可能会把规则存进 Claude 自己的记忆，而不是 MEX。
+运行 `mex off` 可在此仓库中关闭 MEX。若要移除集成，请先运行 `mex uninstall --dry-run` 预览变更，再依次运行 `mex uninstall` 和 `npm uninstall -g mex-agent`。
 
-## 0.9.0 将带来什么
+<a name="upgrading-from-mex-08"></a>
 
-这个 beta 是 0.9.0 的第一部分。完整版本会加入：
+## 从 MEX 0.8 升级
 
-- **从历史中学习：** 从 pull request、代码审查、CI 和提交历史中提炼笔记，而不只是来自你说的话。
-- **更深入的检查：** 对照代码的含义检查笔记，从 TypeScript 开始，从而发现更多过时的笔记。
-- **Hub：** 用于查看你和团队笔记的本地界面。
-- **更多智能体：** 在 Claude Code 和 Codex 之外，支持 Cursor 等。
-
-<a id="upgrading-from-08"></a>
-## 从 0.8 升级
+先保存无关的改动，用 `npm install -g mex-agent` 更新 CLI，然后在现有仓库中运行 `mex`。应用迁移前请先预览。
 
 ```sh
-npm i -g mex-agent@next
-cd your-0.8-repo
-mex upgrade          # 仅预览
+mex upgrade
+mex upgrade --diff
 ```
 
-预览会列出哪些内容会变成笔记、哪些保持原样。只应用它打印出的那个确切修订：应用会提交到一个新的本地分支，不推送任何内容。只有当你希望推送并发起 pull request 时才加 `--pr`。太长、放不进一条笔记的段落（超过 8,192 个字符）会作为文件留在仓库里，预览会说明这一点；仍然重要的内容请用 `mex note` 保存。只要 `.mex/ROUTER.md` 还在，你的 0.8 页面仍可用 `mex hub` 打开，`mex doctor --legacy` 会运行 0.8 的诊断。见 [COMPATIBILITY.md](COMPATIBILITY.md)。
+检查跳过的条目和个人笔记，然后将预览中的修订版本号代入 `mex upgrade --apply --expect <revision>` 并运行。符合条件的时间线决策会转为个人笔记。原始事件日志保持不变。
 
-## 更多
+受 Git 跟踪的变更会提交到本地审查分支，默认不会推送。合并前，请让所有成员都升级到 0.9。0.8 中的 Hub、wiki 命令、MCP 服务器、Inbox 和 Relay 均已停用。 [迁移指南](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/COMPATIBILITY.md)
 
-- [发布说明](RELEASE_NOTES.md) · [更新日志](CHANGELOG.md) · [兼容性](COMPATIBILITY.md) · [安全](SECURITY.md)
-- [Discord](https://discord.gg/FEdNsQ4Qt4) · [mexmemory.com](https://mexmemory.com) · [info@mexmemory.com](mailto:info@mexmemory.com)
+<a name="more"></a>
 
-MIT 许可证。
+## 更多信息
+
+[发行说明](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/RELEASE_NOTES.md) · [更新日志](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/CHANGELOG.md) · [遥测](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/TELEMETRY.md) · [安全](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/SECURITY.md) · [测试说明](docs/testing-0.9/README.md) · [Discord](https://discord.gg/FEdNsQ4Qt4) · [mexmemory.com](https://mexmemory.com) · [MIT 许可证](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/LICENSE)
