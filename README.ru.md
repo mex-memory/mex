@@ -36,7 +36,7 @@ MEX учится на замечаниях из ревью, сверяет со�
 <p align="center">
   <strong>Тесты прошли. MEX заметил то, на что не раз указывали ревьюеры Click.</strong><br>
   <sub>Иллюстрация по мотивам двух сеансов Claude Code в проекте Click</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">Посмотреть оба запуска</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Прочитать ревью</a> · <a href="docs/testing-0.9/README.md">Подробности тестирования</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">Посмотреть оба запуска</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Прочитать ревью</a> · <a href="docs/testing-0.9/README.md">Подробности тестирования</a></sub>
 </p>
 
 Один из сопровождающих Click пять раз просил участников проекта оставлять номера задач в журнале изменений. В обоих сеансах Claude добавил `#3362` в строку документации теста. Без MEX номер там и остался. С MEX агент увидел рекомендацию из [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514), убрал ссылку и снова запустил тесты.
