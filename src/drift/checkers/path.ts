@@ -177,7 +177,9 @@ function isUnrootedReference(
   const trimmed = value.replace(/\/+$/, "");
   const isDirectoryRef = trimmed !== value;
   if (!trimmed.includes("/") && !isDirectoryRef) return false;
-  if (/\.[A-Za-z0-9]+$/.test(trimmed)) return false;
+  // Require at least one letter so trailing numeric version segments (e.g. release/2.1.0)
+  // are not mistaken for file extensions and can reach the unrooted prose guard.
+  if (/\.(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+$/.test(trimmed)) return false;
 
   const first = trimmed.split("/")[0];
   if (!first || first.startsWith("@") || first === "." || first === "..") return false;
