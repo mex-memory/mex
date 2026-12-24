@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
@@ -8,7 +8,7 @@ import { setCheckoutEnabled, setPolicy } from "../../controls/index.js";
 import { buildIndex } from "../../file-index/build.js";
 import { defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING } from "../../knowledge/agent-defaults.js";
 import { runCheck } from "../../knowledge/check.js";
-import { parseEntry } from "../../knowledge/entry.js";
+import { parseEntry, serializeEntry } from "../../knowledge/entry.js";
 import { propose } from "../../knowledge/gate.js";
 import { LEARNED_ALWAYS_ON_SETTING } from "../../knowledge/learned-scope.js";
 import { forget, tickLearned } from "../../knowledge/mutations.js";
@@ -16,6 +16,8 @@ import { snapshotNotes } from "../../knowledge/personal-store.js";
 import type { runModel } from "../../model-runner/index.js";
 import { queueJob } from "../../record/background.js";
 import { openRecord } from "../../record/index.js";
+import { readDeepAnalysis } from "../../hub/machine/deep-analysis.js";
+import { changeHubJob } from "../../hub/machine/jobs.js";
 import { ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { runJobsList } from "../../record/jobs-command.js";
 import { ZERO } from "../../record/usage.js";
@@ -27,8 +29,8 @@ import { PinnedTree } from "../git.js";
 import { harvestBatch, planHarvest, previewHarvest } from "../harvest/index.js";
 import type { Candidate } from "../harvest/types.js";
 import { createLearnKind } from "../job.js";
-import { learningProof, noteKey } from "../coverage.js";
-import { gateReply, isGatePrompt } from "./fixtures/gate.js";
+import { learningProof, makeNoteProof, noteKey } from "../coverage.js";
+import { gateReply, isGatePrompt, isNormPrompt } from "./fixtures/gate.js";
 import { promptObservations } from "./fixtures/observations.js";
 import { readObservations } from "../observations.js";
 import { learnedTrialKey, reviewRows, trialReceiptKey } from "../pipeline.js";
@@ -47,8 +49,6 @@ const peerPath = "encoder/encode.ts";
 const guidance = "Use `queueTransport` for retry dispatch in `src/changed.ts`.";
 const repeatGuidance = "Leave this on `queueTransport` because retry dispatch must stay serialized.";
 const policyClaim = "Route retry dispatch through `queueTransport` in `src/changed.ts`.";
-const docQuote = "Keep the verification report in `src/verification.txt` when changing the renderer.";
-const docClaim = "Keep the renderer verification report in `src/verification.txt`.";
 const docScope = "src/**/verification.{txt,md}";
 const submissionQuote = "Please read our [AI policy](AI_POLICY.md) if you use AI on a pull request.";
 const submissionClaim = "Read `AI_POLICY.md` if you use AI on a pull request.";
@@ -104,7 +104,8 @@ function pull(number: number, at: string, texts: ReturnType<typeof discussion>[]
 const anti = (pattern: string) => ({ type: "anti", match: "literal", pattern });
 const good = anti("fallback(");
 const bad = anti("return ");
-const patternCases: Array<{ name: string; initial?: typeof good[]; repair?: typeof good[]; failure?: string; repaired?: boolean; pitfall?: boolean }> = [
+const patternCases: Array<{ name: string; initial?: typeof good[]; repair?: typeof good[]; failure?: string; repaired?: boolean; pitfall?: boolean; script?: boolean }> = [
+  { name: "withdraws a removed package script even while the quoted instructions survive", initial: [good], script: true },
   { name: "delivers checked trial rules, withholds removed evidence, and learns a repeated policy weekly", initial: [good] },
   { name: "saves prose when all triggers fail twice", initial: [bad], repair: [bad], failure: "matches its own \"ok\" example" },
   { name: "saves prose when some triggers fail twice", initial: [good, bad], repair: [good, bad], failure: "matches its own \"ok\" example" },
@@ -119,7 +120,7 @@ const patternCases: Array<{ name: string; initial?: typeof good[]; repair?: type
     initial: [bad], repair: [bad], failure: "matches its own \"ok\" example" },
 ];
 
-function fixtureClient(current: () => { head: string; pulls: ReturnType<typeof pull>[] }) {
+function fixtureClient(current: () => { head: string; pulls: ReturnType<typeof pull>[] }, reviewedPulls?: number[]) {
   const fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const path = new URL(String(url)).pathname;
     if (path === "/repos/acme/app") return Response.json({ full_name: "acme/app", default_branch: "main", private: false });
@@ -137,13 +138,18 @@ function fixtureClient(current: () => { head: string; pulls: ReturnType<typeof p
       })) });
     }
     const repository = Object.fromEntries([...query.matchAll(/(p\d+):pullRequest\(number:(\d+)\)/gu)]
-      .map(([, alias, number]) => [alias, current().pulls.find(pr => pr.number === Number(number)) ?? null]));
+      .map(([, alias, number]) => {
+        if (query.includes("HarvestChanges(")) reviewedPulls?.push(Number(number));
+        return [alias, current().pulls.find(pr => pr.number === Number(number)) ?? null];
+      }));
     return Response.json({ data: { repository } });
   });
   return new ForgeClient(source, "fixture-login", fetch);
 }
 
-it.each(["claude-code", "codex"] as const)("publishes the first triage window's rule and adds later support with %s", async agent => {
+it.each([["claude-code", true, false], ["codex", true, false], ["codex", false, false], ["codex", true, true]] as const)(
+  "publishes the first triage rule with %s, matching later support %s, stop early %s", async (agent, related, stopEarly) => {
+  const next = related ? repeatGuidance : "Use `queueTransport` only in the worker when the server is offline.";
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), "mex-learn-early-")));
   const home = join(fixture, ".mex"), root = join(fixture, "repo");
   mkdirSync(join(root, "src"), { recursive: true });
@@ -152,6 +158,7 @@ it.each(["claude-code", "codex"] as const)("publishes the first triage window's 
     CLAUDE_CONFIG_DIR: join(home, "claude"), CODEX_HOME: join(home, "codex"), GH_TOKEN: "forge-fixture-token" })) vi.stubEnv(key, value);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
   const commit = (subject: string, date: string) => {
+    vi.stubEnv("GIT_COMMITTER_DATE", date);
     git("add", adapter, "DEVELOPMENT.md", "docs/developer/api-keys.mdx");
     git("-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", subject, "--date", date);
     return git("rev-parse", "HEAD");
@@ -166,7 +173,7 @@ it.each(["claude-code", "codex"] as const)("publishes the first triage window's 
   const head = commit("Update the adapter", "2026-11-13T10:00:00Z");
   // Both PRs occupy one time band, so one is still unread at the first triage window.
   const first = pull(31, "2026-11-19T10:00:00Z", [discussion(101, guidance, "2026-11-19T08:00:00Z")], { before, after: head });
-  const later = pull(30, "2026-11-18T10:00:00Z", [discussion(201, repeatGuidance, "2026-11-18T08:00:00Z")], { before, after: head });
+  const later = pull(30, "2026-11-18T10:00:00Z", [discussion(201, next, "2026-11-18T08:00:00Z")], { before, after: head });
   const client = fixtureClient(() => ({ head, pulls: [first, later] }));
   const triaged: string[][] = [];
   const fixedGates: string[] = [];
@@ -176,15 +183,15 @@ it.each(["claude-code", "codex"] as const)("publishes the first triage window's 
     expect(disablePromptCaching).toBe(agent === "claude-code" && !isGatePrompt(prompt) ? true : undefined);
     if (role === "cheap") {
       const items = [...prompt.matchAll(/^\[(i\d+)\] (?:maintainer(?: \(PR author\))?)(?: \([^\n]+\))?: ([^\n]+)/gmu)]
-        .filter(([, , quote]) => quote === guidance || quote === repeatGuidance);
+        .filter(([, , quote]) => quote === guidance || quote === next);
       triaged.push(items.map(([, , quote]) => quote!));
       return reply({ o: items.map(([, item, quote]) => ({
         i: item, q: quote, n: policyClaim, k: "placement", s: [adapter], f: "stated", g: quote === guidance, r: "unknown",
       })) });
     }
-    if (prompt.startsWith("You turn observations")) {
+    if (isNormPrompt(prompt)) {
       const items = promptObservations(prompt);
-      const selected = items.filter(item => item.quote === (earlyId ? repeatGuidance : guidance));
+      const selected = items.filter(item => item.quote === (earlyId ? next : guidance));
       expect(selected).toHaveLength(1);
       if (earlyId) expect(prompt).toContain(JSON.stringify({ id: earlyId, claim: policyClaim, refused: false }));
       return reply({ policies: [], norms: [{
@@ -202,6 +209,7 @@ it.each(["claude-code", "codex"] as const)("publishes the first triage window's 
     expect(isGatePrompt(prompt)).toBe(true);
     expect(fixed).toBeDefined();
     fixedGates.push(fixed!);
+    expect(prompt.slice(fixed!.length)).toContain('"support":' + JSON.stringify([guidance]));
     if (!earlyId) return reply(gateReply(prompt, () => ({ verdict: "keep" })));
     expect(prompt.slice(fixed!.length)).toContain(JSON.stringify({ id: earlyId, claim: policyClaim }));
     return reply(gateReply(prompt, rule => {
@@ -227,6 +235,15 @@ it.each(["claude-code", "codex"] as const)("publishes the first triage window's 
     const { job } = queueJob(writer, { kind: LEARN_KIND, projectId: project, params: plan });
     const get = () => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
     const run = () => runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) });
+    const hook = (session: string, event: string, fields: object) => execFileSync(binary, ["codex", event], {
+      cwd: root, encoding: "utf8", timeout: 20_000,
+      input: JSON.stringify({ session_id: session, hook_event_name: event, cwd: root, ...fields }),
+    });
+    const readAdapter = (session: string) => hook(session, "PostToolUse", { tool_name: "exec_command",
+      tool_use_id: session + "-read", tool_input: { command: "cat " + adapter },
+      // The live Codex host can return the file without an exit header.
+      tool_response: (stopEarly ? "" : "Exit code: 0\nOutput:\n") + readFileSync(join(root, adapter), "utf8") });
+    if (stopEarly) expect(hook("before", "SessionStart", { source: "startup" })).not.toContain(policyClaim);
     await run();
     expect(JSON.parse(get().checkpoint!).v2).toMatchObject({ phase: "triage", triaged: 0, harvestDone: false });
     expect(snapshotNotes(writer, project).files.size).toBe(0);
@@ -244,6 +261,19 @@ it.each(["claude-code", "codex"] as const)("publishes the first triage window's 
     expect([...firstNotes.keys()]).toEqual([earlyId]);
     expect(parseEntry(raw).mex).toMatchObject({ id: earlyId, one_line: policyClaim, status: "active" });
     const proof = () => learningProof(plan, raw, writer.setting(project, noteKey(earlyId!)));
+    const runView = () => readDeepAnalysis({ home }, project, job.id).run;
+    expect(runView()?.rules).toContainEqual(expect.objectContaining({ entryId: earlyId, status: "trial", text: policyClaim }));
+    if (stopEarly) {
+      expect(readAdapter("before")).toContain(policyClaim);
+      const stopped = changeHubJob({ home }, use => use(writer), process.env, job.id, { action: "stop", expectedState: "queued" });
+      expect(stopped.status).toBe(200);
+      expect(runView()).toMatchObject({ state: "cancelled", rules: [], questions: [] });
+      expect(snapshotNotes(writer, project).files.has(earlyId)).toBe(false);
+      expect(writer.setting(project, learnedTrialKey(earlyId))).toBeUndefined();
+      hook("after", "SessionStart", { source: "startup" });
+      expect(readAdapter("after")).not.toContain(policyClaim);
+      return;
+    }
     const earlyProof = proof();
     expect(earlyProof).toMatchObject({ support: { pulls: [31] },
       sources: [{ link: expect.stringContaining("/pull/31") }] });
@@ -255,16 +285,18 @@ it.each(["claude-code", "codex"] as const)("publishes the first triage window's 
 
     for (let i = 0; i < 20 && get().state === "queued"; i++) await run();
     expect(get().state, String(get().reason)).toMatch(/^done/u);
-    expect(triaged).toEqual([[guidance], [repeatGuidance]]);
+    expect(triaged).toEqual([[guidance], [next]]);
     expect([...snapshotNotes(writer, project).files]).toEqual([[earlyId, raw]]);
-    expect(proof()).toMatchObject({ support: { pulls: [31, 30] }, sources: [
-      earlyProof!.sources[0], { link: expect.stringContaining("/pull/30") },
-    ] });
+    if (related) {
+      expect(proof()).toMatchObject({ support: { pulls: [31, 30] }, sources: [
+        earlyProof!.sources[0], { link: expect.stringContaining("/pull/30") },
+      ] });
+    } else expect(proof()).toEqual(earlyProof);
     expect(readObservations(writer.db, project, window.since).filter(item => item.normId === earlyId).map(item => item.pull).sort())
-      .toEqual([30, 31]);
+      .toEqual(related ? [30, 31] : [31]);
     expect(fixedGates).toEqual([fixedGates[0], fixedGates[0]]);
     expect(JSON.parse(writer.setting(project, trialReceiptKey(job.id))!).counts).toMatchObject({
-      "gate.keep": 1, "gate.drop-duplicate": 1, "support-updates": 1,
+      "gate.keep": 1, "gate.drop-duplicate": 1, [related ? "support-updates" : "support-unrelated"]: 1,
     });
   } finally {
     writer.close();
@@ -289,6 +321,74 @@ function fixtureCheckout() {
   git("remote", "add", "origin", "https://github.com/acme/app.git");
   return { fixture, home, root, commit };
 }
+
+it.each([true, false])("learns from a linked local fix only with contrast proof (%s)", async proven => {
+  const { fixture, home, root, commit } = fixtureCheckout();
+  const repo = join(root, adapter);
+  const broken = "export const attempts = uncheckedRetry();";
+  const fixed = "export const attempts = conditionalRetry();";
+  const claim = "Use conditionalRetry to avoid duplicate delivery.";
+  try {
+    writeFileSync(repo, "export const attempts = once();\n");
+    commit("Set up retries", "2026-11-10T10:00:00Z");
+    writeFileSync(repo, broken + "\n");
+    const cause = commit("Add unchecked retry", "2026-11-11T10:00:00Z");
+    writeFileSync(repo, fixed + "\n");
+    const head = commit("Fix duplicate delivery\n\n" + claim + "\n\nRegression from commit " + cause.slice(0, 12) + ".",
+      "2026-11-12T10:00:00Z");
+    const window = { since: "2026-11-10T00:00:00Z", until: "2026-11-13T00:00:00Z" };
+    const tree = (await PinnedTree.open(root, head))!;
+    const read = (since = window.since) => planHarvest({
+      checkout: root, head, source, agent: "codex", ...window, since, requestBudget: 0,
+    }, { tree });
+    const harvest = await read();
+    const batch = await harvestBatch(harvest, undefined, { tree });
+    expect(batch.candidates).toMatchObject([{ kind: "cause-commit", related: { cause }, code: {
+      before: { text: broken }, after: { text: fixed },
+    } }]);
+    const outside = await harvestBatch(await read("2026-11-12T00:00:00Z"), undefined, { tree });
+    expect(outside.candidates[0]?.related?.cause).toBeUndefined();
+
+    await runRepoStart({ cwd: root, write: () => {}, caller: "script", install: false, wait: false });
+    const writer = openRecord({ projectPath: root, home });
+    try {
+      const { path: checkout, project_id: project } = writer.checkout(root)!;
+      setCheckoutEnabled(writer, checkout, true);
+      await buildIndex({ root: checkout, projectId: project, recordDirectory: writer.location.directory, workers: 0 });
+      const model = vi.fn<typeof runModel>(async ({ prompt, role }) => {
+        if (role === "cheap") {
+          expect(prompt).toContain(claim);
+          return reply({ o: [{ i: "i1", q: claim, n: claim, k: "pitfall", s: [adapter], f: "stated", g: false, r: "unknown" }] });
+        }
+        if (isNormPrompt(prompt)) {
+          expect(prompt).toContain("can support a single pitfall");
+          const [item] = promptObservations(prompt);
+          expect(item).toMatchObject({ pr: null, quote: claim, stated_as_rule: false });
+          return reply({ norms: [{ text: claim, kind: "pitfall", scope: [adapter], support: [item!.id], patternable: true }] });
+        }
+        if (prompt.startsWith("Find a code pattern")) {
+          const [item] = JSON.parse(prompt.split("\n").at(-1)!);
+          return reply({ patterns: [{ id: item.id, when: [anti(proven ? "uncheckedRetry(" : "attempts")],
+            fix: { pair: 0, start: 1, end: 1 }, examples: { flag: broken, ok: fixed } }] });
+        }
+        expect(proven && isGatePrompt(prompt)).toBe(true);
+        return reply(gateReply(prompt, () => ({ verdict: "keep" })));
+      });
+      const client = fixtureClient(() => ({ head, pulls: [] }));
+      registerJobKind(createLearnKind({ client: async () => client, model, now: () => Date.parse(window.until) }));
+      const plan = Plan.parse({ checkout, head, origin: source, source, agent: "codex", setup: "mixed", visibility: "public", ...window,
+        preferred: [], pulls: [], docs: [], gaps: [], estimate: 100_000, ceiling: 200_000, harvest: { ...harvest, checkout } });
+      const { job } = queueJob(writer, { kind: LEARN_KIND, projectId: project, params: plan });
+      const get = () => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
+      for (let i = 0; i < 12 && get().state === "queued"; i++) await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) });
+      expect(get(), String(get().reason)).toMatchObject({ state: expect.stringMatching(/^done/u), results: Number(proven) });
+      const rows = reviewRows(writer, project, job.id);
+      if (proven) expect(rows).toMatchObject([{ claim, proven: true, support: 1, status: "active" }]);
+      else expect(rows).toEqual([]);
+      expect(model.mock.calls.filter(([call]) => call.prompt.startsWith("Find a code pattern"))).toHaveLength(proven ? 1 : 2);
+    } finally { writer.close(); }
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+}, 120_000);
 
 it("checks all of a pinned scope and rejects common patterns even with repeated support", async () => {
   const { fixture, root, commit } = fixtureCheckout();
@@ -370,8 +470,13 @@ it("proves the recorded TypeScript directive and replays only actual directive a
   }
 }, 60_000);
 
-it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repaired, pitfall }) => {
+it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repaired, pitfall, script }) => {
   const { fixture, home, root, commit } = fixtureCheckout();
+  const docQuote = script ? "Run `npm run render-report` to generate the verification report for renderer changes."
+    : "Keep the verification report in `src/verification.txt` when changing the renderer.";
+  const docClaim = script ? "Run `npm run render-report` to refresh the renderer verification report."
+    : "Keep the renderer verification report in `src/verification.txt`.";
+  if (script) writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "render-report": "exit 1" } }));
   writeFileSync(join(root, "AGENTS.md"), duplicate + "\n");
   writeFileSync(join(root, "src", "verification.txt"), "Fixture\n");
   writeFileSync(join(root, "CONTRIBUTING.md"), "# Development\n\n" + docQuote + "\n\n" + submissionQuote + "\n");
@@ -413,11 +518,14 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
   const second = pull(40, at("2026-11-19T10:00:00Z"), [discussion(201, repeatGuidance, at("2026-11-18T10:00:00Z"))], { before, after });
   const later = pull(53, at("2026-11-24T10:00:00Z"), [discussion(301, weeklyRepeat, at("2026-11-23T10:00:00Z"))], { before, after });
   let head = after, pulls = [first, second], now = Date.parse(at("2026-11-20T10:00:00Z"));
-  const client = fixtureClient(() => ({ head, pulls }));
+  const reviewedPulls: number[] = [];
+  const client = fixtureClient(() => ({ head, pulls }), reviewedPulls);
   const patternCalls: Array<{ id: string; claim: string; previous?: { fields?: { when: unknown[] }; failures: string[] } }> = [];
+  const oldRules: string[] = [], newerRules: string[] = [];
   const model = vi.fn<typeof runModel>(async request => {
     const { prompt } = request;
     expect(prompt).not.toMatch(/Iris Example|Cedar Example|Fern Example/u);
+    if (prompt.startsWith("Read this repository's recent pull requests")) return reply({ findings: [] });
     if (request.role === "cheap") {
       const observations = [...prompt.matchAll(/^\[(i\d+)\] (?:maintainer(?: \(PR author\))?)(?: \([^\n]+\))?: ([^\n]+)/gmu)].flatMap(([, item, quote]) => {
         if (quote === guidance || quote === repeatGuidance) return [{ i: item, q: quote, n: policyClaim, k: "placement", s: [adapter],
@@ -431,8 +539,20 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
       });
       return reply({ o: observations });
     }
-    if (prompt.startsWith("You turn observations")) {
+    if (isNormPrompt(prompt)) {
       const items = promptObservations(prompt);
+      if (oldRules.length && items.some(item => item.norm === weeklyClaim)) {
+        const listed = (JSON.parse(prompt.split("Existing rules and refusals:\n")[1]!.split("\n", 1)[0]!) as Array<{ id: string }>)
+          .map(row => row.id);
+        const unrelated = listed.filter(id => newerRules.includes(id));
+        // The old matches lead the list, ahead of every newer rule that shares nothing.
+        expect(unrelated.length).toBeGreaterThan(0);
+        for (const oldRule of oldRules) {
+          expect(listed).toContain(oldRule);
+          expect(listed.indexOf(oldRule)).toBeLessThan(listed.indexOf(unrelated[0]!));
+        }
+        expect(listed.length).toBeLessThanOrEqual(200);
+      }
       const groups = new Map<string, Array<{ id: string; norm: string; kind: string; stated_as_rule: boolean }>>();
       for (const item of items) {
         const group = groups.get(item.norm) ?? [];
@@ -467,7 +587,14 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     }
     expect(isGatePrompt(prompt)).toBe(true);
     return reply(gateReply(prompt, rule => {
-      if (rule.text === submissionClaim) expect(prompt).toContain(JSON.stringify({ path: "CONTRIBUTING.md", quote: submissionQuote }));
+      if (rule.text === submissionClaim) {
+        // Link the exact excerpt to this target, even when another rule
+        // cites a different passage of the same file.
+        const rows = prompt.slice(prompt.lastIndexOf("\n\nTarget rules:\n")).trim().split("\n").slice(1);
+        const target = rows.map(line => JSON.parse(line)).find(item => item.id === rule.id);
+        expect(target?.documentPaths).toEqual(["CONTRIBUTING.md"]);
+        expect(target?.support).toEqual([submissionQuote]);
+      }
       if (rule.text.startsWith(missingClaim)) return undefined;
       return rule.text.startsWith(duplicate) ? { verdict: "drop-duplicate", duplicateOf: "AGENTS.md:1" } : { verdict: "keep" };
     }));
@@ -570,7 +697,17 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
         expect(saved.mex.when).toBeUndefined();
         expect(saved.mex.fix).toBeUndefined();
         expect(deny).not.toContain("deny");
+        expect(saved.mex.checks).toContainEqual(expect.objectContaining({
+          kind: "symbol", role: "supporting", target: { file: adapter, symbol: "changedEntry" },
+        }));
         expect(read("prose", adapter)).toContain(proofClaim);
+        // The source and path still exist. A body change must invalidate
+        // the advice even though the pattern writer produced no trigger.
+        writeFileSync(join(checkout, adapter), readFileSync(join(checkout, adapter), "utf8").replace("stable(label)", "fallback(label)"));
+        await index();
+        const result = runCheck({ home, projectPath: checkout }).entries.find(item => item.id === rule.entryId);
+        expect(result?.verdict).toBe("changed");
+        expect(read("changed-prose", adapter)).not.toContain(proofClaim);
       }
       return;
     }
@@ -581,6 +718,23 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     expect(parseEntry(snapshotNotes(writer, project).files.get(doc.entryId)!).mex.scope).toEqual([docScope]);
     expect(read("doc-outside", adapter)).not.toContain(docClaim);
     expect(read("doc-in-scope", "src/verification.txt")).toContain(docClaim);
+    if (script) {
+      const checks = parseEntry(snapshotNotes(writer, project).files.get(doc.entryId)!).mex.checks;
+      expect(checks).toContainEqual(expect.objectContaining({ kind: "command",
+        target: { run: "npm run render-report", file: "package.json", pointer: "/scripts/render-report" } }));
+      expect(savedSubmission.mex.checks).toContainEqual(expect.objectContaining({ kind: "scope", target: { glob: "AI_POLICY.md" } }));
+      renameSync(join(checkout, "AI_POLICY.md"), join(checkout, "NEW_POLICY.md"));
+      writeFileSync(join(checkout, "package.json"), JSON.stringify({ scripts: { "render-report-next": "echo ok" } }));
+      head = commit("Rename the report script", at("2026-11-23T10:00:00Z"));
+      await index();
+      hook("removed", "SessionStart", { source: "startup" });
+      expect(read("removed", "src/verification.txt")).not.toContain(docClaim);
+      const results = runCheck({ home, projectPath: checkout }).entries;
+      for (const id of [doc.entryId, submission.entryId]) {
+        expect(results.find(item => item.id === id)?.verdict).toBe("broken");
+      }
+      return;
+    }
     const keys = ["enter"];
     const reviewLines: string[] = [];
     const reviewed = await reviewLearned({ root: checkout, projectId: project, write: line => reviewLines.push(line), home, env: process.env,
@@ -603,14 +757,44 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     expect(runCheck({ home, projectPath: checkout }).entries.find(item => item.id === doc.entryId)?.verdict).toBe("broken");
     forget(policy.entryId, "The rule was withdrawn.", { home, projectPath: checkout });
     expect(readObservations(writer.db, project, window.since).filter(item => item.normId === policy.entryId).map(item => item.forgotten)).toEqual([true, true]);
+    // A fresh comment repeats a withdrawn instruction with a usable code pair.
+    forget(rule.entryId, "The adapter rule was withdrawn.", { home, projectPath: checkout });
+    const repeat = structuredClone(first.reviewThreads.nodes[0]);
+    repeat.id = "PRRT_weekly";
+    Object.assign(repeat.comments.nodes[0], { id: "PRRC_weekly", fullDatabaseId: "4002", createdAt: at("2026-11-23T09:00:00Z") });
+    later.reviewThreads.nodes.push(repeat);
+    later.reviewThreads.totalCount++;
+
+    // Matches on file, symbol and source predate all 129 unrelated rules.
+    const baseEntry = parseEntry(snapshotNotes(writer, project).files.get(policy.entryId)!);
+    const insert = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
+    for (let i = 0; i < 132; i++) {
+      const id = "mx_deep" + i.toString(16).padStart(32, "0");
+      const claim = `Follow fixture policy ${i}.`;
+      const matches = i === 0 || i === 130 || i === 131;
+      const raw = serializeEntry({ text: claim, mex: { ...baseEntry.mex, id, status: "proposed", retired: undefined,
+        created: matches ? "2020-01-01" : "2026-11-25",
+        checks: i === 130 ? [{ kind: "value", role: "supporting", target: { file: "other.ts", symbol: "MAX_ATTEMPTS" }, saw: { value: 3 }, files: {} }] : [],
+        scope: [i === 0 ? adapter : `fixtures/area${i}.ts`], one_line: claim,
+        source: i === 131 ? { type: "review", ref: "https://github.com/acme/app/pull/53", producer: "learn-deeper" }
+          : { type: "docs", ref: "fixtures/guide.md", producer: "learn-deeper" } } });
+      writeFileSync(join(home, "projects", project, "notes", id + ".md"), raw);
+      insert.run(project, noteKey(id), makeNoteProof(plan, raw, []));
+      (matches ? oldRules : newerRules).push(id);
+    }
 
     // The hook stamps sessions with the wall clock, so "a week later" must also be past the real session
     // idle window, or the weekly run waits for agents that are only this test's own hook calls.
     now = Math.max(Date.parse(at("2026-11-27T10:00:00Z")), Date.now() + 11 * 60_000);
     pulls = [first, second, later];
+    reviewedPulls.length = 0;
     const weekly = await run(WEEKLY_KIND, JSON.parse(writer.setting(project, SCHEDULE)!));
+    expect(reviewedPulls).toEqual([53]);
     expect(weekly.rows).toMatchObject([{ claim: weeklyClaim, support: 2, status: "active" }]);
     expect(weekly.receipt.counts).toMatchObject({ "observations.conversation": 1, "gate.keep": 1 });
+    expect(weekly.receipt.counts).toMatchObject({ "observations.review-thread": 1, "producer-dropped.forgotten": 1,
+      "pattern-skipped.refused": 1 });
+    expect(patternCalls).toHaveLength(1);
 
     const aging = await propose([{
       producer: "learn-deeper", key: "old-trial", kind: "rule", text: "Run the sparrow migration before refreshing the manifest.",
@@ -623,39 +807,150 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
       evidenceClass: "review", model: "none", label: LEARNED_TRIAL_LABEL + "Fixture",
       anchors: { scope: ["**/*.ts"] }, checks: [{ kind: "scope", role: "complete", target: { glob: "**" } }],
     }, {
-      producer: "learn-deeper", key: "old-anchored-trial", kind: "rule", text: "Restrict dispatch receipts to the sparrow queue.",
+      producer: "learn-deeper", key: "old-file-trial", kind: "rule", text: "Keep retry counters private in this adapter.",
       source: { type: "mined", ref: "fixture" }, evidenceClass: "mined", model: "none", label: LEARNED_TRIAL_LABEL + "Fixture",
       anchors: { scope: [adapter] }, checks: [{ kind: "scope", role: "complete", target: { glob: adapter } }],
+    }, {
+      producer: "learn-deeper", key: "old-anchored-trial", kind: "rule", text: "Restrict dispatch receipts to the sparrow queue.",
+      source: { type: "mined", ref: "fixture" }, evidenceClass: "mined", model: "none", label: LEARNED_TRIAL_LABEL + "Fixture",
+      anchors: { scope: [adapter] }, checks: [
+        { kind: "scope", role: "complete", target: { glob: adapter } },
+        { kind: "symbol", role: "supporting", target: { file: adapter, symbol: "changedEntry" } },
+      ],
     }], { home, projectPath: checkout, now: new Date(now - 90 * 86_400_000) });
-    const [old, broad, anchored] = aging;
-    if (old?.status !== "accepted" || broad?.status !== "accepted" || anchored?.status !== "accepted") throw new Error(JSON.stringify(aging));
+    const [old, broad, scoped, anchored] = aging;
+    if (old?.status !== "accepted" || broad?.status !== "accepted" || scoped?.status !== "accepted" || anchored?.status !== "accepted") throw new Error(JSON.stringify(aging));
     const ageReview = (id: string) => writer.db.prepare("SELECT reason, state FROM review WHERE project_id=? AND id GLOB ?").get(project, `learning.upkeep.age.${id}.*`);
     const calls = model.mock.calls.length;
     expect(writer.setting(project, LEARNED_ALWAYS_ON_SETTING)).toBeUndefined();
+    // The setting no longer changes anything: broad rules, file-type ones
+    // too, come at the first touch, so an old trial nobody got ages out.
+    setPolicy(writer, project, LEARNED_ALWAYS_ON_SETTING, false);
     now += 7 * 86_400_000;
     await run(WEEKLY_KIND, JSON.parse(writer.setting(project, SCHEDULE)!));
-    expect(ageReview(old.entryId)).toBeUndefined();
-    expect(ageReview(broad.entryId)).toBeUndefined();
+    const aged = { reason: "This rule has gone 90 days without verification.", state: "pending" };
+    expect(ageReview(old.entryId)).toMatchObject(aged);
+    expect(ageReview(broad.entryId)).toMatchObject(aged);
     expect(parseEntry(snapshotNotes(writer, project).files.get(old.entryId)!).mex.status).toBe("active");
     expect(parseEntry(snapshotNotes(writer, project).files.get(broad.entryId)!).mex.status).toBe("active");
 
-    setPolicy(writer, project, LEARNED_ALWAYS_ON_SETTING, true);
+    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project, LEARNED_ALWAYS_ON_SETTING);
     now += 7 * 86_400_000;
     await run(WEEKLY_KIND, JSON.parse(writer.setting(project, SCHEDULE)!));
     const notes = snapshotNotes(writer, project).files;
-    for (const { entryId } of [old, broad]) {
-      expect(ageReview(entryId)).toMatchObject({ reason: "This rule has gone 90 days without verification.", state: "pending" });
-      expect(parseEntry(notes.get(entryId)!).mex.status).toBe("active");
-      expect(writer.setting(project, `knowledge.retired.${entryId}`)).toBeUndefined();
-    }
+    expect(ageReview(old.entryId)).toMatchObject({ reason: "This rule has gone 90 days without verification.", state: "pending" });
+    expect(parseEntry(notes.get(old.entryId)!).mex.status).toBe("active");
+    expect(writer.setting(project, `knowledge.retired.${old.entryId}`)).toBeUndefined();
+    expect(ageReview(broad.entryId)).toMatchObject(aged);
+    expect(parseEntry(notes.get(broad.entryId)!).mex.status).toBe("active");
+    expect(writer.setting(project, `knowledge.retired.${broad.entryId}`)).toBeUndefined();
+    // An exact path alone cannot exempt a rule from the age check.
+    expect(ageReview(scoped.entryId)).toMatchObject(aged);
+    expect(parseEntry(notes.get(scoped.entryId)!).mex.status).toBe("active");
     expect(ageReview(anchored.entryId)).toBeUndefined();
     expect(parseEntry(notes.get(anchored.entryId)!).mex.status).toBe("active");
-    expect(model).toHaveBeenCalledTimes(calls);
+    const laterCalls = model.mock.calls.slice(calls);
+    expect(laterCalls).toHaveLength(2);
+    expect(laterCalls.every(([request]) => request.prompt.startsWith("Read this repository's recent pull requests"))).toBe(true);
   } finally {
     writer.close();
     rmSync(fixture, { recursive: true, force: true });
   }
 }, 180_000);
+
+// This rule names a file but no code, so only the reviewed lines say which function it depends on.
+const unnamedClaim = "Use the stable adapter in `src/changed.ts` instead of the fallback one.";
+const watchCases: Array<{ name: string; claim: string; other?: "changed" | "personal" | "team"; watched: boolean }> = [
+  { name: "watches the function a review changed when the rule names no code", claim: unnamedClaim, watched: true },
+  { name: "watches it beside a note whose own code has already changed", claim: unnamedClaim, other: "changed", watched: true },
+  { name: "saves a rule that names its function without a watch a personal note contradicts", claim: proofClaim, other: "personal", watched: false },
+  { name: "saves a rule that names no code without a watch a team note contradicts", claim: unnamedClaim, other: "team", watched: false },
+];
+it.each(watchCases)("$name", async ({ claim, other, watched }) => {
+  const { fixture, home, root, commit } = fixtureCheckout();
+  // The evaluator reads the wall clock, so the whole story is recent.
+  const daysAgo = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
+  const file = join(root, adapter);
+  const fixed = reviewed.join("\n").replace("fallback(label)", "stable(label)") + "\n";
+  const local = fixed.replace("stable(label)", "transport(label)");
+  try {
+    writeFileSync(file, reviewed.join("\n") + "\n");
+    const before = commit("Prepare the adapter change", daysAgo(10));
+    writeFileSync(file, fixed);
+    const head = commit("Wire the stable adapter (#31)", daysAgo(8));
+    const merged = pull(31, daysAgo(8), [], { before, after: head }, true);
+    Object.assign(merged.reviewThreads.nodes[0].comments.nodes[0], { body: claim, createdAt: daysAgo(9) });
+    const client = fixtureClient(() => ({ head, pulls: [merged] }));
+    const model = vi.fn<typeof runModel>(async ({ prompt, role }) => {
+      if (prompt.startsWith("Read this repository's recent pull requests")) return reply({ findings: [] });
+      if (role === "cheap") {
+        const items = [...prompt.matchAll(/^\[(i\d+)\] (?:maintainer(?: \(PR author\))?)(?: \([^\n]+\))?: ([^\n]+)/gmu)];
+        return reply({ o: items.filter(([, , quote]) => quote === claim).map(([, item, quote]) => ({
+          i: item, q: quote, n: claim, k: "api-design", s: [adapter], f: "stated", g: true, r: "changed" })) });
+      }
+      if (isNormPrompt(prompt)) return reply({ policies: [], norms: [{ text: claim, kind: "api-design", scope: [adapter],
+        patternable: false, support: promptObservations(prompt).map(item => item.id) }] });
+      expect(isGatePrompt(prompt)).toBe(true);
+      return reply(gateReply(prompt));
+    });
+
+    await runRepoStart({ cwd: root, write: () => {}, caller: "script", install: false, wait: false });
+    const writer = openRecord({ projectPath: root, home });
+    try {
+      const { path: checkout, project_id: project } = writer.checkout(root)!;
+      setCheckoutEnabled(writer, checkout, true);
+      const write = async (code: string) => {
+        writeFileSync(file, code);
+        await buildIndex({ root: checkout, projectId: project, recordDirectory: writer.location.directory, workers: 0 });
+      };
+      if (other) {
+        // Uncommitted work: this note saw a different body from the one the run is pinned to.
+        await write(local);
+        const [saved] = await propose([{
+          producer: "learn-deeper", key: "earlier-watch", kind: "rule", text: "Restrict dispatch receipts to the sparrow queue.",
+          source: { type: "mined", ref: "fixture" }, evidenceClass: "mined", model: "none", label: "Fixture", anchors: { scope: [adapter] },
+          checks: [{ kind: "scope", role: "complete", target: { glob: adapter } },
+            { kind: "symbol", role: "supporting", target: { file: adapter, symbol: "changedEntry" } }],
+        }], { home, projectPath: checkout });
+        if (saved?.status !== "accepted") throw new Error(JSON.stringify(saved));
+        if (other === "team") {
+          const name = saved.entryId + ".md";
+          mkdirSync(join(root, ".mex", "learned"), { recursive: true });
+          renameSync(join(home, "projects", project, "notes", name), join(root, ".mex", "learned", name));
+        }
+      }
+      await write(other === "personal" || other === "team" ? local : fixed);
+
+      const now = Date.now() - 86_400_000;
+      registerJobKind(createLearnKind({ client: async () => client, model, now: () => now }));
+      const window = { since: daysAgo(20), until: new Date(now).toISOString() };
+      const tree = (await PinnedTree.open(checkout, head))!;
+      const harvest = await previewHarvest(await planHarvest({ checkout, head, source, agent: "codex", ...window }, { client, tree }), { client, tree });
+      const plan = Plan.parse({ checkout, head, origin: source, source, agent: "codex", setup: "mixed", visibility: "public", ...window,
+        preferred: [], pulls: [], docs: [], gaps: [], refresh: true, estimate: harvest.estimate, ceiling: harvest.ceiling, harvest });
+      const { job } = queueJob(writer, { kind: LEARN_KIND, projectId: project, params: plan });
+      const get = () => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
+      for (let i = 0; i < 55 && get().state === "queued"; i++) await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) });
+      expect(get().state, String(get().reason)).toMatch(/^done/u);
+
+      const rows = reviewRows(writer, project, job.id);
+      expect(rows).toMatchObject([{ claim, status: "active", proven: false }]);
+      expect(writer.db.prepare("SELECT count(*) n FROM review WHERE project_id=? AND reason='contradiction'").get(project)?.n).toBe(0);
+      const id = rows[0]!.entryId;
+      const { checks } = parseEntry(snapshotNotes(writer, project).files.get(id)!).mex;
+      expect(checks).toContainEqual(expect.objectContaining({ kind: "scope", target: { glob: adapter } }));
+      expect(checks.filter(check => check.kind === "symbol")).toMatchObject(watched
+        ? [{ role: "supporting", target: { file: adapter, symbol: "changedEntry" } }] : []);
+      if (!watched) return;
+
+      const verdict = () => runCheck({ home, projectPath: checkout }).entries.find(item => item.id === id)?.verdict;
+      await write(fixed + "\nexport const unrelated = 1;\n");
+      expect(verdict()).toBe("held");
+      await write(local);
+      expect(verdict()).toBe("changed");
+    } finally { writer.close(); }
+  } finally { rmSync(fixture, { recursive: true, force: true }); }
+}, 120_000);
 
 it("proves a reverted change against its re-land as well as its revert", async () => {
   const { fixture, home, root, commit } = fixtureCheckout();

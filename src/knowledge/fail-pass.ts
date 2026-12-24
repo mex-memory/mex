@@ -13,6 +13,9 @@
  * given as data, so an agent in any shell can follow the recipe. No model
  * call: the commands and exit codes are the evidence.
  */
+import { safePath } from "../learn-deeper/harvest/evidence.js";
+import { splitWords } from "../repo-start/history/commands.js";
+import { isTestPath } from "../repo-start/history/mine.js";
 import { linePurpose } from "../repo-start/recipes/ci.js";
 import type { Proposal } from "./gate-types.js";
 import { hasSecret } from "./gates.js";
@@ -312,7 +315,7 @@ export function commonFolder(paths: readonly string[]): string {
 }
 
 const code = (text: string) => `\`${text}\``;
-const list = (items: string[]) => items.length === 1 ? items[0]! : `${items.slice(0, -1).join(", ")} and ${items.at(-1)}`;
+const list = (items: string[], conjunction = "and") => items.length === 1 ? items[0]! : `${items.slice(0, -1).join(", ")} ${conjunction} ${items.at(-1)}`;
 /** An assignment as data, `NAME=value`, quoted only when the value needs it. */
 function shown(canonical: string): string {
   const at = canonical.indexOf("="), value = canonical.slice(at + 1);
@@ -341,8 +344,23 @@ export function foundBy(agent: string): string {
   return `found by ${name}`;
 }
 
+/** A positional test file, including pytest's file::case. A runner config isn't a test selection. */
+function namesTestFile(command: string): boolean {
+  const run = normalizeCommand(command);
+  if (linePurpose(run) !== "test") return false;
+  const words = splitWords(run);
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (/^(?:-c|--config|--project|--root|--dir|--reporter|--outputFile|--setupFiles|--workspace|--filter|-F|-w|-C|--cwd)$/u.test(word)) { i++; continue; }
+    if (word.startsWith("-")) continue;
+    const file = word.split("::", 1)[0]!.replaceAll("\\", "/");
+    if (/\.\w+$/u.test(file) && isTestPath(file)) return true;
+  }
+  return false;
+}
+
 /** The template proposal for one transition. Stable keys make a re-run update in place or do nothing. */
-export function transitionProposal(t: Transition, agent: string): Proposal {
+export function transitionProposal(t: Transition, agent: string): Proposal | undefined {
   const base = { producer: "fail-pass" as const, source: { type: "observed" as const, ref: "capture journal" }, model: "none" as const, label: foundBy(agent) };
   const exit = `exit ${t.fail.exit_code}`;
   if (t.type === "variant") {
@@ -364,11 +382,20 @@ export function transitionProposal(t: Transition, agent: string): Proposal {
       text: `${oneLine} In one session it failed (${exit}) until ${t.preps.length === 1 ? "that" : "those"} ran, then passed with no edit between.`,
       evidence: [...new Set([t.fail.id, ...t.preps.map(p => p.id), t.pass.id])] };
   }
-  const area = commonFolder(t.edits.map(e => e.text));
-  const where = area ? `in ${code(area)}` : "in this repository";
+  const paths = [...new Set(t.edits.map(e => e.text))].sort();
+  const area = commonFolder(paths);
+  const targeted = namesTestFile(t.pass.text);
+  // One named test passing after an edit says nothing about its siblings.
+  // Never turn an unrepresentable literal into a scope glob or drop a file's evidence.
+  if (targeted && (paths.length > MAX_EDIT_EVIDENCE || paths.some(path => !safePath(path) || /[\[\]{}`]/u.test(path)))) return;
+  const edits = targeted && t.edits.length > MAX_EDIT_EVIDENCE
+    ? [...new Map(t.edits.map(e => [e.text, e])).values()].sort((a, b) => a.id - b.id)
+    : t.edits.slice(0, MAX_EDIT_EVIDENCE);
+  const where = targeted ? `to ${list(paths.map(code), "or")}` : area ? `in ${code(area)}` : "in this repository";
   const oneLine = `After changes ${where}, run ${phrase(t.pass.text)}; it caught a failure here.`;
+  // Keep the original identity so a new observation narrows an older, producer-owned entry in place.
   return { ...base, key: JSON.stringify(["edit", neutral(t.pass.text), area]), kind: "procedure", oneLine,
     text: `${oneLine} In one session it failed (${exit}), files there were edited, then it passed.`,
-    anchors: { scope: [area ? `${area}/**` : "**"] },
-    evidence: [...new Set([t.fail.id, ...t.edits.slice(0, MAX_EDIT_EVIDENCE).map(e => e.id), t.pass.id])] };
+    anchors: { scope: targeted ? paths : [area ? `${area}/**` : "**"] },
+    evidence: [...new Set([t.fail.id, ...edits.map(e => e.id), t.pass.id])] };
 }

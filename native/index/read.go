@@ -333,20 +333,26 @@ func (r *Reader) SymbolsNamed(name string) ([]SymbolHit, error) {
 }
 
 func (r *Reader) scoped(glob string) ([]pathRow, error) {
+	return r.scopedLimit(glob, -1)
+}
+
+// Keep one extra match for PathsMatching's "more" flag. A short delivery
+// proof must not materialize every path under a large directory.
+func (r *Reader) scopedLimit(glob string, limit int) ([]pathRow, error) {
 	pattern, err := globRegexp(glob)
 	if err != nil {
 		return nil, err
 	}
 	prefix := globPrefix(glob)
-	out, err := r.scopedQuery(pattern, prefix)
+	out, err := r.scopedQuery(pattern, prefix, limit)
 	if err != nil || len(out) > 0 || prefix == "" || runtime.GOOS != "windows" {
 		return out, err
 	}
 	// The prefix range is case-sensitive, so Src/ is missing when the scope says src/.
-	return r.scopedQuery(pattern, "")
+	return r.scopedQuery(pattern, "", limit)
 }
 
-func (r *Reader) scopedQuery(pattern *regexp.Regexp, prefix string) ([]pathRow, error) {
+func (r *Reader) scopedQuery(pattern *regexp.Regexp, prefix string, limit int) ([]pathRow, error) {
 	var (
 		rows *sql.Rows
 		err  error
@@ -368,6 +374,9 @@ func (r *Reader) scopedQuery(pattern *regexp.Regexp, prefix string) ([]pathRow, 
 		}
 		if pattern.MatchString(strings.ReplaceAll(row.path, `\`, "/")) {
 			out = append(out, row)
+			if limit >= 0 && len(out) > limit {
+				break
+			}
 		}
 	}
 	return out, rows.Err()
@@ -480,7 +489,7 @@ func (r *Reader) Coverage(pathOrGlob string) (*CoverageAnswer, error) {
 // PathsMatching lists indexed paths a scope glob matches, in path order, at
 // most limit of them, and whether more matched.
 func (r *Reader) PathsMatching(glob string, limit int) ([]string, bool, error) {
-	rows, err := r.scoped(glob)
+	rows, err := r.scopedLimit(glob, limit)
 	if err != nil {
 		return nil, false, err
 	}

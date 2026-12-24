@@ -183,7 +183,7 @@ function previousSessionEdits(options: ComputeOptions, root: string, nowIso: str
     // starting now is what asked for this set.
     const cutoff = new Date(Date.parse(nowIso) - 120_000).toISOString();
     const session = reader.get<{ session_id: string; started_at: string }>(
-      "SELECT session_id,started_at FROM sessions WHERE project_id=? AND checkout=? AND started_at<? ORDER BY started_at DESC LIMIT 1",
+      "SELECT session_id,started_at FROM sessions WHERE project_id=? AND checkout=? AND started_at<? AND session_id NOT LIKE 'mex:%' ORDER BY started_at DESC LIMIT 1",
       options.projectId, root, cutoff);
     if (!session) return { since: undefined, files: [] };
     const rows = reader.all<{ path: string }>("SELECT DISTINCT path FROM epoch_files WHERE session_id=? AND project_id=? AND checkout=? LIMIT 200",

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as agents from "../../model-runner/agents.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
+import { serializeEntry } from "../../knowledge/entry.js";
 import * as background from "../../record/background.js";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import { ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
@@ -17,12 +18,13 @@ import * as harvestIndex from "../harvest/index.js";
 import { productionPath } from "../harvest/local.js";
 import { addHarvestEvidence, censusFor, emptyHarvestEvidence, estimateCensus, projectHarvestSpend } from "../harvest/estimate.js";
 import { authored, decides, decisionsFirst, hasDecisionsSection } from "../harvest/description.js";
-import { reviewedFiles, ReviewRead } from "../harvest/forge.js";
+import { observeAuthors, readSpokenText, reviewedFiles, ReviewRead } from "../harvest/forge.js";
 import { Gaps } from "../harvest/evidence.js";
 import { align, hunkSpan, RegionReader, reviewRegions } from "../harvest/regions.js";
 import { offerLearning } from "../offer.js";
 import { createLearnKind } from "../job.js";
 import { Plan } from "../plan.js";
+import { CURSOR_KEY } from "../pipeline.js";
 import { packUnits, prUnits, renderUnits } from "../pr-units.js";
 import { FRESH_MS } from "../review-read.js";
 import { sourceDigest } from "../source.js";
@@ -159,11 +161,11 @@ afterAll(() => {
 const CHOSEN = "We chose one adapter name rather than two.";
 
 function forge({ paging = false, weekly = false, issue = false, reverts = false, textOnly = false, fork = false, mergedCount = 1, deep = false,
-  bots = 0, merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold, onQuery, refuseOver, gatewayOver, dropOnce }: {
+  bots = 0, merged: mergedRow = {}, closed: closedRow = {}, issueRow = {}, permissions = {}, hold, onQuery, refuseOver, gatewayOver, dropOnce }: {
     paging?: boolean; deep?: boolean; weekly?: boolean; issue?: boolean; reverts?: boolean; textOnly?: boolean; fork?: boolean; mergedCount?: number;
     /** Merged pull requests a bot opened, numbered from 71. People commented on them; nobody reviewed their lines. */
     bots?: number;
-    merged?: object; closed?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
+    merged?: object; closed?: object; issueRow?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
     onQuery?: (query: string, variables: Record<string, string>) => void;
     /** A HarvestChanges query with more pull requests than this answers with a timeout or a resource limit. */
     refuseOver?: number;
@@ -210,7 +212,8 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     mergedAt: `2026-11-${day}T10:00:00Z`, reviewThreads: { nodes: [] }, body: CHOSEN, author: data.closed[0].timelineItems.nodes[0].actor });
   const issues = issue ? [{ id: "I_fixture61", number: 61, title: "Do not support the older protocol",
     body: "Clients still need the handshake.", stateReason: "NOT_PLANNED", closedAt: "2026-11-19T10:00:00Z",
-    comments: { nodes: [{ ...data.closed[0].comments.nodes[0], id: "IC_fixture61", body: "The older protocol has no version handshake." }] } }] : [];
+    comments: { nodes: [{ ...data.closed[0].comments.nodes[0], id: "IC_fixture61", body: "The older protocol has no version handshake." }] },
+    ...issueRow }] : [];
   const request = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     if (hold) await hold();
     const requestUrl = new URL(String(url));
@@ -302,9 +305,13 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     if (query.includes("HarvestThreadPages(")) {
       const rest = data.merged.reviewThreads.nodes.slice(4);
       if (deep) {
-        // Page after page: the last thread is on the third, and the pages never end.
+        // The only extra human thread is on the final page, past the old five-page limit.
         const at = Number(/^page-(\d+)$/u.exec(variables.a0 ?? "")?.[1] ?? 1);
-        return Response.json({ data: { repository: { p0: { reviewThreads: { nodes: at === 3 ? [{ ...data.merged.reviewThreads.nodes[0], id: "PRRT_fixture9" }] : [], totalCount: 99, pageInfo: { hasNextPage: true, endCursor: `page-${at + 1}` } } } } } });
+        const nodes = Array.from({ length: at === 8 ? 3 : 12 }, (_, index) => at === 8 && index === 2
+          ? { ...data.merged.reviewThreads.nodes[0], id: "PRRT_fixture9" }
+          : { id: `empty_${at}_${index}`, comments: { nodes: [] } });
+        return Response.json({ data: { repository: { p0: { reviewThreads: { nodes, totalCount: 99,
+          pageInfo: { hasNextPage: at < 8, endCursor: `page-${at + 1}` } } } } } });
       }
       expect(variables.a0).toBe("fixture-page");
       return Response.json({ data: { repository: { p0: { reviewThreads: { nodes: rest,
@@ -313,16 +320,24 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     if (query.includes("HarvestRevertDiscussion(")) {
       if (!reverts) return Response.json({ data: { repository: {} } });
       const repository = Object.fromEntries([...query.matchAll(/p(\d+):pullRequest\(number:\d+\)/gu)].map(([, pull]) =>
-        [`p${pull}`, { reviews: { nodes: [{ ...data.closed[0].reviews.nodes[0], id: "PRR_revertReason",
-          createdAt: "2026-11-11T11:00:00Z", body: "The queue started before the handshake completed." }] } }]));
+        [`p${pull}`, { reviews: { nodes: [
+          { ...data.closed[0].reviews.nodes[0], id: "PRR_futureRevertReason",
+            submittedAt: "2026-11-12T00:00:01Z", body: "The queue was disabled because it duplicated requests." },
+          { ...data.closed[0].reviews.nodes[0], id: "PRR_revertReason",
+            submittedAt: "2026-11-12T00:00:00Z", body: "The queue started before the handshake completed." },
+        ] } }]));
       return Response.json({ data: { repository } });
     }
-    if (query.includes("reviewThreads")) {
+    if (query.includes("reviewThreads") && query.includes("mergeCommit{oid parents(")) {
       expect(query).toContain("pullRequestReview{authorCanPushToRepository author{login}}");
       expect(query).toContain("id path isOutdated line originalLine startLine originalStartLine diffSide");
     }
+    if (query.includes("closedAt state")) {
+      expect(query).toContain("reviewThreads(first:4)");
+      expect(query).toContain("id path isOutdated isResolved");
+    }
     // A merged change asks for its merge and head commits; a closed one only for its state.
-    if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid\} headRefOid|closedAt state/u);
+    if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid parents\(first:1\)\{nodes\{oid\}\}\} headRefOid|closedAt state/u);
     const repository = Object.fromEntries([...query.matchAll(/p(\d+):(?:pullRequest|issue)\(number:(\d+)\)/gu)].map(([, index, value]) => {
       const row = [...merged, ...data.closed, ...issues].find(row => row.number === Number(value));
       if (paging && row?.number === 31) {
@@ -381,6 +396,34 @@ async function drain(opts: HarvestOptions, deps: ReturnType<typeof forge>, curso
 const thread = (candidates: Candidate[], number: number) => candidates.find(candidate => candidate.id === `gh:thread:PRRT_fixture${number}`)!;
 
 describe("harvest", () => {
+  it("keeps the discussion at the end of the window and drops later edits", async () => {
+    const row = fixture.closed[0].reviews.nodes[0];
+    const inTime = { ...row, id: "PRR_boundary", submittedAt: reviewWindow.until, lastEditedAt: reviewWindow.until };
+    const later = "2026-11-15T00:00:01Z";
+    const merged = {
+      comments: { nodes: [{ ...row, id: "IC_edited", createdAt: "2026-11-14T00:00:00Z", updatedAt: later }] },
+      reviews: { nodes: [inTime, { ...row, id: "PRR_edited", submittedAt: "2026-11-14T00:00:00Z", lastEditedAt: later }] },
+    };
+    const queries: string[] = [];
+    const { candidates } = await drain(options(reviewWindow), forge({ merged, onQuery: query => queries.push(query) }));
+    expect(candidates.filter(item => item.kind === "conversation" || item.kind === "review-summary")
+      .flatMap(item => item.nodeIds)).toEqual(["PRR_boundary"]);
+    expect(queries.find(query => query.includes("HarvestChanges("))).toContain("body createdAt updatedAt lastEditedAt");
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("uses the edit timestamp from the compact text read with the returned text", async () => {
+    const row = { ...fixture.closed[0].reviews.nodes[0], id: "PRR_compact", submittedAt: reviewWindow.until, body: undefined };
+    const late = "2026-11-15T00:00:01Z";
+    const body = "Use a separate name for each adapter.";
+    const client = { repo: source, anonymous: false, get: async () => undefined, graphql: vi.fn(async (_query: string) => ({
+      nodes: [{ id: row.id, body, updatedAt: reviewWindow.until, lastEditedAt: late }],
+    })) };
+    await readSpokenText(client, new Map([[row.id, row]]));
+    const read = new ReviewRead(client, new Gaps(), {});
+    expect(await read.comments([row], undefined, reviewWindow.until)).toEqual([]);
+    expect(await read.comments([row], undefined, late)).toMatchObject([{ raw: body }]);
+    expect(client.graphql.mock.calls[0]?.[0]).toContain("body updatedAt lastEditedAt");
+  });
   it.each([["stable", true], ["deferred", false]])("requires the merged code to apply the %s suggestion", async (call, applied) => {
     const { reviewThreads } = JSON.parse(raw.replaceAll("OID_ORIGINAL", original).replaceAll("OID_MERGE", merge)).merged;
     reviewThreads.nodes[0].comments.nodes[0].body += "\n\n```suggestion\n  return " + call + "(label);\n```";
@@ -512,6 +555,105 @@ describe("harvest", () => {
       .toBe("The transport queues requests before dispatch.");
   }, GIT_FIXTURE_TIMEOUT);
 
+  it("drops documents changed after the end of the window", async () => {
+    const { candidates } = await drain(options({ until: "2026-11-01T10:00:00Z" }), forge());
+    const paths = new Set(candidates.map(candidate => candidate.path));
+    expect(paths).toContain("docs/deployment-guide.md");
+    expect(paths).not.toContain("docs/working-on-transport.md");
+    expect(paths).not.toContain("docs/adr/001-transport.md");
+  }, GIT_FIXTURE_TIMEOUT);
+
+  function savedReviews(count: number) {
+    // One human review per pull request, newest first, without external calls.
+    const pulls = Array.from({ length: count }, (_, i) => ({
+      source: "merged" as const, point: { id: String(20_000 + count - i), at: new Date(Date.parse(reviewWindow.until) - i * 60_000).toISOString() },
+    }));
+    const body = Array.from({ length: 28 }, (_, i) =>
+      `Adapter ${i} must preserve the original request identifier when retrying a failed connection.`).join(" ");
+    const deps = {
+      tree: pinned, client: forge().client, reviewItems: pulls,
+      savedChange: (key: string) => {
+        const number = Number(key.split(":")[1]);
+        const at = pulls[20_000 + count - number]!.point.at;
+        return {
+          id: "PR_" + number, number, state: "MERGED", mergedAt: at, title: "Handle transport retries " + number,
+          author: { __typename: "User", login: "iris-dev" },
+          reviews: { nodes: [{ id: "PRR_" + number, submittedAt: at, body,
+            author: { __typename: "User", login: "fern-owner" }, authorCanPushToRepository: true }] },
+        };
+      },
+    };
+    return { deps, pulls };
+  }
+
+  it("carries unfinished PRs across a rolling window without replaying accepted reviews", async () => {
+    const { deps, pulls } = savedReviews(6);
+    const plan = await planHarvest(options(reviewWindow), deps);
+    const point = (index: number) => pulls[index]!.point;
+    const source = "merged";
+    // A batch accepted part of PR 2 and all of 4 before getting to PRs 1 and 3.
+    const first = await harvestBatch(plan, undefined, deps);
+    const accepted = first.candidates.find(item => item.pull === Number(point(2).id) && item.kind === "review-summary")!;
+    const cursor: HarvestCursor = {
+      sources: { merged: { newest: point(0), oldest: point(4) } },
+      backfill: {
+        window: { since: "2026-11-11T00:00:00.000Z", until: point(0).at }, head, next: 0,
+        boundary: {}, totals: { merged: 6 }, completed: { merged: 2 },
+        lanes: [{ source, ready: [point(1), point(5)], remaining: [] }],
+        partial: [{ source, point: point(2), emitted: [accepted.id] }, { source, point: point(3), emitted: [] }],
+      },
+    };
+    const batch = await harvestBatch(plan, cursor, deps);
+    expect(batch.cursor.backfill?.totals.merged).toBe(4);
+    const rest = await harvestBatch(plan, batch.cursor, deps);
+    const reviews = [...batch.candidates, ...rest.candidates].filter(item => item.kind === "review-summary");
+    expect(reviews.map(item => item.pull).sort()).toEqual([1, 3, 5].map(i => Number(point(i).id)).sort());
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("reads all 2,089 eligible pull requests on a new backfill, keeping the weekly allowance", async () => {
+    const count = 2_089;
+    const { deps, pulls } = savedReviews(count);
+    const opts = options({ ...reviewWindow, agent: "codex" });
+    const plan = await planHarvest(opts, deps);
+    expect(plan.budget).toBe("unlimited");
+    expect(plan.requestBudget).toBe("unlimited");
+    expect(Number.isSafeInteger(plan.estimate)).toBe(true);
+    expect(Number.isSafeInteger(plan.ceiling)).toBe(true);
+    const capture: harvestIndex.HarvestCapture = {
+      at: "", done: false, candidates: [], cursor: { sources: {} }, gaps: [], descriptions: { decisions: 0, plain: 0 },
+    };
+    const full = await previewHarvest(JSON.parse(JSON.stringify(plan)), deps, undefined, capture);
+    const kept = capture.candidates.filter(candidate => candidate.kind === "review-summary").map(candidate => candidate.pull);
+    expect(kept).toHaveLength(count);
+    expect(kept.sort()).toEqual(pulls.map(pull => Number(pull.point.id)).sort());
+    expect(capture.cursor.sources.merged?.oldest).toEqual(pulls.at(-1)!.point);
+    expect(full.estimate).toBeGreaterThan(DEFAULT_HARVEST_BUDGET);
+    expect(projectHarvestSpend(capture.cursor.run!.evidence, plan.agent)).toBeGreaterThan(DEFAULT_HARVEST_BUDGET * 3);
+    expect(full.gaps.join("\n")).not.toMatch(/would pass the run's limit|to stay within its limit/u);
+
+    const weekly = await planHarvest({ ...opts, mode: "weekly" }, deps);
+    expect(weekly.budget).toBe(DEFAULT_HARVEST_BUDGET);
+    expect(weekly.estimate).toBeLessThanOrEqual(DEFAULT_HARVEST_BUDGET);
+    const limited = await previewHarvest(weekly, deps);
+    expect(limited.census!.prUnits).toBeLessThan(count);
+    expect(limited.gaps.join("\n")).toContain("would pass the run's limit");
+  }, 120_000);
+
+  it("rejects invalid allowances and unlimited weekly plans before reading or resuming", async () => {
+    const plan = await planHarvest(options({ budget: 0 }), { tree: pinned });
+    expect(plan.budget).toBe(0);
+    for (const budget of [-1, 1.5, null, NaN, Infinity, "none", "960000"]) {
+      const invalid = { ...plan, budget } as HarvestPlan;
+      await expect(planHarvest(invalid)).rejects.toThrow("Invalid learning token budget");
+      await expect(harvestBatch(invalid, undefined)).rejects.toThrow("Invalid learning token budget");
+    }
+    const weekly = { ...plan, mode: "weekly", budget: "unlimited" } as const;
+    await expect(planHarvest(weekly)).rejects.toThrow("Invalid learning token budget");
+    await expect(harvestBatch(weekly, undefined)).rejects.toThrow("Invalid learning token budget");
+    await expect(harvestBatch({ ...plan, budget: undefined } as unknown as HarvestPlan, undefined))
+      .rejects.toThrow("Invalid learning token budget");
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("stops at the run allowance, resumes without duplicate IDs, and reads weekly points strictly newer", async () => {
     const deps = forge({ textOnly: true });
     // The quote of the first evidence is about 56k and the whole fixture about 74k.
@@ -524,7 +666,9 @@ describe("harvest", () => {
     expect(projectHarvestSpend(first.cursor.run!.evidence, "claude")).toBeLessThanOrEqual(budget * 3);
     expect(first.gaps.some(gap => /to stay within its limit|would pass the run's limit/u.test(gap))).toBe(true);
     expect(first.gaps.join("\n")).not.toContain("reached its limit");
+    expect(first.plan.budget).toBe(budget);
     const second = await drain(options(bounds), deps, first.cursor);
+    expect(second.plan.budget).toBe("unlimited");
     expect([...first.batches, ...second.batches].reduce((sum, batch) => sum + batch.descriptions.plain, 0)).toBe(2);
     const joined = [...first.candidates, ...second.candidates].map(candidate => candidate.id);
     expect(new Set(joined).size).toBe(joined.length);
@@ -547,12 +691,12 @@ describe("harvest", () => {
     expect(both.gaps.some(gap => gap.includes("share of the estimated token budget"))).toBe(false);
   }, GIT_FIXTURE_TIMEOUT);
 
-  it("reads a long change's threads page by page, and stops at the fifth", async () => {
+  it("reads all of a long change's thread pages, including a final decision beyond the fifth", async () => {
     const deps = forge({ paging: true, deep: true });
     const { candidates, gaps } = await drain(options(reviewWindow), deps);
     expect(candidates.some(candidate => candidate.id === "gh:thread:PRRT_fixture9")).toBe(true);
-    expect(deps.captures.filter(query => query === "query HarvestThreadPages")).toHaveLength(4);
-    expect(gaps.some(gap => /^The thread page limit left \d+ review threads unread\.$/u.test(gap))).toBe(true);
+    expect(deps.captures.filter(query => query === "query HarvestThreadPages")).toHaveLength(8);
+    expect(gaps.some(gap => gap.includes("review threads unread") || gap.includes("incomplete list"))).toBe(false);
     // Nothing is asked for once the request budget is spent.
     const short = forge({ paging: true, deep: true });
     await drain(options({ ...reviewWindow, requestBudget: 4 }), short);
@@ -637,7 +781,7 @@ it("counts presentation characters and charges review pairs and document input t
   expect(projectHarvestSpend(longer, "claude")).toBeGreaterThan(projectHarvestSpend(bare, "claude"));
 });
 
-it("caps reviewed-file requests per batch and caches missing files", async () => {
+it("reads every distinct reviewed file in a batch and caches missing files", async () => {
   const gaps = new Gaps();
   const get = vi.fn(async (_path: string) => undefined);
   const read = reviewedFiles({ repo: source, get }, () => true, gaps);
@@ -645,9 +789,9 @@ it("caps reviewed-file requests per batch and caches missing files", async () =>
   await read(commit, "src/first.ts");
   await read(commit, "src/first.ts");
   for (let i = 0; i < 8; i++) await read(commit, `src/example-${i}.ts`);
-  expect(get).toHaveBeenCalledTimes(8);
+  expect(get).toHaveBeenCalledTimes(9);
   expect(get.mock.calls.filter(([path]) => path.includes("first.ts"))).toHaveLength(1);
-  expect(gaps.list()).toContain("Some reviewed files exceeded the forge request budget.");
+  expect(gaps.list()).toEqual(["Some reviewed files could not be read from GitHub."]);
 });
 
 it("estimates each v2.2 stage and has no baseline spend for an empty run", () => {
@@ -690,6 +834,30 @@ describe("PR descriptions", () => {
 
   const owner = { __typename: "User", login: "fern-owner", name: "Fern Example" };
   const author = { __typename: "User", login: "cedar-owner", name: "Cedar Example" };
+  it("omits edited descriptions and keeps the rest of each change", async () => {
+    const lastEditedAt = "2026-11-20T00:00:01Z";
+    const queries: string[] = [];
+    const deps = () => forge({ issue: true, textOnly: true, merged: { author, body: CHOSEN, lastEditedAt },
+      closed: { lastEditedAt }, issueRow: { lastEditedAt }, onQuery: query => queries.push(query) });
+    const bounded = (await drain(options({ issues: true }), deps())).candidates;
+    expect(bounded.find(item => item.kind === "pr-text")).toBeUndefined();
+    for (const kind of ["review-thread", "closed-pr", "issue"]) {
+      const items = bounded.filter(item => item.kind === kind);
+      expect(items.length).toBeGreaterThan(0);
+      expect(items.every(item => item.prText === undefined)).toBe(true);
+    }
+    expect(bounded.find(item => item.kind === "closed-pr")?.nodeIds).toEqual(["IC_fixture41"]);
+    expect(bounded.find(item => item.kind === "issue")?.nodeIds).toEqual(["IC_fixture61"]);
+    expect(bounded.find(item => item.kind === "issue")?.lines?.[0]?.writeVerified).toBe(true);
+    expect(queries.join("\n")).toMatch(/:pullRequest\(number:\d+\)\{id number title body lastEditedAt/u);
+    expect(queries.join("\n")).toMatch(/:issue\(number:\d+\)\{id number title body lastEditedAt/u);
+
+    const current = (await drain(options({ issues: true, until: new Date().toISOString() }), deps())).candidates;
+    expect(current.find(item => item.kind === "pr-text")?.text).toBe(CHOSEN);
+    expect(current.find(item => item.kind === "closed-pr")?.text).toContain(fixture.closed[0].body);
+    expect(current.find(item => item.kind === "issue")?.text).toContain("Clients still need the handshake.");
+  }, GIT_FIXTURE_TIMEOUT);
+
   it.each([
     ["a writer's choice", { body: CHOSEN, author }, "weak"],
     ["a writer's Decisions section", { body: "## Decisions\n- Keep one adapter.", author }, "strong"],
@@ -779,6 +947,16 @@ describe("PR descriptions", () => {
     expect(text).toMatch(/closedAt\s+author\{__typename login\} reviewThreads\{totalCount\}/u);
   }, GIT_FIXTURE_TIMEOUT);
 
+  it("redacts closed thread reviewers before extracting a PR without granting write access", () => {
+    const read = new ReviewRead({ repo: source } as ForgeClient, new Gaps());
+    observeAuthors(read, [{
+      item: { source: "closed", point: { id: "41", at: "2026-11-15T11:00:00Z" } }, row: {},
+      threads: [{ comments: { nodes: [{ author, authorCanPushToRepository: true }] } }],
+    }], new Map());
+    expect(read.reviewers.redact("@cedar-owner and Cedar Example", "all")).toBe("[reviewer] and [reviewer]");
+    expect(read.knowsWriter("cedar-owner")).toBe(false);
+  });
+
   it("remembers who may push for the whole run, and a review outranks an earlier refusal", async () => {
     const lookups: string[] = [];
     const client = { repo: source, anonymous: false, graphql: async () => ({}),
@@ -835,6 +1013,7 @@ describe("PR descriptions", () => {
   }, GIT_FIXTURE_TIMEOUT);
 
   it.each([
+    ["write", "2026-11-15T11:00:00Z", true, true],
     [null, "2026-11-15T11:00:00Z", true, true],
     ["read", "2026-11-15T11:00:00Z", true, false],
     [null, "2026-11-13T11:00:00Z", true, false],
@@ -842,7 +1021,7 @@ describe("PR descriptions", () => {
   ])("uses association only for an unavailable permission near a verified maintainer close (%s, %s, %s)", async (permission, at, verified, included) => {
     const row = fixture.closed[0];
     const reason = "Agree on the transport design before submitting an implementation.";
-    const { candidates } = await drain(options(closeWindow), forge({
+    const { candidates, cursor } = await drain(options({ ...closeWindow, recentDecisions: true }), forge({
       permissions: { "cedar-owner": permission },
       closed: { comments: { ...row.comments, nodes: [{ ...row.comments.nodes[0], author, authorAssociation: "MEMBER", body: reason, createdAt: at }] },
         reviews: verified ? row.reviews : { nodes: [] } },
@@ -850,6 +1029,10 @@ describe("PR descriptions", () => {
     const text = renderUnits(prUnits(candidates)).text;
     const candidate = candidates.find(item => item.kind === "closed-pr");
     expect(Boolean(candidate)).toBe(included);
+    expect(!!candidate?.lines?.[0]?.writeVerified).toBe(permission === "write");
+    const recent = cursor.recentPulls?.find(pull => pull.point.id === "41")?.texts.find(item => item.text === reason);
+    expect(recent?.node).toBe(row.comments.nodes[0].id);
+    expect(!!recent?.writeVerified).toBe(permission === "write");
     if (included) expect(text).toContain("maintainer: " + reason);
     else expect(text).not.toContain("maintainer: " + reason);
   }, GIT_FIXTURE_TIMEOUT);
@@ -891,7 +1074,7 @@ describe("PR descriptions", () => {
     const reply = { item, quote: reason, norm: reason, why: "The transport design is still being discussed.", kind: "process",
       scope: "repo", form: "decision", stated_as_rule: false, response: "unknown" };
     const parse = (row: object) => parseTriage(JSON.stringify({ observations: [row] }), units, new Map([[closure.id, closure]]), 24);
-    expect(parse(reply).observations[0]).toMatchObject({ sourceKind: "closed-pr", pull: 41,
+    expect(parse(reply).observations[0]).toMatchObject({ sourceKind: "closed-pr", pull: 41, writeVerified: true,
       quote: reason, source: { node: first.id, hash: sourceDigest(first.body) } });
     expect(parse({ ...reply, why: "" }).drops).toEqual({ "no-policy-reason": 1 });
     expect(parse({ ...reply, quote: "The model invented this quote." }).drops).toEqual({ "quote-not-found": 1 });
@@ -1089,14 +1272,14 @@ function pageKey(url: string, init?: RequestInit): string | undefined {
   return undefined;
 }
 
-async function freshRead(plan: HarvestPlan): Promise<Candidate[]> {
+async function freshRead(plan: HarvestPlan, knownPaths?: ReadonlySet<string>): Promise<Candidate[]> {
   const deps = forge();
   const tree = await PinnedTree.open(checkout, plan.head);
   if (!tree) throw new Error("The fixture revision could not be opened.");
   let cursor: HarvestCursor | undefined;
   const candidates: Candidate[] = [];
   for (let i = 0; i < 40; i++) {
-    const batch = await harvestBatch(plan, cursor, { client: deps.client, tree, included: candidates });
+    const batch = await harvestBatch(plan, cursor, { client: deps.client, tree, knownPaths, included: candidates });
     candidates.push(...batch.candidates);
     if (batch.done) return candidates;
     cursor = JSON.parse(JSON.stringify(batch.cursor)) as HarvestCursor;
@@ -1203,6 +1386,19 @@ describe("screen read reused by the job", () => {
   it("the job starts from the review read the offer made and does not request those pages again", async () => {
     const { projectId, root } = prepare();
     try {
+      const notes = join(home, ".mex", "projects", projectId, "notes");
+      mkdirSync(notes, { recursive: true });
+      const known = "src/changed.ts", unknown = "src/unchanged.ts";
+      for (const [id, scope, status] of [
+        ["mx_deepcovered1", ["src/change*.ts"], "active"], ["mx_deepcovered2", [unknown], "proposed"],
+        ["mx_deepcovered3", ["**"], "active"],
+      ] as const) {
+        const text = "Keep adapter retry limits explicit.";
+        writeFileSync(join(notes, id + ".md"), serializeEntry({ mex: {
+          id, kind: "rule", scope: [...scope], status, one_line: text, created: "2026-11-12",
+          checks: [], evidence: "review", source: { type: "review", producer: "learn-deeper", ref: "Fixture" },
+        }, text }));
+      }
       const lines = await offer(projectId, root, async () => true, true);
       expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
       const open = writer();
@@ -1222,10 +1418,29 @@ describe("screen read reused by the job", () => {
         expect(gate.jobPages).toBe(0);
         const kept = storedCandidates(open, projectId, job.id);
         expect(kept.length).toBeGreaterThan(0);
-        const fresh = await freshRead(Plan.parse(JSON.parse(ran.params)).harvest as unknown as HarvestPlan);
+        const fresh = await freshRead(Plan.parse(JSON.parse(ran.params)).harvest as unknown as HarvestPlan, new Set([known]));
+        expect(thread(kept, 1)).toMatchObject({ path: known, weights: { hotUnknown: false } });
+        expect(thread(kept, 2)).toMatchObject({ path: unknown, weights: { hotUnknown: true } });
+        expect(kept.indexOf(thread(kept, 2))).toBeLessThan(kept.indexOf(thread(kept, 1)));
         expect(stableCandidates(kept).filter(item => item.id.startsWith("gh:"))).toEqual(stableCandidates(fresh).filter(item => item.id.startsWith("gh:")));
       } finally { open.close(); }
     } finally { finish(); }
+  }, OFFER_TIMEOUT);
+
+  it("continues an explicit learning offer without opening PRs past its saved cursor", async () => {
+    const { projectId, root } = prepare();
+    const open = writer();
+    try {
+      const point = { id: "31", at: normalized(fixture.merged.mergedAt) };
+      open.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, CURSOR_KEY,
+        JSON.stringify({ sources: { merged: { oldest: point, newest: point } } }));
+      const lines = await offer(projectId, root, async () => false, true);
+      expect(lines.join("\n")).toContain("Deep analysis not started");
+      const queried = [...gate.seen].filter(key => key.startsWith("graphql\n")).join("\n");
+      expect(queried).toContain("pullRequest(number:41)");
+      expect(queried).not.toContain("pullRequest(number:31)");
+      expect(open.db.prepare("SELECT count(*) AS n FROM jobs").get()).toEqual({ n: 0 });
+    } finally { open.close(); finish(); }
   }, OFFER_TIMEOUT);
 
   it("never reads the pull requests bots opened, on screen or in the job", async () => {

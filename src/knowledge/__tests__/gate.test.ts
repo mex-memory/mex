@@ -2,15 +2,16 @@ import { mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openRecordReadOnly } from "../../record/index.js";
+import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import { knowledgeProject } from "../context.js";
 import { propose, summarizeResults, type GateContext, type Proposal, type ProposedCheck } from "../gate.js";
-import { parseEntry, type EntryCheck } from "../entry.js";
+import { parseEntry, serializeEntry, type EntryCheck } from "../entry.js";
 import { entryProducer, listProducers, producerEntryId } from "../producers.js";
 import { expandPersonal } from "../store.js";
-import { forget } from "../mutations.js";
+import { forget, learnedRefusalKey } from "../mutations.js";
+import { claimHash } from "../state.js";
 import { reviewQueue } from "../../review/queue.js";
-import { prepareTeamWrite } from "../team.js";
+import { prepareTeamWrite, teamEntry } from "../team.js";
 
 let base: string, context: GateContext;
 const now = new Date("2026-11-19T12:00:00Z");
@@ -90,6 +91,22 @@ describe("producer validation", () => {
     expect(await save(learned({ key: "unchecked", checks: [] }))).toMatchObject({ reason: "no-anchor" });
   });
 
+  it("does not treat the hand-in marker as one shared code pattern", async () => {
+    const body = "Add a changelog fragment for user-facing changes.";
+    const learned = (key: string, text: string): Proposal => ({
+      producer: "learn-deeper", kind: "rule", text, oneLine: text,
+      anchors: { scope: ["**"], when: [{ type: "hand-in", match: "structural", pattern: "hand-in" }] },
+      checks: [{ kind: "scope", role: "complete", target: { glob: "**" } }],
+      source: { type: "review", ref: "https://github.com/example/app/pull/1", quote: body, text: body },
+      evidenceClass: "review", model: { id: "fixture", version: "fixture-1" }, key,
+    });
+    const results = await propose([
+      learned("changelog", "Add a changelog fragment for user-facing changes."),
+      learned("branch", "Target the next branch for bug fixes."),
+    ], context);
+    expect(results.map(item => item.status === "dropped" ? item.reason : item.status)).toEqual(["accepted", "accepted"]);
+  });
+
   it("keeps only short, verbatim, secret-free learned quotes", async () => {
     const learned = (quote: string, text: string): Proposal => ({
       ...fact(), producer: "learn-deeper", kind: "rule", source: { type: "docs", ref: "README.md", quote, text },
@@ -156,6 +173,67 @@ describe("producer validation", () => {
 });
 
 describe("producer publication", () => {
+  const learned = (over: Partial<Proposal> = {}): Proposal => ({
+    producer: "learn-deeper", key: "schema", kind: "rule", text: "Keep schema fixtures under src.",
+    source: { type: "docs", ref: "CONTRIBUTING.md" }, evidenceClass: "docs",
+    anchors: { scope: ["src/**"] }, checks: [check], model: "none", ...over,
+  });
+
+  it.each([
+    ["prose", "proposed", undefined, "active"],
+    ["trial", "active", "Trial: new rule", "proposed"],
+    ["permanent", "active", undefined, "proposed"],
+  ] as const)("adds support while preserving the entire %s entry", async (_, status, label, next) => {
+    const id = producerEntryId("learn-deeper", "schema");
+    const proposal = learned({ status, label, evidence: ["pull/1"] });
+    expect(await save(proposal)).toMatchObject({ change: "new" });
+    const project = knowledgeProject(context);
+    const path = join(context.home!, "projects", project.projectId, "notes", id + ".md");
+    const before = readFileSync(path, "utf8");
+    const observeChecks = vi.fn(context.observeChecks!);
+    expect(await save({ ...proposal, status: next, label: undefined, text: "Reword the rule for schema fixtures.", evidence: ["pull/2"] },
+      { observeChecks })).toMatchObject({ change: "unchanged" });
+    expect(observeChecks).not.toHaveBeenCalled();
+    expect(readFileSync(path, "utf8")).toBe(before);
+    expect(await save({ ...proposal, key: "renamed-schema", status: next })).toMatchObject({ reason: "duplicate-entry", detail: id });
+    const reader = openRecordReadOnly(context)!;
+    try {
+      expect(JSON.parse(reader.setting(project.projectId, "knowledge.gate." + id)!).evidence).toEqual(["pull/1", "pull/2"]);
+    } finally { reader.close(); }
+  });
+
+  it("blocks refused claims even with a new key, and protects retired, edited and shared entries", async () => {
+    const proposal = learned();
+    const id = producerEntryId("learn-deeper", "schema");
+    expect(await save(proposal)).toMatchObject({ change: "new" });
+    const project = knowledgeProject(context);
+    const path = join(context.home!, "projects", project.projectId, "notes", id + ".md");
+    const original = readFileSync(path, "utf8"), entry = parseEntry(original);
+    const key = learnedRefusalKey(id);
+    const writer = openRecord(context);
+    try { writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(project.projectId, key, JSON.stringify([claimHash(proposal.text)])); }
+    finally { writer.close(); }
+    expect(await save({ ...proposal, text: "Use a different spelling." })).toMatchObject({ reason: "forgotten" });
+    expect(await save({ ...proposal, key: "new-key" })).toMatchObject({ reason: "forgotten" });
+    const cleanup = openRecord(context);
+    try { cleanup.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, key); }
+    finally { cleanup.close(); }
+    const retired = serializeEntry({ ...entry, mex: { ...entry.mex, status: "retired",
+      retired: { by: "mex learn-deeper refresh", at: "2026-11-19", reason: "No longer used." } } });
+    writeFileSync(path, retired);
+    expect(await save(proposal)).toMatchObject({ reason: "forgotten" });
+    expect(readFileSync(path, "utf8")).toBe(retired);
+    const edited = serializeEntry({ ...entry, text: "The person revised this rule." });
+    writeFileSync(path, edited);
+    expect(await save(proposal)).toMatchObject({ reason: "duplicate-entry" });
+    expect(readFileSync(path, "utf8")).toBe(edited);
+    writeFileSync(path, original);
+    const shared = serializeEntry(teamEntry(entry));
+    write(".mex/learned/" + id + ".md", shared);
+    expect(await save(proposal)).toMatchObject({ reason: "duplicate-entry", detail: id });
+    expect(readFileSync(join(root(), ".mex/learned", id + ".md"), "utf8")).toBe(shared);
+  });
+
   it("does not rewrite identical files or record data and stores evidence locally", async () => {
     const proposal = fact({ evidence: ["journal-row-4", 9], label: "mined from code, 9 of 10 sites" });
     const id = producerEntryId("code-facts", "generated");

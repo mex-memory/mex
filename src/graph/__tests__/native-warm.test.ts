@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,7 +8,7 @@ import * as project from "../../record/project.js";
 import * as audit from "../audit-record.js";
 import { openGraphDatabase } from "../db/database.js";
 import { assertWarmGraphPublication, pinWarmGraphArtifact, rebuildGraph, refreshGraph } from "../maintenance.js";
-import { graphEngineBinary } from "../native-engine.js";
+import * as nativeEngine from "../native-engine.js";
 import { NativeGraphServer } from "../native-serve.js";
 import { writeGraphState } from "../jobs.js";
 import { NativeWarmCheckout } from "../native-warm.js";
@@ -16,24 +17,38 @@ import { openWarmCheckout, type WarmGraphCheckout } from "../warm.js";
 import { WarmRegistry } from "../warm-registry.js";
 import { verifyGraph } from "../verify.js";
 
-const engine = graphEngineBinary();
+const engine = nativeEngine.graphEngineBinary();
+const engineExits: Promise<void>[] = [];
 let scratch: string | undefined;
 let checkout: WarmGraphCheckout | undefined;
 let registry: WarmRegistry | undefined;
 
-afterEach(() => {
-  registry?.closeAll();
-  registry = undefined;
-  checkout?.close();
-  checkout = undefined;
-  // A closed warm server can still hold its files for a moment on Windows.
-  if (scratch) rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
-  scratch = undefined;
-  vi.unstubAllEnvs();
-  vi.restoreAllMocks();
+afterEach(async () => {
+  try {
+    registry?.closeAll();
+    checkout?.close();
+    // close() requests shutdown. Let the pipes drain and the server's
+    // shutdown timer run before removing files Windows still has open.
+    await Promise.all(engineExits.splice(0));
+    if (scratch) await rm(scratch, { recursive: true, force: true, maxRetries: 8, retryDelay: 100 });
+  } finally {
+    registry = undefined;
+    checkout = undefined;
+    scratch = undefined;
+    vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  }
 });
 
 async function fixture(): Promise<string> {
+  // The registry can replace a crashed engine. Observe each real child
+  // at launch, including those no longer reachable through checkout.
+  const spawn = nativeEngine.spawnGraphEngine;
+  vi.spyOn(nativeEngine, "spawnGraphEngine").mockImplementation((...args) => {
+    const child = spawn(...args);
+    if (args[1] === "serve") engineExits.push(new Promise<void>(resolve => child.once("close", () => resolve())));
+    return child;
+  });
   scratch = mkdtempSync(join(tmpdir(), "mex-native-warm-"));
   const root = mkdtempSync(join(scratch, "repo-"));
   const home = join(scratch, "MixedCaseHome");
@@ -255,6 +270,7 @@ describe.skipIf(!engine)("native warm checkout", () => {
     registry.note(location.projectId, root, ["leaf.ts"]);
     await registry.run();
     expect(registry.warmCheckouts).toBe(1);
+    expect(engineExits.length).toBeGreaterThanOrEqual(2);
     expect(queued).toEqual([root]);
   });
 });

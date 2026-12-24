@@ -10,9 +10,8 @@ import { join } from 'node:path';
 import { buildCorpus } from '../knowledge-bench/build-corpus.mjs';
 import { SUBJECT } from '../knowledge-bench/claims.mjs';
 import { runBench } from '../knowledge-bench/run.mjs';
-import { knowledgeEvidence } from './knowledge-score.mjs';
-
-export const KNOWLEDGE_CORPUS_SHA256 = '6d693e9985c432356f6f0f1bf5319bc87559bece082cbb40314ce6637c69b687';
+import { knowledgeEvidence, KNOWLEDGE_CORPUS_SHA256 } from './knowledge-score.mjs';
+export { KNOWLEDGE_CORPUS_SHA256 };
 
 const unavailable = { status: 'unavailable', reason: 'tool-unavailable' };
 

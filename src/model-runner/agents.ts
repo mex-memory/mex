@@ -8,7 +8,7 @@ import { AGENT_MODELS, type ModelAgent } from "./models.js";
 
 export type AgentId = "claude-code" | "codex" | "gemini" | "cursor" | "antigravity" | "copilot" | "opencode" | "kiro" | "devin";
 
-export const AGENT_SUPPORT_LATER = "found · full support comes in MEX 0.9.0";
+export const AGENT_SUPPORT_LATER = "found · not supported";
 
 export function earlyAgentsEnabled(env = process.env): boolean {
   return env.MEX_EARLY_AGENTS === "1";
@@ -163,7 +163,7 @@ function sessionCounts(location?: LocationOptions): Map<string, number> {
   try {
     const since = new Date(Date.now() - 7 * 86_400_000).toISOString();
     return new Map(hooks?.all<{ agent: string; count: number }>(
-      "SELECT agent,count(*) AS count FROM sessions WHERE last_seen_at>=? GROUP BY agent", since,
+      "SELECT agent,count(*) AS count FROM sessions WHERE last_seen_at>=? AND session_id NOT LIKE 'mex:%' GROUP BY agent", since,
     ).map(row => [row.agent, row.count]));
   } catch { return new Map(); }
   finally { hooks?.close(); }

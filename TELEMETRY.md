@@ -78,7 +78,7 @@ Development checkouts and `MEX_DEV` disable collection and sending. Tests isolat
 
 ## Update notices
 
-Bare interactive `mex` checks for an update at most once per UTC day, with a 1.5-second deadline and a bounded response. This check sends no telemetry identity. It does not run in recognized agent sessions, background runs or CI. `MEX_OFFLINE=1` stops it.
+Bare interactive `mex` checks for an update only when setup stays in the terminal: `mex --terminal`, or after `mex config set ui terminal`. The default dashboard launch does not run this check. The check runs at most once per UTC day, with a 1.5-second deadline and a bounded response. This check sends no telemetry identity. It does not run for `mex setup`, in recognized agent sessions, background runs or CI. `MEX_OFFLINE=1` stops it.
 
 ## Contact details
 

@@ -5,11 +5,13 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { confirmHint, expireHints, forgetHint, hintExpiresAt, hintMirrorPath, hintStatus, readHints, refreshHints } from "../hints.js";
 import { note, recall, expand } from "../store.js";
-import { openRecordReadOnly, projectIdentity } from "../../record/index.js";
+import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/index.js";
+import { getSetting, setSetting } from "../../settings/index.js";
 import { prepareTeamWrite, applyTeamWrite } from "../team.js";
 import { parseEntry, serializeEntry } from "../entry.js";
 import { MEMORY_LIMITS } from "../host-memory.js";
 import { knowledgeProject } from "../context.js";
+import * as noteChecks from "../note-checks.js";
 import { realPath } from "../../record/project.js";
 
 let root: string, repo: string, home: string, claude: string, codex: string, memory: string;
@@ -55,6 +57,17 @@ describe("read-only host memory hints", () => {
     const entry = entries[0].entry;
     expect(() => prepareTeamWrite(entry, options())).toThrow(/Unconfirmed/);
     expect(entry.mex).not.toHaveProperty("lastSeen"); expect(entry.mex).not.toHaveProperty("observations");
+  });
+  it("reads nothing from the agents' own memory once it is turned off in Settings › Privacy", () => {
+    topic("fixtures.md", "Fixtures use fixed inputs because failures must reproduce.");
+    expect(refreshHints(options()).imported).toBe(1);
+    expect(readHints(options()).entries).toHaveLength(1);
+    setSetting("knowledge.agent_memory", "off", { home });
+    expect(readHints(options()).entries).toEqual([]);
+    topic("more.md", "Builds are disposable because sources are canonical.");
+    expect(refreshHints(options()).imported).toBe(0);
+    setSetting("knowledge.agent_memory", "on", { home });
+    expect(readHints(options()).entries.length).toBeGreaterThan(0);
   });
   it("never shows a memory to its originating agent, including aliases and duplicate cross-host claims", () => {
     topic("fixtures.md", "Fixtures use fixed inputs because failures must reproduce.");
@@ -162,6 +175,25 @@ describe("hint lifecycle under a fake clock", () => {
     clock("2026-03-01T12:00:00Z"); expect(expireHints(options()).expired).toBe(1);
     expect(() => refreshHints(options(), new Date(), 0)).toThrow(/between 1 and 120/);
   });
+  it("uses the current machine lifetime on existing hints and preserves older repository choices until then", () => {
+    topic("fixtures.md", "Fixtures use fixed input because failures must reproduce.");
+    refreshHints(options());
+    const writer = openRecord(options());
+    try {
+      writer.db.prepare("INSERT INTO settings VALUES(?,?,?)")
+        .run(projectIdentity(repo).id, "knowledge.hint_expiry_months", "2");
+    } finally { writer.close(); }
+    expect(hintStatus(options()).expiryMonths).toBe(2);
+    expect(getSetting("knowledge.hint_expiry_months", { home })).toBe(6);
+    clock("2026-03-01T12:00:00.000Z");
+    expect(readHints(options()).entries).toHaveLength(1);
+    setSetting("knowledge.hint_expiry_months", 1, { home });
+    expect(readHints(options()).entries).toEqual([]);
+    setSetting("knowledge.hint_expiry_months", 12, { home });
+    expect(readHints(options()).entries).toHaveLength(1);
+    setSetting("knowledge.hint_expiry_months", 1, { home });
+    expect(expireHints(options()).expired).toBe(1);
+  });
   it("turns an explicitly confirmed hint into a non-expiring personal note", () => {
     topic("fixtures.md", "Fixtures use fixed input because failures must reproduce."); refreshHints(options());
     const id = readHints(options()).entries[0].entry.mex.id;
@@ -170,6 +202,28 @@ describe("hint lifecycle under a fake clock", () => {
     clock("2030-01-01T00:00:00Z"); expireHints(options());
     expect(expand(id, options()).level).toBe("personal"); expect(readHints(options()).entries).toEqual([]);
     expect(hintStatus(options()).confirmed).toBe(1);
+  });
+  it("checks the person's corrected wording and scope only after validation, outside the writer lock", () => {
+    topic("fixtures.md", "Use old fixture names in the legacy suite."); refreshHints(options());
+    const id = readHints(options()).entries[0].entry.mex.id, project = knowledgeProject(options());
+    const check = { kind: "scope" as const, role: "supporting" as const, target: { glob: "src/jsx/**" }, saw: { count: 2 }, files: {} };
+    const derive = vi.spyOn(noteChecks, "deriveNoteChecks").mockImplementation(() => {
+      const lock = openRecord(options());
+      try { lock.db.exec("BEGIN IMMEDIATE; ROLLBACK"); } finally { lock.close(); }
+      return [check];
+    });
+    try {
+      const text = "Prefer reusable JSX fixtures.", scope = ["src/jsx/**"];
+      expect(() => confirmHint(id, { text: "gh\u200bp_" + "x".repeat(36), scope }, options())).toThrow(/possible secret/);
+      expect(derive).not.toHaveBeenCalled();
+      const saved = confirmHint(id, { text, scope }, options());
+      expect(derive).toHaveBeenCalledTimes(1);
+      expect(derive).toHaveBeenCalledWith(text, project.root, expect.objectContaining({
+        scope, env: options().env, projectId: project.projectId, recordDirectory: project.location.directory,
+      }));
+      expect(saved.entry.mex.checks).toEqual([check]);
+      expect(expand(id, options()).entry.mex.checks).toEqual([check]);
+    } finally { derive.mockRestore(); }
   });
   it("keeps a forgotten hint hidden after both destination restoration and a new source observation", () => {
     const text = "Fixtures use fixed input because failures must reproduce.";

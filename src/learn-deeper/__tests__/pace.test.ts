@@ -2,6 +2,54 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ForgeClient, SourceError, Stopped } from "../forge.js";
 import { readPace, requestPace } from "../pace.js";
 
+it("reduces queued GraphQL concurrency after a congested wave without blocking REST reads", async () => {
+  const pace = requestPace(8, undefined, Date.now, 6, undefined, true);
+  let fail!: () => void, release!: () => void;
+  const failedWave = new Promise<void>(resolve => { fail = resolve; });
+  const nextWave = new Promise<void>(resolve => { release = resolve; });
+  const starts: number[] = [];
+  let nextStarted!: () => void;
+  const started = new Promise<void>(resolve => { nextStarted = resolve; });
+  const flights = Array.from({ length: 12 }, (_, i) => pace.run(async () => {
+    starts.push(i);
+    if (i < 6) {
+      await failedWave;
+      throw new SourceError("limit");
+    }
+    if (i === 6) nextStarted();
+    await nextWave;
+  }, undefined, true).catch(error => { expect(error).toMatchObject({ problem: "limit" }); }));
+  try {
+    await Promise.resolve();
+    expect(starts).toEqual([0, 1, 2, 3, 4, 5]);
+    fail();
+    await started;
+    await expect(pace.run(async () => "REST")).resolves.toBe("REST");
+    expect(starts).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
+    expect(pace.heavyInFlight()).toBe(3);
+  } finally {
+    fail();
+    release();
+    await Promise.all(flights);
+  }
+  expect(starts).toHaveLength(12);
+});
+
+it("restores GraphQL concurrency gradually after successful reads", async () => {
+  const pace = requestPace(6, undefined, Date.now, 6, undefined, true);
+  await expect(pace.run(async () => { throw new SourceError("limit"); }, undefined, true)).rejects.toMatchObject({ problem: "limit" });
+  for (let i = 0; i < 12; i++) await pace.run(async () => {}, undefined, true);
+
+  let release!: () => void;
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const flights = Array.from({ length: 6 }, () => pace.run(() => hold, undefined, true));
+  try { expect(pace.heavyInFlight()).toBe(4); }
+  finally {
+    release();
+    await Promise.all(flights);
+  }
+});
+
 afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 const sleep = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });

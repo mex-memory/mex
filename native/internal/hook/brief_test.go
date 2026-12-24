@@ -25,7 +25,16 @@ func prepareBriefStore(t *testing.T, location localrecord.Location) {
 	}
 }
 
+// useStartBudget pins the start brief's budget for its optional part, so the
+// test checks what the brief holds, not how loaded the machine is.
+func useStartBudget(t *testing.T, budget time.Duration) {
+	t.Helper()
+	testStartBudget = budget
+	t.Cleanup(func() { testStartBudget = 0 })
+}
+
 func TestSessionStartDeliversCheckedBriefAndResumeDoesNotResend(t *testing.T) {
+	useStartBudget(t, 10*time.Second)
 	for _, agent := range []string{"claude-code", "codex"} {
 		t.Run(agent, func(t *testing.T) {
 			h, env := fakeHome(t, true)
@@ -52,6 +61,29 @@ func TestSessionStartDeliversCheckedBriefAndResumeDoesNotResend(t *testing.T) {
 			write(t, filepath.Join(root, ".mex/learned/mx_rule01.md"), "bad entry")
 			if out := invoke("resume"); strings.Contains(out, "Priority:") || !strings.Contains(out, "Correction:") {
 				t.Fatal(out)
+			}
+		})
+	}
+}
+
+// A start brief past its budget leaves team entries to later moments, and
+// still gives the person's own notes. This is the drop a loaded machine sees.
+func TestSessionStartPastItsBudgetKeepsThePersonsNotes(t *testing.T) {
+	useStartBudget(t, -time.Millisecond)
+	team := "---\nmex:\n  id: mx_rule01\n  kind: rule\n  scope: ['**']\n  source: {type: docs, ref: README.md}\n  evidence: docs\n  one_line: Small commits review faster.\n  checks: []\n  status: active\n  created: 2026-11-15\n---\nSmall commits review faster.\n"
+	note := "---\nmex:\n  id: mx_note01\n  kind: rule\n  scope:\n    - \"**\"\n  source:\n    type: person\n    ref: mex note 2026-11-18\n    quote: Deploys go from the release branch.\n  evidence: person\n  one_line: Deploys go from the release branch.\n  checks: []\n  status: active\n  created: 2026-11-18\n---\nDeploys go from the release branch.\n"
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root := repo(t, t.TempDir())
+			register(t, h, root, projectID, "on", "")
+			prepareStore(t, h)
+			write(t, filepath.Join(root, ".mex/learned/mx_rule01.md"), team)
+			write(t, filepath.Join(h.mex, "projects", projectID, "notes", "mx_note01.md"), note)
+			payload, _ := json.Marshal(map[string]any{"session_id": "late-session", "hook_event_name": "SessionStart", "source": "startup", "cwd": root})
+			code, out := run(t, []string{agent, "SessionStart"}, strings.NewReader(string(payload)), env)
+			if code != 0 || !strings.Contains(out, "Deploys go from the release branch.") || strings.Contains(out, "Small commits review faster.") {
+				t.Fatal(code, out)
 			}
 		})
 	}

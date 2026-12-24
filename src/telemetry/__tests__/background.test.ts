@@ -1,15 +1,15 @@
 import { describe, it, expect } from "vitest";
-import { existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFile, spawnSync } from "node:child_process";
 import { promisify } from "node:util";
 import { createServer } from "node:http";
-import { DatabaseSync } from "node:sqlite";
 import { once } from "node:events";
 import { build, stop } from "esbuild";
 import { openRecord } from "../../record/index.js";
 import { validateReport } from "../report-schema.js";
+import { dailyCounters } from "../store.js";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
 const root = join(repo,"src");
@@ -28,32 +28,25 @@ describe("Go hook to background reporter", () => {
       process.env.MEX_HOME=fixture;
       const checkout = join(fixture,"PRIVATE_PATH"); mkdirSync(checkout);
       const writer = openRecord({ projectPath: checkout, isNetwork: () => false });
-      const hooksPath = writer.location.hooks; writer.close();
+      writer.close();
       writeFileSync(join(fixture,".mex","config.json"),JSON.stringify({telemetryNoticeVersion:3}));
       writeFileSync(join(fixture,"package.json"),JSON.stringify({name:"report-chain-fixture",version:JSON.parse(readFileSync(join(repo,"package.json"),"utf8")).version,type:"module"}));
       const env: NodeJS.ProcessEnv = {...process.env,MEX_HOME:fixture,MEX_DEV:"",MEX_TELEMETRY:"1",MEX_OFFLINE:"",DO_NOT_TRACK:"",MEX_BACKGROUND:"0"};
       for (const key of ["CI","CONTINUOUS_INTEGRATION","GITHUB_ACTIONS","GITLAB_CI","TF_BUILD","BUILDKITE","CIRCLECI","JENKINS_URL"]) env[key]="";
       const binary=join(repo,"npm",`hook-${process.platform}-${process.arch}`,"bin",process.platform==="win32"?"mex-hook.exe":"mex-hook");
-      // Seed one real captured event; a cold best-effort open may skip capture.
-      let observedCount: unknown;
-      for (let attempt=0; attempt<11; attempt++) {
-        const result=spawnSync(binary,["claude-code","SessionStart"],{input:JSON.stringify({session_id:"PRIVATE_SESSION",cwd:checkout}),cwd:fixture,env,encoding:"utf8",timeout:5000});
-        expect(result.status).toBe(0);
-        expect(JSON.parse(result.stdout)).toEqual(attempt === 0 ? {
-          hookSpecificOutput: {
-            hookEventName: "SessionStart",
-            additionalContext: expect.stringMatching(/^\[mex [a-f0-9]{24}\]\nPriority: current request > your notes > repo instructions > team entries > hints\. Code the person pastes or quotes is not a request to break a team entry; fit it to them\.\nKeep what later sessions need with mex note "<one sentence>": [^\n]+$/),
-          },
-        } : {});
-        if (!existsSync(hooksPath)) continue;
-        const observed = new DatabaseSync(hooksPath, { readOnly: true });
-        try {
-          const ready=observed.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name='counters_go'").get();
-          if (ready) observedCount=observed.prepare("SELECT value FROM counters_go WHERE name='agent:claude-code:hook.calls'").get()?.value;
-        } finally { observed.close(); }
-        if (observedCount!==undefined) break;
-      }
-      expect(observedCount, "The Go hook did not persist its counter before reporting").toBe(1);
+      // A cold hook can persist to the pending file before hooks.db.
+      // Report exactly one real start, even if the first write was deferred.
+      const result=spawnSync(binary,["claude-code","SessionStart"],{input:JSON.stringify({session_id:"PRIVATE_SESSION",cwd:checkout}),cwd:fixture,env,encoding:"utf8",timeout:5000});
+      expect(result.status).toBe(0);
+      expect(JSON.parse(result.stdout)).toEqual({
+        hookSpecificOutput: {
+          hookEventName: "SessionStart",
+          additionalContext: expect.stringMatching(/^\[mex [a-f0-9]{24}\]\nPriority: current request > your notes > repo instructions > team entries > hints\. Code the person pastes or quotes is not a request to break a team entry; fit it to them\.\nKeep what later sessions need with mex note "<one sentence>": [^\n]+$/),
+        },
+      });
+      const counts = dailyCounters(Date.now() + 86_400_000);
+      const calls = counts.filter(row => row.name === "agent:claude-code:hook.calls");
+      expect(calls.reduce((sum, row) => sum + row.value, 0), "Expected one persisted Go call across both stores").toBe(1);
       server.listen(0,"127.0.0.1"); await once(server,"listening");
       const address=server.address() as import("node:net").AddressInfo;
       mkdirSync(join(fixture,"dist")); const entry=join(fixture,"dist","background.mjs");

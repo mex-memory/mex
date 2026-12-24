@@ -342,7 +342,8 @@ func runWrapped(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv
 					opts.Observe = func(before, after int, elapsed time.Duration) {
 						recordLeverObservation(ev, h, recordDirectory, time.Now(), elapsed, localrecord.LeverObservation{
 							Lever: localrecord.LeverWrapper, Kind: "saving", TokensRemoved: removedTokens(before, after),
-							TokensAdded: removedTokens(after, before)})
+							OriginalBytes: before,
+							TokensAdded:   removedTokens(after, before)})
 					}
 				}
 			}

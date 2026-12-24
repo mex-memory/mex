@@ -134,6 +134,21 @@ func locationPath(path string) (string, error) {
 	return filepath.Join(append([]string{real}, suffix...)...), nil
 }
 
+// CheckLocalPublication verifies an already-read location pointer naming
+// the normalized home. Any alias or resolution failure requires the full
+// ResolveLocation policy. The zero location cannot authorize an append.
+func CheckLocalPublication(home string) Location {
+	real, err := RealPath(home)
+	if err != nil || real != home {
+		return Location{}
+	}
+	return localLocation(home)
+}
+
+func localLocation(home string) Location {
+	return Location{home, home, filepath.Join(home, "record.db"), filepath.Join(home, "hooks.db")}
+}
+
 // ResolveLocation never shells out. A cached pointer skips filesystem detection.
 func ResolveLocation(options LocationOptions) (Location, error) {
 	var home string
@@ -160,7 +175,7 @@ func ResolveLocation(options LocationOptions) (Location, error) {
 				return Location{}, err
 			}
 		}
-		return Location{home, home, filepath.Join(home, "record.db"), filepath.Join(home, "hooks.db")}, nil
+		return localLocation(home), nil
 	}
 	cache := options.Cache
 	if cache == "" {

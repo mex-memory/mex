@@ -270,10 +270,16 @@ func TestOutlineKillSwitch(t *testing.T) {
 			t.Fatalf("outline %d missing", i)
 		}
 		if r.SystemMessage != "" {
-			told++
+			t.Fatal("outline notice escaped on post-tool")
 		}
 		r = c.call(t, "PreToolUse", p("PreToolUse", "Edit", map[string]any{"file_path": c.file, "old_string": "a", "new_string": "b"}, nil))
 		if r.SystemMessage != "" {
+			t.Fatal("outline notice escaped on pre-tool")
+		}
+		if line, _ := personHook(t, c.env, "claude-code", "Stop", session, c.root, nil); line != "" {
+			if !strings.Contains(line, "stopped showing big files as outlines") {
+				t.Fatal(line)
+			}
 			told++
 		}
 	}

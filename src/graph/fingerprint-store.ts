@@ -183,14 +183,50 @@ export class FingerprintStore {
     return undefined;
   }
 
+  /**
+   * V5 continuity: one projected fingerprint scan for unresolved IDs.
+   * Direct rows win over alias fallback, including sketches below MIN_TOKENS.
+   * Neighbors are not loaded. Returns null when this store is not a V5 graph.
+   * @internal
+   */
+  getV5ContinuityBaselines(
+    ids: readonly string[],
+    aliases: readonly { aliasId: string; canonicalNodeId: string }[],
+  ): Map<string, Fingerprint> | null {
+    if (!readsV5Graph(this.db)) return null;
+    const baselines = new Map<string, Fingerprint>();
+    if (ids.length === 0) return baselines;
+
+    const wanted = new Set(ids);
+    const fallback = new Map<string, string>();
+    const retain = new Set(ids);
+    for (const alias of aliases) {
+      if (!wanted.has(alias.aliasId) || fallback.has(alias.aliasId)) continue;
+      fallback.set(alias.aliasId, alias.canonicalNodeId);
+      retain.add(alias.canonicalNodeId);
+    }
+
+    const rows = new Map<string, { minhash: Uint8Array; token_count: number }>();
+    const scan = v5FingerprintScan(this.db);
+    for (const row of scan.iterate!() as Iterable<V5FingerprintRow & { node_id: string }>) {
+      if (!retain.has(row.node_id) || rows.has(row.node_id)) continue;
+      rows.set(row.node_id, { minhash: Uint8Array.from(row.minhash), token_count: row.token_count });
+    }
+
+    for (const id of ids) {
+      const direct = rows.get(id);
+      const row = direct ?? (fallback.has(id) ? rows.get(fallback.get(id)!) : undefined);
+      if (row) baselines.set(id, decodeV5Sketch(row));
+    }
+    return baselines;
+  }
+
   lookup(fingerprint: Fingerprint): Array<{ nodeId: string; fingerprint: Fingerprint }> {
     if (readsV5Graph(this.db)) {
       const bytes = encodeMinhash(fingerprint.minhash);
       const neighbours = v5FingerprintNeighbours(this.db);
       const matches: Array<{ nodeId: string; fingerprint: Fingerprint }> = [];
-      const scan = this.db.prepare(
-        "SELECT ref, node_id, minhash, token_count FROM temp.node_fingerprints",
-      );
+      const scan = v5FingerprintScan(this.db);
       for (const row of scan.iterate!() as Iterable<V5FingerprintRow & { node_id: string }>) {
         // Reproduce the old LSH admission rule directly on the 32 bands of
         // two minhash values each. Only admit and decode matching rows.
@@ -230,6 +266,62 @@ export class FingerprintStore {
       }
     }
     return result;
+  }
+
+  /**
+   * V5 alias fallback: visit each query/row pair that shares a minhash band.
+   * Destination fingerprints are streamed once per group of 8_192 eligible
+   * queries so the reverse band index stays bounded when 100_000+ IDs vanish;
+   * extra scans are the cost of that memory cap. Query indexes stay global.
+   * Neighbors are not loaded. Returns false when this store is not a V5 graph.
+   * @internal
+   */
+  forEachV5BandMatch(
+    queries: readonly Fingerprint[],
+    visit: (queryIndex: number, nodeId: string, minhash: readonly number[]) => void,
+  ): boolean {
+    if (!readsV5Graph(this.db)) return false;
+    if (queries.length === 0) return true;
+
+    const width = K * 4;
+    for (let start = 0; start < queries.length; start += V5_BAND_QUERY_GROUP) {
+      const end = Math.min(start + V5_BAND_QUERY_GROUP, queries.length);
+      const bands: Array<Map<bigint, number[]>> = Array.from({ length: BANDS }, () => new Map());
+      for (let queryIndex = start; queryIndex < end; queryIndex += 1) {
+        const bytes = encodeMinhash(queries[queryIndex]!.minhash);
+        if (bytes.byteLength !== width) continue;
+        for (let band = 0; band < BANDS; band += 1) {
+          const key = bytes.readBigUInt64BE(band * ROWS * 4);
+          const bucket = bands[band]!.get(key);
+          if (bucket) bucket.push(queryIndex);
+          else bands[band]!.set(key, [queryIndex]);
+        }
+      }
+
+      const seen = new Int32Array(end - start);
+      let rowIndex = 0;
+      const scan = v5FingerprintScan(this.db);
+      for (const row of scan.iterate!() as Iterable<V5FingerprintRow & { node_id: string }>) {
+        rowIndex += 1;
+        const candidate = row.minhash;
+        // SQLite BLOBs can arrive from another VM realm, so instanceof is unreliable.
+        if (!ArrayBuffer.isView(candidate) || candidate.byteLength !== width) continue;
+        const stored = Buffer.from(candidate.buffer, candidate.byteOffset, candidate.byteLength);
+        let minhash: number[] | undefined;
+        for (let band = 0; band < BANDS; band += 1) {
+          const key = stored.readBigUInt64BE(band * ROWS * 4);
+          const hits = bands[band]!.get(key);
+          if (!hits) continue;
+          for (const queryIndex of hits) {
+            if (seen[queryIndex - start] === rowIndex) continue;
+            seen[queryIndex - start] = rowIndex;
+            if (!minhash) minhash = decodeV5Sketch(row).minhash;
+            visit(queryIndex, row.node_id, minhash);
+          }
+        }
+      }
+    }
+    return true;
   }
 
   /**
@@ -497,12 +589,29 @@ interface V5FingerprintRow {
   token_count: number;
 }
 
+/** 8_192 eligible queries × 32 bands = 262_144 reverse-index references. */
+const V5_BAND_QUERY_GROUP = 8_192;
+
+function v5FingerprintScan(db: SqliteDatabase): ReturnType<SqliteDatabase["prepare"]> {
+  return db.prepare("SELECT ref, node_id, minhash, token_count FROM temp.node_fingerprints");
+}
+
 function v5FingerprintNeighbours(db: SqliteDatabase): ReturnType<SqliteDatabase["prepare"]> {
   return db.prepare(
     `SELECT k.name || ':' || lower(hex(n.public_id)) AS id
      FROM ${v5Rows(db, "fingerprint_neighbours")} f JOIN ${v5Rows(db, "nodes")} n ON n.id = f.neighbour
      JOIN ${v5Rows(db, "node_kinds")} k ON k.id = n.kind WHERE f.node = ? ORDER BY id`,
   );
+}
+
+function decodeV5Sketch(row: Pick<V5FingerprintRow, "minhash" | "token_count">): Fingerprint {
+  const fingerprint = {
+    minhash: decodeMinhash(row.minhash),
+    neighbors: [] as string[],
+    tokenCount: row.token_count,
+  };
+  assertFingerprint(fingerprint);
+  return fingerprint;
 }
 
 function decodeV5Fingerprint(row: V5FingerprintRow, neighbours: ReturnType<SqliteDatabase["prepare"]>): Fingerprint {

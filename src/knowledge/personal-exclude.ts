@@ -69,11 +69,12 @@ function repositoryHasCommit(root: string): boolean {
   }
 }
 
-function gitList(root: string, args: string[]): string[] | undefined {
+/** Each Git call may take this long. `searchBudgetMs` lets a test raise it. */
+function gitList(root: string, args: string[], timeoutMs: number): string[] | undefined {
   const checkout = bindGitCheckout(root, args);
   try {
     const out = checkout.rewrite(execFileSync("git", checkout.args, {
-      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 2000, maxBuffer: 1024 * 1024,
+      encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: timeoutMs, maxBuffer: 1024 * 1024,
     }));
     return out.split("\0").filter(Boolean);
   } catch (error) {
@@ -106,11 +107,11 @@ function readAgents(root: string, rel: string): string | undefined {
 }
 
 /** Undefined when Git did not answer. An empty list means the search finished. */
-function findAgents(root: string): Map<string, Match["kind"]> | undefined {
-  const untracked = gitList(root, ["ls-files", "-z", "--others", "--exclude-standard", ...GLOB]);
-  const ignored = gitList(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", ...GLOB]);
-  const cached = gitList(root, ["ls-files", "-z", "--cached", ...GLOB]);
-  const staged = gitList(root, ["diff", "--cached", "--name-only", "-z", "--diff-filter=A", ...GLOB]);
+function findAgents(root: string, timeoutMs: number): Map<string, Match["kind"]> | undefined {
+  const untracked = gitList(root, ["ls-files", "-z", "--others", "--exclude-standard", ...GLOB], timeoutMs);
+  const ignored = gitList(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", ...GLOB], timeoutMs);
+  const cached = gitList(root, ["ls-files", "-z", "--cached", ...GLOB], timeoutMs);
+  const staged = gitList(root, ["diff", "--cached", "--name-only", "-z", "--diff-filter=A", ...GLOB], timeoutMs);
   if (!untracked || !ignored || !cached || !staged) return undefined;
   const found = new Map<string, Match["kind"]>();
   const add = (names: string[], kind: Match["kind"]) => {
@@ -284,9 +285,10 @@ export function healPersonalExclude(root: string, options: {
       const spelled = spelledPersonalPath(resolved, rel);
       if (spelled && spelled !== rel && claim(spelled, "untracked")) resolvedMissing.add(rel);
     }
-    const found = findAgents(resolved);
+    // The budget also bounds each Git call, so a slow machine cannot cut a search short.
     const budget = options.searchBudgetMs ?? SEARCH_BUDGET_MS;
-    if (!found || !(budget > 0)) searched = false;
+    const found = budget > 0 ? findAgents(resolved, budget) : undefined;
+    if (!found) searched = false;
     else {
       const shared = sharedPaths(resolved);
       if (!shared) searched = false;
@@ -334,7 +336,8 @@ export function healPersonalExclude(root: string, options: {
 }
 
 /** What every `mex` command runs. No Git call when the recorded files are still in place. */
-export function healPersonalRulesIn(cwd: string): string[] {
+/** searchBudgetMs is for tests that must not depend on machine speed. */
+export function healPersonalRulesIn(cwd: string, options: { searchBudgetMs?: number } = {}): string[] {
   try {
     if (!commandNeedsPersonalExcludeHeal(cwd)) return [];
     const found = gitRoot(cwd);
@@ -347,7 +350,7 @@ export function healPersonalRulesIn(cwd: string): string[] {
       const projectDirectory = join(writer.location.home, "projects", checkout.project_id);
       const parked = takeParkedPersonalExclude(projectDirectory);
       const fresh = personalExcludeNeedsWork(root, new Set(Object.keys(hashesFor(projectDirectory, root)).filter(path => path === "AGENTS.md" || path.endsWith("/AGENTS.md"))))
-        ? healPersonalExclude(root, { projectDirectory, writer }).notes : [];
+        ? healPersonalExclude(root, { projectDirectory, writer, searchBudgetMs: options.searchBudgetMs }).notes : [];
       const seen = new Set<string>();
       const notes = [...parked, ...fresh].filter(note => seen.has(note.key) ? false : (seen.add(note.key), true));
       rememberPersonalExclude(projectDirectory, notes);

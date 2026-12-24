@@ -110,49 +110,58 @@ func TestPersonalExcludeFollowsTheCommonGitDir(t *testing.T) {
 }
 
 func TestPersonalExcludeHookMentionsAStagedRule(t *testing.T) {
-	h, root, _ := personalRepo(t)
-	register(t, h, root, projectID, "on", "")
-	prepareStore(t, h)
-	write(t, filepath.Join(root, ".git", "info", "exclude"), excludeBlock("AGENTS.md"))
-	note := "src/moved/AGENTS.md is a personal rule and it is staged. Unstage it with: git restore --staged -- src/moved/AGENTS.md"
-	previous := healPersonalRules
-	calls := map[string]int{}
-	healPersonalRules = func(home, string, string) []personalNote {
-		calls["heal"]++
-		return []personalNote{{Key: "src/moved/AGENTS.md\tstaged", Note: note}}
-	}
-	t.Cleanup(func() { healPersonalRules = previous })
-	env := func(k string) string {
-		if k == "HOME" || k == "USERPROFILE" {
-			return h.user
-		}
-		return ""
-	}
-	payload := func(event string) string {
-		body, _ := json.Marshal(map[string]any{"session_id": "s", "hook_event_name": event, "cwd": root, "prompt": "continue", "source": "startup"})
-		return string(body)
-	}
-	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
-		calls["heal"] = 0
-		code, out := run(t, []string{"claude-code", event}, strings.NewReader(payload(event)), env)
-		if code != 0 || !json.Valid([]byte(out)) || !strings.Contains(out, note) {
-			t.Fatalf("%s code %d out %s", event, code, out)
-		}
-		if calls["heal"] != 1 {
-			t.Fatalf("%s heal calls = %d", event, calls["heal"])
-		}
-	}
-	calls["heal"] = 0
-	pre, _ := json.Marshal(map[string]any{"session_id": "s", "hook_event_name": "PreToolUse", "cwd": root, "tool_name": "Bash", "tool_input": map[string]any{"command": "npm test"}})
-	code, out := run(t, []string{"claude-code", "PreToolUse"}, strings.NewReader(string(pre)), env)
-	if code != 0 || !json.Valid([]byte(out)) {
-		t.Fatalf("pre-tool code %d out %s", code, out)
-	}
-	if calls["heal"] != 0 {
-		t.Fatal("a prompt's tool check started a repair")
-	}
-	if strings.Contains(out, note) {
-		t.Fatal("a pre-tool reply carried the personal-rule sentence")
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			h, root, _ := personalRepo(t)
+			register(t, h, root, projectID, "on", "")
+			prepareStore(t, h)
+			write(t, filepath.Join(root, ".git", "info", "exclude"), excludeBlock("AGENTS.md"))
+			note := "src/moved/AGENTS.md is a personal rule and it is staged. Unstage it with: git restore --staged -- src/moved/AGENTS.md"
+			previous := healPersonalRules
+			calls := map[string]int{}
+			healPersonalRules = func(home, string, string) []personalNote {
+				calls["heal"]++
+				return []personalNote{{Key: "src/moved/AGENTS.md\tstaged", Note: note}}
+			}
+			t.Cleanup(func() { healPersonalRules = previous })
+			env := func(k string) string {
+				if k == "HOME" || k == "USERPROFILE" {
+					return h.user
+				}
+				return ""
+			}
+			payload := func(event string) string {
+				body, _ := json.Marshal(map[string]any{"session_id": "s", "hook_event_name": event, "cwd": root, "prompt": "continue", "source": "startup"})
+				return string(body)
+			}
+			for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
+				calls["heal"] = 0
+				code, out := run(t, []string{agent, event}, strings.NewReader(payload(event)), env)
+				shown := strings.Contains(out, "src/moved/AGENTS.md is personal and staged") && strings.Contains(out, "git restore --staged -- src/moved/AGENTS.md")
+				if code != 0 || !json.Valid([]byte(out)) || shown != (event == "UserPromptSubmit") {
+					t.Fatalf("%s code %d out %s", event, code, out)
+				}
+				if calls["heal"] != 1 {
+					t.Fatalf("%s heal calls = %d", event, calls["heal"])
+				}
+			}
+			calls["heal"] = 0
+			tool := "Bash"
+			if agent == "codex" {
+				tool = "command_execution"
+			}
+			pre, _ := json.Marshal(map[string]any{"session_id": "s", "hook_event_name": "PreToolUse", "cwd": root, "tool_name": tool, "tool_input": map[string]any{"command": "npm test"}})
+			code, out := run(t, []string{agent, "PreToolUse"}, strings.NewReader(string(pre)), env)
+			if code != 0 || !json.Valid([]byte(out)) {
+				t.Fatalf("pre-tool code %d out %s", code, out)
+			}
+			if calls["heal"] != 0 {
+				t.Fatal("a prompt's tool check started a repair")
+			}
+			if strings.Contains(out, "src/moved/AGENTS.md is a personal rule") {
+				t.Fatal("a pre-tool reply carried the personal-rule sentence")
+			}
+		})
 	}
 }
 

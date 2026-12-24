@@ -11,6 +11,8 @@ import type { WarmRegistry } from "./warm-registry.js";
 import { GRAPH_VERIFY_INTERVAL_MS, readGraphState } from "./jobs.js";
 import { backgroundUninstalled } from "../record/background-stop.js";
 
+const CHECK_POLL_MS = 60 * 60_000;
+
 type Queue = (writer: RecordWriter, options: EnqueueOptions) => EnqueueResult;
 
 export class BackgroundGraph {
@@ -45,7 +47,7 @@ export class BackgroundGraph {
   async run(now = Date.now()): Promise<void> {
     if (this.registry?.busy) await this.registry.run();
     if (this.shutdown?.aborted) return;
-    if (now - this.lastChecks >= 60 * 60_000) {
+    if (now - this.lastChecks >= CHECK_POLL_MS) {
       this.lastChecks = now;
       try { this.queueDueChecks(now); } catch { /* the next pass retries */ }
     }
@@ -117,7 +119,15 @@ export class BackgroundGraph {
           if (pointer.root && (!latest || (pointer.as_of ?? "") > latest.at)) latest = { root: pointer.root, at: pointer.as_of ?? "" };
         } catch { /* a pointer being replaced */ }
       }
-      if (latest) this.queue(this.writer, { kind: "graph-verify", projectId, params: { checkout: latest.root } });
+      if (!latest) continue;
+      // A skipped check (e.g. a degraded graph) writes no graph-state.json.
+      // Keep the hourly retry cadence across helper restarts. A newly published
+      // graph or a different checkout can still be checked immediately.
+      const recent = this.writer.db.prepare(`SELECT 1 FROM jobs WHERE project_id=? AND kind='graph-verify'
+        AND state='done' AND finished_at>? AND finished_at<=? AND created_at>=?
+        AND json_extract(params,'$.checkout')=? LIMIT 1`).get(projectId, new Date(now - CHECK_POLL_MS).toISOString(),
+          new Date(now).toISOString(), latest.at, latest.root);
+      if (!recent) this.queue(this.writer, { kind: "graph-verify", projectId, params: { checkout: latest.root } });
     }
   }
 }

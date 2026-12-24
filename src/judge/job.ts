@@ -6,6 +6,9 @@ import { globToRegExp } from "../file-index/glob.js";
 import { nativeBinary, type NativeReport } from "../knowledge/check.js";
 import { isLearnedEntry, validateEntry, type EntryCheck } from "../knowledge/entry.js";
 import { recordVerified } from "../knowledge/gate.js";
+import { learnedRefusalKey } from "../knowledge/mutations.js";
+import { rememberRenewedUrls } from "../learn-deeper/network-proof.js";
+import { reportHold, resolveReportHold } from "../knowledge/agent-report.js";
 import { assertNoSecrets, hasSecret } from "../knowledge/gates.js";
 import { runModel, ModelRunError, ModelWaitError, type ModelRequest, type ModelResult } from "../model-runner/index.js";
 import { isModelLaunchError, launchRetryPending, nextLaunchRetry, type LaunchRetry } from "../model-runner/errors.js";
@@ -15,7 +18,7 @@ import { evaluate, recordChecks, recordChecksDetailed } from "./native.js";
 import { emitDiagnostic, parseAnswers, resolveAnswers, type JudgeDiagnostic } from "./replies.js";
 import { pendingJudgeRequest, type JudgeParams } from "./pending.js";
 import { resultKey, readJudgement, judgementInputsHash, type Judgement } from "./result.js";
-import { stageFixes, hasPendingFixes, needsRouting, routeFixes, fixPreviewReady, PREVIEW_WAIT } from "./routing.js";
+import { stageFixes, hasPendingFixes, needsRouting, routeFixes, fixPreviewReady, setupProofHolds, PREVIEW_WAIT } from "./routing.js";
 import { sessionWorkEnabled } from "./session.js";
 import { refreshRuleChanges } from "./rule-change.js";
 import { refreshAdvice, modelAdvice } from "./advice.js";
@@ -27,28 +30,54 @@ export interface JudgeDependencies {
   diagnostic?: (event: JudgeDiagnostic) => void; model: (request: ModelRequest) => Promise<ModelResult>;
 }
 const dependencies: JudgeDependencies = { evaluate, recordChecks, recordChecksDetailed, model: runModel };
+/** Background maintenance runs on its pinned model and effort, never promoted by the user's model setup. */
+export const JUDGE_MODEL_ROLE = "maintenance" as const;
 function known(writer: RecordWriter, projectId: string, candidate: Candidate, checkout: string, at: Position): boolean {
   const previous = readJudgement(writer, projectId, checkout, candidate.item.id);
   if (!previous || previous.entry_hash !== hash(candidate.content) || previous.evaluation_hash !== candidate.evaluationHash
     || previous.checks_hash !== checkHash(candidate) || !samePosition(previous.position, at)) return false;
+  const hold = reportHold(writer, projectId, checkout, candidate.item.id, previous.entry_hash);
+  if (hold && !hold.judged) return false;
   if (previous.evaluation_hash && judgementInputsHash(previous) !== previous.inputs_hash) return false;
   try { if (!previous.files.every(file => { const text = readSource(checkout, file.path); return (text === null ? null : hash(text)) === file.hash; })) return false; }
   catch { return false; }
   return !!writer.db.prepare("SELECT 1 FROM judgements WHERE project_id=? AND entry_id=? AND inputs_hash=?").get(projectId, candidate.item.id, previous.inputs_hash);
 }
-function save(writer: RecordWriter, projectId: string, results: Judgement[], job: JobRow, batch: Candidate[], params: JudgeParams, sessionId?: string): boolean {
+/**
+ * A renewal stores what the judge read. If a linked source moved on after the
+ * judge read it, keep the rule held back: the next observation gives new
+ * inputs for another judgment, so nothing is bought twice for the same inputs.
+ * Runs inside the save transaction.
+ */
+export function keepRenewable(writer: RecordWriter, projectId: string, results: Judgement[], batch: readonly Candidate[]): void {
+  for (const [index, judged] of results.entries()) {
+    if (judged.result !== "still-true" || !judged.rewrite) continue;
+    const candidate = batch.find(c => c.item.id === judged.id);
+    if (candidate && rememberRenewedUrls(writer, projectId, candidate.entry, judged.rewrite)) continue;
+    const { rewrite, ...rest } = judged;
+    void rewrite;
+    results[index] = { ...rest, result: "cannot-tell" };
+  }
+}
+
+function save(writer: RecordWriter, projectId: string, results: Judgement[], job: JobRow, batch: Candidate[], params: JudgeParams, sessionId?: string,
+  reportHolds?: Map<string, NonNullable<ReturnType<typeof reportHold>>>): boolean {
   writer.db.exec("BEGIN IMMEDIATE");
   try {
     const current = writer.db.prepare("SELECT state,owner,request FROM jobs WHERE id=?").get(job.id);
-    if (current?.state !== "running" || current.owner !== job.owner || current.request !== null || results.some(result => writer.setting(projectId, `knowledge.retired.${result.id}`))) {
+    if (current?.state !== "running" || current.owner !== job.owner || current.request !== null || results.some(result =>
+      writer.setting(projectId, `knowledge.retired.${result.id}`) || writer.setting(projectId, learnedRefusalKey(result.id)))) {
       writer.db.exec("COMMIT"); return false;
     }
+    keepRenewable(writer, projectId, results, batch);
     for (const result of results) {
       writer.db.prepare("INSERT OR IGNORE INTO judgements(project_id,entry_id,inputs_hash,result,at) VALUES(?,?,?,?,?)")
         .run(projectId, result.id, result.inputs_hash, result.result, result.at);
       writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
         .run(projectId, resultKey(result.checkout, result.id), JSON.stringify(result));
       if (result.result === "still-true") recordVerified(writer, projectId, result.id, "judge", new Date(result.at));
+      const hold = reportHolds?.get(result.id);
+      if (hold) resolveReportHold(writer, projectId, params.checkout, result.id, hold, result.result === "still-true");
     }
     stageFixes(writer, job, results, batch, params, sessionId);
     writer.db.exec("COMMIT");
@@ -69,6 +98,8 @@ function proposeRelink(candidate: Candidate) {
     const observed = candidate.checks.find(check => check.index === i && check.status === "pass") as { relink?: Relink } | undefined;
     const relink = observed?.relink;
     if (typeof relink?.file !== "string" || typeof relink?.symbol !== "string" || relink.file === c.target.file) return c;
+    // Moving the evidence cannot repair an explicit reference in the guidance.
+    if (entry.text.includes(c.target.file) || entry.mex.one_line.includes(c.target.file)) return c;
     moves.set(c.target.file, relink);
     renew.push(i);
     return { ...c, target: relink };
@@ -165,7 +196,9 @@ export function judgeCandidates(report: NativeReport, params: JudgeParams, home:
   for (const item of report.items ?? []) {
     if (ids.has(item.id)) duplicates.add(item.id);
     ids.add(item.id);
-    if (item.status !== "active" || item.level === "hint" || item.rule_evidence_pending || (item.verdict === "unknown" && !item.rule_evidence?.length) || writer.setting(projectId, `knowledge.retired.${item.id}`)) continue;
+    // Re-reading the original evidence cannot overturn a live conflict.
+    if (item.status !== "active" || item.level === "hint" || item.conflict || item.rule_evidence_pending || (item.verdict === "unknown" && !item.rule_evidence?.length)
+      || writer.setting(projectId, `knowledge.retired.${item.id}`) || writer.setting(projectId, learnedRefusalKey(item.id))) continue;
     const found = readCandidate(item, params.checkout, home, projectId);
     if (!found) continue;
     bytes += Buffer.byteLength(found.content);
@@ -176,6 +209,9 @@ export function judgeCandidates(report: NativeReport, params: JudgeParams, home:
     // Native acceptance already re-proved this exact model confirmation. It
     // needs no second paid check merely because complete checks also passed.
     if (spare && item.label === "checked by model") continue;
+    // An unrelated edit to a manifest or workflow does not reopen a generated
+    // command entry whose live checks still prove all of it.
+    if (spare && setupProofHolds(writer, projectId, params.checkout, found, item, observation)) continue;
     if (spare && !found.entry.mex.checks.some(c => c.role === "complete"
       && !(c.kind === "quote" && isLearnedEntry(found.entry.mex)) && Object.entries(c.files).some(([file, baseline]) => {
       try { const current = readSource(params.checkout, file); return current === null || hash(current) !== baseline; } catch { return false; }
@@ -245,6 +281,7 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       if (!samePosition(state.position, at)) return { checkpoint: state, done: true, gaps: true, summary: "Checkout changed; the judge left its results local and stopped" };
       if (!idle(writer, params, immediate)) return { checkpoint: state, wait: IDLE_WAIT, hold: "soon", until: Date.now() + SOON_RETRY_MS };
       if (deps === dependencies && !nativeBinary()) return { checkpoint: state, wait: "Waiting: the judge needs the installed check evaluator", hold: "blocked" };
+      const reportsReadAt = Date.now();
       let report = await deps.evaluate(request(params, writer, projectId));
       const rules = await refreshRuleChanges(writer,projectId,params.checkout,report,at,()=>{
         const current=writer.db.prepare("SELECT state,owner,request FROM jobs WHERE id=?").get(job.id);
@@ -317,7 +354,7 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       progress?.(`checking ${batch.length} ${batch.length === 1 ? "entry" : "entries"}${batch[0]!.spare ? " with spare allowance" : ""}`);
       let result: ModelResult;
       try {
-        result = await deps.model({ agent: params.agent, role: "cheap", projectRoot: params.checkout, purpose: "judge",
+        result = await deps.model({ agent: params.agent, role: JUDGE_MODEL_ROLE, projectRoot: params.checkout, purpose: "judge", isolatedText: true,
           prompt, automatic: { estimate: { input: Buffer.byteLength(prompt), cache_write: 0, cache_read: 0, output: batch.length * 4096 } } });
       } catch (error) {
         // Keep the checkout position even before the first admitted batch.
@@ -347,6 +384,10 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
             && checkHash({ ...candidate, item, checks: checks.checks, inputs: checks.inputs }) === checkHash(candidate);
         });
       };
+      const reportHolds = new Map(batch.flatMap(candidate => {
+        const hold = reportHold(writer, projectId, params.checkout, candidate.item.id, candidate.item.entry_hash!);
+        return hold && Date.parse(hold.at) < reportsReadAt ? [[candidate.item.id, hold] as const] : [];
+      }));
       const resolved = await resolveAnswers(answers, {
         checkout: params.checkout, batch, snapshot, diagnostic: deps.diagnostic,
         record: async checks => {
@@ -361,7 +402,7 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
           if (batch.some(c => writer.setting(projectId, `knowledge.retired.${c.item.id}`)) || !owned() || !allowed(writer, params, projectId) || !idle(writer, params, immediate) || !await sameChecks()
             || !await unchanged(params.checkout, writer.location.home, projectId, batch, snapshot)
             || batch.some(c => writer.setting(projectId, `knowledge.retired.${c.item.id}`)) || !owned() || !allowed(writer, params, projectId) || !idle(writer, params, immediate)) return undefined;
-          return deps.model({ agent: params.agent, role: "cheap", projectRoot: params.checkout, purpose: "judge.check-repair",
+          return deps.model({ agent: params.agent, role: JUDGE_MODEL_ROLE, projectRoot: params.checkout, purpose: "judge.check-repair", isolatedText: true,
             prompt, automatic: { estimate: { input: Buffer.byteLength(prompt), cache_write: 0, cache_read: 0, output: batch.length * 4096 } } });
         },
       });
@@ -396,7 +437,7 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
             && snapshot.files.every(f => { const text = readSource(params.checkout, f.path); return (text === null ? null : hash(text)) === f.current_hash; });
         });
       }
-      if (!save(writer, projectId, saved, job, batch, params, sessionId)) {
+      if (!save(writer, projectId, saved, job, batch, params, sessionId, reportHolds)) {
         for (const answer of answers) emitDiagnostic(deps.diagnostic, { id: answer.id, phase: "publication", model_answer: answer.result, outcome: "cannot-tell", reason: "response-discarded" });
         return { checkpoint: state, tokens, summary: "Judge ownership or entry eligibility changed; response discarded" };
       }

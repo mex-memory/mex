@@ -142,8 +142,9 @@ describe("CLI smoke test against a fixture scaffold", { timeout: testTimeoutMs }
     const root = project();
     const result = mex(root, ["--help"]);
     expect(result.status).toBe(0);
-    for (const command of ["check", "doctor", "note", "recall", "share"]) {
+    for (const command of ["check", "doctor", "note", "recall", "review", "learn"]) {
       expect(result.stdout).toContain(command);
     }
+    expect(result.stdout).not.toMatch(/^\s+share\b/mu);
   });
 });

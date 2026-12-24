@@ -50,7 +50,15 @@ function installV5Union(db: SqliteDatabase): void {
       SELECT * FROM base.${table} WHERE ${key} NOT IN (SELECT id FROM temp.v5_shadowed_${owners})`);
   }
   for (const table of CODE_TABLES) {
-    db.exec(`CREATE TEMP VIEW v5_${table} AS SELECT * FROM main.${table} UNION ALL SELECT * FROM base.${table}`);
+    // SQLite otherwise expands one UNION branch per combination of code
+    // lookups. Even a single edge joins five dictionaries. Keep the small
+    // vocabularies together for one statement without copying graph rows.
+    const union = `SELECT * FROM main.${table} UNION ALL SELECT * FROM base.${table}`;
+    // Names grow with the source. Also leave any unusually large dictionary
+    // on its original indexes. The probe reads at most 257 rows in total.
+    const small = table !== "unresolved_names" && !db.prepare(`SELECT 1 FROM (${union}) LIMIT 1 OFFSET 256`).get();
+    const rows = small ? `WITH codes AS MATERIALIZED (${union}) SELECT * FROM codes` : union;
+    db.exec(`CREATE TEMP VIEW v5_${table} AS ${rows}`);
   }
   layered.add(db);
 }

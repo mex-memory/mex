@@ -33,20 +33,53 @@ const SnapshotSchema = z.object({version:z.literal(1),checkout:z.string().max(40
 const CursorSchema = z.object({position:PositionSchema,manifest:sha,after:z.string().regex(/^mx_[a-z0-9]{6,64}$/u)}).strict();
 const comparePath = (a: {path:string},b: {path:string}) => Buffer.compare(Buffer.from(a.path),Buffer.from(b.path));
 const words = (text: string) => text.toLowerCase().match(/[a-z0-9]+/gu) ?? [];
+const codeNames = (text: string) => text.toLowerCase().match(/[a-z0-9]+(?:[-_][a-z0-9]+)*/gu) ?? [];
 const action = /^(?:replac(?:e|es|ed|ing)|migrat(?:e|es|ed|ing)|remov(?:e|es|ed|ing)|renam(?:e|es|ed|ing)|deprecat(?:e|es|ed|ing))$/u;
 const generic = new Set(["src", "lib", "index", "test", "tests", "use", "uses", "the", "with", "from", "must", "this", "that", "api", "json", "typescript"]);
 
+function specific(name: string): boolean {
+  return words(name).some(w => w.length >= 4 && !generic.has(w) && !action.test(w));
+}
+
+// Keep a complete identifier or path leaf. A shared parent directory alone
+// is weak evidence, but a package name can precede its source or tests.
+function namedSubjects(raw: string): string[] {
+  if (/\s/u.test(raw)) return codeNames(raw).filter(specific);
+  const parts = raw.split("/").filter(Boolean);
+  const leaf = parts.pop() ?? "";
+  return [...codeNames(leaf), ...parts.flatMap(codeNames).filter(n => n.includes("-"))].filter(specific);
+}
+
 /** Match a specific subject near an explicit change verb, never a substring. */
 export function titleChangesRule(entry: KnowledgeEntry, title: string): boolean {
-  const subjects = new Set([
-    ...(entry.mex.when ?? []).flatMap(t => words(t.pattern)),
-    ...entry.mex.checks.flatMap(c => "symbol" in c.target && typeof c.target.symbol === "string" ? words(c.target.symbol) : []),
-    ...entry.mex.checks.flatMap(c => "file" in c.target && typeof c.target.file === "string" ? words(c.target.file.split("/").at(-1)!.replace(/\.[^.]+$/u,"")) : []),
-    ...[...entry.mex.one_line.matchAll(/`([^`]+)`/gu)].flatMap(m=>words(m[1]!)),
-  ].filter(w => w.length >= 4 && !generic.has(w) && !action.test(w)));
-  const tokens = words(title.slice(0, 1024));
-  return tokens.some((token, i) => action.test(token) && !tokens.slice(Math.max(0, i - 2), i).some(w => ["not", "never", "without", "dont"].includes(w))
-    && tokens.slice(Math.max(0, i - 6), i + 7).some(w => subjects.has(w)));
+  const text = title.slice(0, 1024).replace(/\b[a-z]+n['’]t\b/giu, "not");
+  const tokens = words(text);
+  if (!tokens.some(token => action.test(token))) return false;
+  const subjects = [
+    ...(entry.mex.when ?? []).map(t => t.pattern),
+    ...entry.mex.checks.flatMap(c => "symbol" in c.target && typeof c.target.symbol === "string" ? [c.target.symbol] : []),
+    ...entry.mex.checks.flatMap(c => "file" in c.target && typeof c.target.file === "string" ? [c.target.file.replace(/\.[^./]+$/u, "")] : []),
+    ...[...entry.mex.one_line.matchAll(/`([^`]+)`/gu)].map(m => m[1]!),
+  ].flatMap(namedSubjects);
+  // A title can spell an identifier with words, underscores or hyphens.
+  const phrases = subjects.map(name => words(name).join(" "));
+  // Allow a complete short package name ("redis-v2" for "client-redis-v2")
+  // only at the position where it was actually used. A shared prefix or
+  // another package ending in the same word isn't enough.
+  const shortNames = new Set<number>();
+  let start = 0;
+  for (const name of codeNames(text)) {
+    if (specific(name) && subjects.some(s => s.endsWith("-" + name))) shortNames.add(start);
+    start += words(name).length;
+  }
+  return tokens.some((token, i) => {
+    if (!action.test(token) || tokens.slice(Math.max(0, i - 2), i).some(w => ["not", "never", "without", "dont"].includes(w))) return false;
+    const from = Math.max(0, i - 6);
+    const window = tokens.slice(from, i + 7);
+    if (window.some((_, j) => shortNames.has(from + j))) return true;
+    const nearby = " " + window.join(" ") + " ";
+    return phrases.some(name => nearby.includes(" " + name + " "));
+  });
 }
 
 function migration(checkout: string, entry: KnowledgeEntry, observations: CheckResult[], budget: { bytes: number; work: number; deadline: number; limited: boolean }): Pick<RuleSignal, "files" | "directories"> | undefined {

@@ -3,6 +3,7 @@ package capture
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/mex-memory/mex/native/internal/contract"
@@ -66,6 +67,35 @@ func TestPipelineExitRunnerSummaries(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			if got, _ := PipelineExit("npm test 2>&1 | tail -30", c.out, code(0)); exitText(got) != c.want {
 				t.Fatalf("want %s, got %s", c.want, exitText(got))
+			}
+		})
+	}
+}
+
+func TestSummaryPartsAttributeChecks(t *testing.T) {
+	cases := []struct {
+		name, command, output string
+		want                  []int
+	}{
+		{"script then a failing pipeline", "node edit.mjs; npm test 2>&1 | tail", "Tests  1 failed\n", []int{-2}},
+		{"script then a passing pipeline", "node edit.mjs; npm test 2>&1 | tail", "Tests  2 passed\n", []int{2}},
+		{"python module then a filter", "node edit.mjs; python -m pytest | tail", "==== 1 failed in 0.12s ====\n", []int{-2}},
+		{"a custom script is its own source", "./scripts/ci.sh | tail", "Tests  1 failed\n", []int{-1}},
+		{"two checks stay unknown", "npm test; npm run lint", "Tests  1 failed\n", nil},
+		{"a script beside a check stays unknown", "./scripts/ci.sh; npm test | tail", "Tests  1 failed\n", nil},
+		{"a discarded head could be the source", "# [command truncated]\nnpm test", "Tests  1 failed\n", nil},
+		{"distinct direct reporters", "go test ./...; pytest", "ok app/a 0.1s\nFAIL\n==== 2 passed in 0.12s ====\n", []int{-1, 2}},
+		{"distinct npm lifecycle blocks", "npm test; npm run lint", "> app@1.0.0 test\n> vitest\nTests  2 failed\n> app@1.0.0 lint\n> eslint .\n✖ 1 problem\n", []int{-1, -2}},
+		{"workspace and environment prefix", "CI=1 npm run -w packages/web test; npm --workspace=packages/web run lint", "> web@1.0.0 test\n> vitest\nTests  2 failed\n> web@1.0.0 lint\n> eslint .\n✖ 1 problem\n", []int{-1, -2}},
+		{"could be either repeated script", "npm test; npm test", "> app@1.0.0 test\n> vitest\nTests  1 failed\n", nil},
+		{"nested script repeats a later banner", "npm test; npm run lint", "> app@1.0.0 test\n> app@1.0.0 lint\nTests  1 failed\n> app@1.0.0 lint\n", nil},
+		{"background script may interleave", "npm test & npm run lint", "> app@1.0.0 test\nTests  1 failed\n", nil},
+		{"transformed pipeline summary is ambiguous", "npm test | npm run lint", "> app@1.0.0 test\nTests  1 failed\n", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := summaryParts(c.command, c.output); !slices.Equal(got, c.want) {
+				t.Fatalf("summaryParts = %v, want %v", got, c.want)
 			}
 		})
 	}

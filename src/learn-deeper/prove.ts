@@ -19,8 +19,8 @@ import { checkDirectiveHistory, checkPatterns, checkPinnedPatterns, type Pattern
 import type { GateContext } from "../knowledge/gate.js";
 import { sanitizeText } from "../knowledge/gates.js";
 import { references, type References } from "../knowledge/references.js";
-import { linterRuleEnabled } from "./linter-config.js";
-import { draftSupport, type DraftSupport } from "./draft-evidence.js";
+import { linterRule, type DisabledRule } from "./linter-config.js";
+import { draftSupport, localFix, type DraftSupport } from "./draft-evidence.js";
 import { command, type PinnedTree } from "./git.js";
 import { safePath, safeRaw } from "./harvest/evidence.js";
 import type { Candidate } from "./harvest/types.js";
@@ -65,7 +65,7 @@ export interface ProofResult {
   historyAdds?: number;
   notAlwaysFollowed: boolean;
   /** Trial: a lesson an existing linter rule enforces, proposed as "enable rule X". */
-  lint?: { config: string; rule: string };
+  lint?: { config: string; rule: string; disabled?: DisabledRule };
   /** The options a decision beat, each with why it lost (trial: decision alternatives). */
   alternatives: Array<{ option: string; reason: string }>;
   /** Why parts were removed; sent back in the one repair turn. */
@@ -79,6 +79,8 @@ interface PatternStage {
 }
 
 export interface ProofContext {
+  /** Reproduce the exact repair input of a job started before fixed-scope feedback. */
+  legacyRepair?: boolean;
   tree: PinnedTree;
   /** A staged copy of the pinned tree with a file index, for the native matcher's area check. */
   check: Pick<GateContext, "checkTree" | "checkIndex"> & { projectPath: string };
@@ -162,12 +164,13 @@ export function patternScopeCoverage(tree: Pick<PinnedTree, "paths">, scope: rea
   return { files, unread };
 }
 
-function unreadScopeFailure(unread: readonly string[]): string {
+function unreadScopeFailure(unread: readonly string[], legacyRepair = false): string {
   // Keep the repair input bounded and never copy a withheld path into it.
   const examples = unread.filter(safePath).slice(0, 8);
   const remaining = unread.length - examples.length;
   const list = [...examples.map(path => JSON.stringify(path)), ...(remaining ? [`${remaining} other`] : [])];
-  return `HEAD scope is unknown. Could not read ${unread.length} scoped ${unread.length === 1 ? "file" : "files"} (${list.join(", ")}). Narrow the scope around unread files or remove the pattern.`;
+  const instruction = legacyRepair ? "Narrow the scope around unread files or remove the pattern." : "Return when: [] for this rule.";
+  return `HEAD scope is unknown. Could not read ${unread.length} scoped ${unread.length === 1 ? "file" : "files"} (${list.join(", ")}). ${instruction}`;
 }
 
 /** The common folder of some paths, as a glob ("packages/api/**"), or undefined at the root. */
@@ -179,11 +182,15 @@ export function commonFolder(paths: readonly string[]): string | undefined {
   return common.length ? `${common.join("/")}/**` : undefined;
 }
 
-const PROCESS_WORDS = /\b(?:git|branch(?:es)?|commit(?: message)?s?|pull request|PR (?:title|description|text|body)|changelog|release(?: notes)?|version(?:ing| bump)?|tag|squash|rebase|merge|before pushing|push|CI|pipeline|sign[- ]off|DCO|semantic|conventional)\b/iu;
+const PROCESS_ARTIFACT = /\b(?:changelogs?|news (?:entry|fragment)s?|release[- ]notes|commit[- ]messages?|(?:pull[- ]requests?|PR)[- ](?:titles?|descriptions?|text|bod(?:y|ies)|templates?)|(?:target|release|default|stable|main|master|next|develop|trunk) branch(?:es)?|(?:version|release) bumps?|(?:CI|status) checks?|contributor licen[cs]e agreement|DCO sign[- ]off)\b/iu;
+const PROCESS_STEP = /\b(?:(?:on|for) (?:an? |the |each |every )?(?:pull[- ]requests?|PRs?)|(?:open(?:ing)?|submit(?:ting)?|fil(?:e|ing)|merg(?:e|ing)|review(?:ing)?) (?:an? |the |each |every )?(?:pull[- ]requests?|PRs?)|(?:cut(?:ting)?|tag(?:ging)?|publish(?:ing)?|prepar(?:e|ing)) (?:an? |the |each |every )?release|(?:git (?:commit|push|tag|rebase|merge)|(?:squash|rebase|sign) (?:your |the |all )?commits)|before (?:committing|pushing))\b/iu;
+const BRANCH_TARGET = /\b(?:target|land|send|merge|backport|submit|open)\b[^.!?]*?\b(?:[\w-]+\/[\w.-]+|v\d[\w.-]*)`? branch\b/iu;
+const CODE_ACTION = /^(?:(?:never|always|only|do not|don't) )?(?:parse|serialize|deserialize|encode|decode|render|cache|store)\b/iu;
 
-/** A process rule's label is confirmed by its words; otherwise it is routed as scoped prose. */
-export function processConfirmed(entry: Pick<WriterEntry, "claim" | "why">): boolean {
-  return PROCESS_WORDS.test(`${entry.claim} ${entry.why}`);
+/** Check the action itself for a contribution artifact or a recognizable workflow step. */
+export function processConfirmed({ claim }: Pick<WriterEntry, "claim" | "why">): boolean {
+  return statesAction(claim, "rule") && !CODE_ACTION.test(claim)
+    && (PROCESS_ARTIFACT.test(claim) || PROCESS_STEP.test(claim) || BRANCH_TARGET.test(claim));
 }
 
 function fixMarkers(snippet: string, before: string): string[] {
@@ -273,6 +280,22 @@ export function gitHistory(tree: PinnedTree) {
   undefined, PROOF_LIMITS.historyBytes, 20_000, true).catch(() => undefined);
 }
 
+export function citesRejection(source: string, option: string, reason: string): boolean {
+  const name = squash(option).toLowerCase();
+  const why = squash(reason).toLowerCase();
+  if (!name || !why) return false;
+  // The option must be the object of the decision. "We never rejected X"
+  // and "we rejected Y because X..." cannot support a restriction on X.
+  return squash(source).toLowerCase().split(/[.!?;](?=\s|$)/u).some(statement => {
+    const match = /^(?:(?:we|the team|the maintainers) (?:have |has )?)?(?:ruled out|decided against|rejected) (?:using )?(?:(?:an?|the) )?(.+)$/u.exec(statement.trim());
+    const rest = match?.[1]?.replace(/[\x60"']/gu, "");
+    if (!rest?.startsWith(name)) return false;
+    const causal = /^ (?:because|since) (.+)$/u.exec(rest.slice(name.length))?.[1];
+    if (!causal) return false;
+    return causal === why || causal.replace(/^(?:it|they|this) (?:(?:is|was|were|are) )?/u, "") === why;
+  });
+}
+
 /** Prove one writer entry against its cluster's evidence and today's tree. */
 export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, context: ProofContext): Promise<ProofResult> {
   const failures: string[] = [];
@@ -281,7 +304,7 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
   const result: ProofResult = { cluster, draft, pairs, claim: draft.claim, reasons: [], quotes: [], scope: [], when: [],
     notAlwaysFollowed: false, alternatives: [], failures };
   const drop = (why: string) => ({ ...result, dropped: why });
-  if (!statesAction(draft.claim, draft.kind)) {
+  if (!statesAction(draft.claim, draft.kind, true)) {
     failures.push("the claim states no action: say what an agent should do or avoid, in your own words");
     return drop("the claim states no action");
   }
@@ -300,7 +323,8 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
   if (backed.length < cluster.members.length) {
     const checked = draftSupport(backed.map(member => member.candidate), cluster.observations.filter(item => backing.has(item.id)), cluster.source, cluster.key);
     if (cluster.observations.length && !cluster.earlier && checked.pulls.length < 2
-      && !checked.observations.some(item => item.pull !== undefined && item.stated_as_rule && item.response !== "disputed")) {
+      && !checked.observations.some(item => item.pull !== undefined && item.stated_as_rule && item.response !== "disputed")
+      && !(draft.route === "pitfall" && !checked.pulls.length && backed.some(({ candidate }) => localFix(candidate)))) {
       return drop("the checked quotes no longer supply enough support");
     }
     result.cluster = { ...cluster, ...checked };
@@ -337,7 +361,7 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
   const proofPairs = pairs.map((pair, at) => ({ pair, at })).filter(({ pair }) => backing.has(pair.member));
   const coverage = wanted.some(item => item.type === stop) && context.check.checkTree && context.check.checkIndex
     ? patternScopeCoverage(context.tree, result.scope, context.patternStage) : undefined;
-  if (coverage?.unread.length) failures.push(unreadScopeFailure(coverage.unread));
+  if (coverage?.unread.length) failures.push(unreadScopeFailure(coverage.unread, context.legacyRepair));
   const run = context.patterns ?? checkPatterns;
   const pinned = context.pinnedPatterns;
   const directives = new Set<string>();
@@ -352,11 +376,13 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
         return [];
       }
       if (item.type === stop && item.match === "structural" && !exactScope) {
-        failures.push(label + " needs exact files so its count can be checked again");
+        failures.push(label + (context.legacyRepair ? " needs exact files so its count can be checked again"
+          : " needs exact files for a structural check. Use a literal within the fixed scope or return when: []."));
         return [];
       }
       if (item.type === stop && item.match === "structural" && pinned && area && area.blobs.length > pinned.structuralFiles) {
-        failures.push(label + " needs fewer exact files so its count can be checked again");
+        failures.push(label + (context.legacyRepair ? " needs fewer exact files so its count can be checked again"
+          : " exceeds the structural check limit. Use a literal within the fixed scope or return when: []."));
         return [];
       }
       if (!example?.flag || !example.ok) {
@@ -393,12 +419,14 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
         continue;
       }
       if (item.type !== "required" && coverage && contrast.some(verdict => verdict.files !== coverage.files)) {
-        failures.push(label + " could not be checked in all " + coverage.files + " scoped files at HEAD. Narrow the scope.");
+        failures.push(label + " could not be checked in all " + coverage.files + " scoped files at HEAD. "
+          + (context.legacyRepair ? "Narrow the scope." : "Return when: [] for this rule."));
         continue;
       }
       const common = contrast.find(verdict => verdict.common);
       if (common) {
-        failures.push(label + " is " + common.reason + ". Narrow the scope or remove this pattern.");
+        failures.push(label + " is " + common.reason + ". " + (context.legacyRepair ? "Narrow the scope or remove this pattern."
+          : "Use a more specific pattern within the fixed scope or return when: []."));
         continue;
       }
       const fixPair = draft.fix?.pair;
@@ -471,9 +499,11 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
     const config = await context.tree.read(draft.lint.config);
     if (config === undefined) failures.push(`the linter config ${draft.lint.config} isn't in the repo`);
     else {
-      const enabled = linterRuleEnabled(config, draft.lint.rule);
-      if (enabled === true) return drop(`the linter config already names ${draft.lint.rule}`);
-      if (enabled === false) result.lint = draft.lint;
+      const setting = linterRule(config, draft.lint.rule);
+      if (setting?.enabled) return drop(`the linter config already names ${draft.lint.rule}`);
+      if (setting && (!setting.disabled || /\.jsonc?$/iu.test(draft.lint.config))) {
+        result.lint = setting.disabled ? { ...draft.lint, disabled: setting.disabled } : draft.lint;
+      }
     }
   }
   // An untested alternative may explain a decision. Only an ordinary
@@ -481,10 +511,7 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
   for (const alternative of draft.alternatives ?? []) {
     if ((draft.route === "decision" || draft.route === "ruled-out") &&
         [...members.values()].some(candidate => [candidate.text, candidate.prText ?? ""].some(source =>
-          squash(source).toLowerCase().split(/[.!?;](?=\s|$)/u).some(statement =>
-            /\b(?:ruled out|decided against|rejected)\b/u.test(statement) &&
-            statement.includes(squash(alternative.option).toLowerCase()) &&
-            statement.includes(squash(alternative.reason).toLowerCase()))))) {
+          citesRejection(source, alternative.option, alternative.reason)))) {
       result.alternatives.push({ option: alternative.option, reason: alternative.reason });
     }
   }

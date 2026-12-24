@@ -56,7 +56,10 @@ Evidence is person, docs, review, ci, mined or observed.
 `one_line` is the complete claim in one line, never an automatic truncation.
 `when` optionally contains `{type, match, pattern}` items: type is anti,
 required, rejected or creates; match is literal or structural. Optional
-`companions` are entry IDs. Unknown metadata is refused.
+`companions` are entry IDs. Optional `practice` records whether a learned
+process rule is followed in the team's recent merged pull requests. It is not
+a checkout verdict. An invalid practice record is refused with the entry.
+Unknown metadata is refused.
 
 Status is active, proposed or retired. A proposed entry was written by an agent
 and isn't in force yet: it is never delivered as accepted knowledge, never

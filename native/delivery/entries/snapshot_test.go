@@ -208,6 +208,35 @@ func TestCodecKeepsRetrievalAidsAndCommitAnchor(t *testing.T) {
 	}
 }
 
+func TestCodecKeepsWidenedRecentDecisionQuotesOnlyWithinLimit(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("testdata", "learn-deeper", "practice.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const original = `"quote": "Target the development branch."`
+	quote := strings.TrimSpace(strings.Repeat("word ", 79)) + " words"
+	recent := strings.Replace(string(data), `"kind": "rule"`, `"kind": "decision"`, 1)
+	for _, tc := range []struct {
+		name, body, q string
+		accept        bool
+	}{
+		{"recent at limit", recent, quote, true},
+		{"recent over limit", recent, quote + ".", false},
+		{"ordinary learned rule", string(data), quote, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			quoted := fmt.Sprintf(`"quote": %q, "label": "Recent decision. Branching"`, tc.q)
+			e, err := Parse([]byte(strings.Replace(tc.body, original, quoted, 1)))
+			if tc.accept && (err != nil || e.Source.Quote != tc.q) {
+				t.Fatalf("lost a bounded recent quote: %v", err)
+			}
+			if !tc.accept && err == nil {
+				t.Fatal("accepted an oversized quote")
+			}
+		})
+	}
+}
+
 func TestProposedEntriesNeedTheInForceMirror(t *testing.T) {
 	root, home, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	notes := filepath.Join(home, "projects", "project", "notes")
@@ -300,6 +329,8 @@ func TestConfigLabelsGolden(t *testing.T) {
 		ID         string `json:"id"`
 		SourceType string `json:"source_type"`
 		Ref        string `json:"ref"`
+		Producer   string `json:"producer"`
+		Label      string `json:"label"`
 		Evidence   string `json:"evidence"`
 		Level      string `json:"level"`
 		Expected   string `json:"expected"`
@@ -308,7 +339,7 @@ func TestConfigLabelsGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range cases {
-		e := &Entry{ID: tc.ID, Created: "2026-11-15", Source: Source{Type: tc.SourceType, Ref: tc.Ref}, Evidence: tc.Evidence}
+		e := &Entry{ID: tc.ID, Created: "2026-11-15", Source: Source{Type: tc.SourceType, Ref: tc.Ref, Producer: tc.Producer, Label: tc.Label}, Evidence: tc.Evidence}
 		if got := Label(e, tc.Level); got != tc.Expected {
 			t.Fatalf("%s %s: got %q, want %q", tc.Level, tc.Ref, got, tc.Expected)
 		}

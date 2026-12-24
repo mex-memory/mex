@@ -13,7 +13,13 @@ function fixture(register = true) {
   mkdirSync(project);
   if (register) openRecord({ home, projectPath: project, isNetwork: () => false }).close();
   const env = { ...process.env, MEX_HOME: base, HOME: base, USERPROFILE: base, MEX_TELEMETRY: "0", MEX_BACKGROUND: "0", MEX_INSTALL_AUTO: "0" };
-  return { base, project, home, env, run: (...args: string[]) => execFileSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: "utf8", timeout: 15_000 }) };
+  // Doctor exits 1 when it lists a problem; these checks read its status lines either way.
+  const doctor = () => {
+    const result = spawnSync(process.execPath, [cli, "doctor"], { cwd: project, env, encoding: "utf8", timeout: 15_000 });
+    expect([0, 1], result.stderr).toContain(result.status);
+    return result.stdout;
+  };
+  return { base, project, home, env, doctor, run: (...args: string[]) => execFileSync(process.execPath, [cli, ...args], { cwd: project, env, encoding: "utf8", timeout: 15_000 }) };
 }
 
 describe("off/on CLI", () => {
@@ -44,9 +50,9 @@ describe("off/on CLI", () => {
     const invalid = spawnSync(process.execPath, [cli, "config", "set", "unknown.fixture", "on"], { cwd: f.project, env: f.env, encoding: "utf8" });
     expect(invalid.status).toBe(1);
     expect(invalid.stderr).toContain("Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output");
-    expect(f.run("status")).toContain("Output levers off; turn on: mex config set levers.output on");
+    expect(f.doctor()).toContain("Output levers off; turn on: mex config set levers.output on");
     expect(f.run("config", "set", "levers.output", "on")).toContain("Output levers on.");
-    expect(f.run("status")).toContain("Output levers on");
+    expect(f.doctor()).toContain("Output levers on");
     expect(f.run("config", "set", "levers.output", "off")).toContain("Output levers off.");
   });
   it("keeps global, repo and capture switches independent across processes", () => {

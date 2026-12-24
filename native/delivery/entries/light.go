@@ -23,7 +23,7 @@ import (
 // listing already carries. Text and checks are loaded with Load only when a
 // moment has found a candidate.
 
-const lightVersion = 5
+const lightVersion = 8
 
 type lightFile struct {
 	Version int    `json:"version"`
@@ -227,6 +227,11 @@ func encodeLight(lf lightFile) []byte {
 		w.String(it.Hash)
 		w.Bool(it.Generated)
 		w.Bool(it.NeedsHintGate)
+		present := e.Practice != nil || it.HasPractice
+		w.Bool(present)
+		if present {
+			w.Bool(it.OnlyUncheckedPractice())
+		}
 		w.String(e.ID)
 		w.String(e.Kind)
 		w.Strings(e.Scope)
@@ -268,7 +273,10 @@ func decodeLight(b []byte) (lightFile, error) {
 	n := r.Count(maxLightItems)
 	lf.Items = make([]Item, 0, n)
 	for i := 0; i < n && r.Err() == nil; i++ {
-		it := Item{Level: r.String(), Path: r.String(), Hash: r.String(), Generated: r.Bool(), NeedsHintGate: r.Bool()}
+		it := Item{Level: r.String(), Path: r.String(), Hash: r.String(), Generated: r.Bool(), NeedsHintGate: r.Bool(), HasPractice: r.Bool()}
+		if it.HasPractice {
+			it.uncheckedOnly = r.Bool()
+		}
 		e := &Entry{ID: r.String(), Kind: r.String(), Scope: r.Strings(maxList)}
 		e.Source = Source{Type: r.String(), Ref: r.String(), Label: r.String(), Producer: r.String()}
 		e.Evidence, e.OneLine = r.String(), r.String()

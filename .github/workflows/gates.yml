@@ -98,7 +98,7 @@ jobs:
         shell: bash
         env:
           CGO_ENABLED: '0'
-        run: go build -trimpath -o "bin/mex-hook$([ "$RUNNER_OS" = Windows ] && echo .exe)" ./cmd/mex-hook
+        run: go build -trimpath -o ".scratch/mex-hook$([ "$RUNNER_OS" = Windows ] && echo .exe)" ./cmd/mex-hook
       - name: Bundle overlay replay
         if: inputs.release == 'final'
         shell: bash
@@ -116,6 +116,9 @@ jobs:
       - name: Run release gates
         env:
           MEX_GATE_CACHE: ${{ runner.temp }}/mex-gate-cache
+          # Relative to the repository root; graph.mjs resolves it there.
+          # Keep this off the job env so other adapters keep their own hooks.
+          MEX_HOOK_BINARY: "native/.scratch/mex-hook${{ runner.os == 'Windows' && '.exe' || '' }}"
         run: npm run gates -- --report test-results/gates/${{ runner.os }}.json
       - name: Upload sanitized gate report
         if: always()

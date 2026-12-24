@@ -4,11 +4,11 @@ import { ruleFormat } from "../../knowledge/rule-files.js";
 import type { PinnedTree } from "../git.js";
 import { promptEstimate, quoteCeiling } from "../plan.js";
 import { maintainerLine, packMore, packUnits, prUnits, renderUnits, unitKey, type OpenPack, type PRUnit } from "../pr-units.js";
-import { triagePrompt } from "../triage.js";
+import { triageParts } from "../triage.js";
 import type { Candidate, CandidateCounts, HarvestEvidenceSize, HarvestOptions } from "./types.js";
 
-// The request budget bounds forge work independently. This is a total projected
-// token bound, with no share reserved for or charged against a source kind.
+// Weekly walks and older plans still use the projected token allowance.
+// Forge requests have their own budget, including on unlimited backfills.
 export const DEFAULT_HARVEST_BUDGET = 960_000;
 export const BYTES_PER_TOKEN = 3.6;
 export const WRITER_CHAR_LIMIT = 90_000;
@@ -56,8 +56,10 @@ function agentInstructionFiles(paths: Iterable<string>): number {
   return count;
 }
 
-// The version 24 layout is the basis of the existing harvest limit.
-const TRIAGE_HEADER_DELTA = Buffer.byteLength(triagePrompt([], 22)) - Buffer.byteLength(triagePrompt([], 24));
+// Version 24 is the layout the harvest limit was calibrated against. Its header
+// includes the code-sharing note. The live text-only prompt no longer carries the
+// hunk bytes this saving is subtracted from, so the note has to be counted here.
+const TRIAGE_HEADER_DELTA = Buffer.byteLength(triageParts([], 22, true).fixed) - Buffer.byteLength(triageParts([], 24, true).fixed);
 
 function measureBatch(batch: readonly PRUnit[]) {
   const legacy = renderUnits(batch).text;
@@ -101,7 +103,7 @@ export function censusFor(candidates: readonly Candidate[], tree: Pick<PinnedTre
     docBatches: packDocumentSources(docs).length };
 }
 
-/** The deferred offer replaces this quote with the fixed budget, so the tree is not scanned. */
+/** Deferred offers use a placeholder census until the job reads the review inventory. */
 export function emptyCensus(): Census {
   return { candidates: {}, documentBytes: 0, ruleWords: 0, ruleWordsPerKiB: 0, decisions: 0, agentFiles: 0,
     prUnits: 0, units: 0, triageBatches: 0, triageCharacters: 0, triagePromptBytesSaved: 0, triageFileBytesSaved: 0, docBatches: 0 };

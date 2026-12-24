@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"modernc.org/sqlite"
 )
 
 // Epoch is the single budget and presence boundary for one agent's context.
@@ -38,6 +40,8 @@ type DeliveryCandidate struct {
 	Detail, Parent                             string
 	Title, Kind, Level                         string
 	EntryHash, CorrectionFor                   string
+	RulePath                                   string
+	RuleEditKey                                string
 	Tokens                                     int
 	Reserved, Exempt                           bool
 	// Correction marks a short note that an entry given earlier in this
@@ -63,6 +67,11 @@ type DeliveryRequest struct {
 	Session      Session
 	AgentID      string
 	Branch, Head string
+	// Profile is populated only for a real session start.
+	Profile *SessionProfile
+	// MeasureActivity returns the elapsed hook duration for the first
+	// delivery transaction in a file open or edit, or zero otherwise.
+	MeasureActivity func() time.Duration
 	// Empty reason keeps the current epoch. Resume likewise never advances it.
 	Reason string
 	// CompactSignal is 1 for SessionStart and 2 for PostCompact. Different
@@ -84,6 +93,7 @@ type DeliveryRequest struct {
 	SurfaceMode   func(string) string
 	Offline       bool // saved sessions cannot change a gate
 	Notify        bool // only when the adapter can show a person-facing line
+	DeferNotice   bool // the hook acknowledges these through its outbox
 	Conflicts     []DeliveryConflict
 	Similar       func(DeliveryCandidate, []GivenRow) string
 	// OnceEntry makes the whole batch conditional on its epoch marker being
@@ -100,6 +110,26 @@ type DeliveryResult struct {
 	Epoch    Epoch
 	Receipts []Receipt
 	Notices  []string
+}
+
+// ErrOncePresent accompanies a failed transaction when its once-only marker
+// was already committed. It can suppress an unrecorded fallback, never
+// authorize new receipts, notifications or a successful commit.
+var ErrOncePresent = errors.New("delivery marker already present")
+
+// If the writer is busy before admission, a WAL reader can still see the
+// previous marker. Use only the time left on this operation. A failed read
+// or a different project, checkout, agent or epoch is not proof.
+func priorMarker(ctx context.Context, conn *sql.Conn, req DeliveryRequest) bool {
+	var found bool
+	err := conn.QueryRowContext(ctx, `SELECT EXISTS(
+ SELECT 1 FROM deliveries d JOIN sessions s ON s.session_id=d.session_id
+ WHERE d.session_id=? AND d.agent_id=? AND d.project_id=? AND d.checkout=? AND s.agent=?
+ AND d.entry_id=? AND d.action IN ('given','replaced','shadow') AND d.moment<>'correction'
+ AND d.epoch=(SELECT max(epoch) FROM epochs WHERE session_id=? AND agent_id=?))`,
+		req.Session.SessionID, req.AgentID, req.Session.ProjectID, req.Session.Checkout, req.Session.Agent, req.OnceEntry,
+		req.Session.SessionID, req.AgentID).Scan(&found)
+	return err == nil && found
 }
 
 // CheckAndMark commits the lifecycle, aliases, dedupe, admission, receipts and
@@ -169,6 +199,7 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	if req.Now.IsZero() {
 		req.Now = time.Now()
 	}
+	hooks.prepareSurfaceHint(req)
 	ctx, cancel := context.WithTimeout(context.Background(), hooks.budget.writer)
 	defer cancel()
 	conn, err := hooks.db.Conn(ctx)
@@ -176,6 +207,19 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 		return result, err
 	}
 	defer conn.Close()
+	var checkedOnce, duplicate bool
+	if req.OnceEntry != "" && (req.Reason == "" || req.Reason == "startup") {
+		defer func() {
+			if err == nil || !Unavailable(err) {
+				return
+			}
+			// After admission only the pre-insert snapshot is evidence.
+			// A late commit could otherwise hide our own first brief.
+			if duplicate || !checkedOnce && ctx.Err() == nil && priorMarker(ctx, conn, req) {
+				err = fmt.Errorf("%w: %w", err, ErrOncePresent)
+			}
+		}()
+	}
 	// A commit must not also checkpoint the WAL inside the delivery deadline.
 	// SQLite still checkpoints on the last connection's close, after this
 	// transaction. This connection-local setting changes neither WAL nor sync
@@ -268,6 +312,7 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	if err != nil {
 		return result, err
 	}
+	stored := e
 	if len(req.SurfaceTools) > 0 || req.EndEpoch {
 		if err = settleSurfaceWindows(ctx, conn, req, &e, req.EndEpoch); err != nil {
 			return result, err
@@ -305,12 +350,13 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	if req.FailedCommand != "" {
 		e.LastFailure = req.FailedCommand
 	}
-	if len(req.Commands) > 0 {
+	if len(req.Commands) > 0 && e.LastFailure != stored.LastFailure {
 		_, err = conn.ExecContext(ctx, `UPDATE epochs SET last_failure=? WHERE session_id=? AND agent_id=? AND epoch=?`,
 			e.LastFailure, req.Session.SessionID, req.AgentID, e.Number)
 		if err != nil {
 			return result, err
 		}
+		stored.LastFailure = e.LastFailure
 	}
 	e.Closed = req.EndEpoch
 	if err = observeProbes(ctx, conn, req, e.Number, stamp); err != nil {
@@ -414,16 +460,29 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	if err != nil {
 		return result, err
 	}
+	checkedOnce = true
+	// The controller settles pending surface tools and records per-checkout
+	// observations (including shell commands with an unchanged intent) separately.
+	observing := req.Reason == "" && (len(req.SurfaceTools) > 0 || req.Intent != "")
+	// Starts without a brief also have no receipt to prove a late commit.
+	// Decide before duplicate suppression: a previous marker cannot prove
+	// this transaction, and a failed start skips ledger context accounting.
+	emptyStart := (req.Reason == "startup" || req.Reason == "resume") && req.OnceEntry == ""
+	watchCommit := (observing || emptyStart) && len(req.Candidates) == 0 && !req.EndEpoch
+	duplicate = req.OnceEntry != "" && present[req.OnceEntry]
+	if duplicate {
+		req.Candidates = nil
+	}
 	newID := hooks.newID
 	if newID == nil {
 		newID = receiptID
 	}
-	block, err := newID()
-	if err != nil {
-		return result, err
-	}
-	if req.OnceEntry != "" && present[req.OnceEntry] {
-		req.Candidates = nil
+	var block string
+	if len(req.Candidates) > 0 {
+		block, err = newID()
+		if err != nil {
+			return result, err
+		}
 	}
 	familyCost := map[string]int{}
 	for _, c := range req.Candidates {
@@ -440,6 +499,13 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 		}
 	}
 	approved := map[string]bool{}
+	// The writer lock covers this whole batch. Gates are evaluated only
+	// after admission, so a surface needs one lookup even if many entries
+	// use it. Per-entry modes and receipts remain independent.
+	gates := map[string]string{}
+	var windows surfaceWindowBatch
+	var delivered int
+	var ruleCursor *int64
 	for _, c := range req.Candidates {
 		if c.Surface == "" {
 			c.Surface = SurfaceForMoment(c.Moment)
@@ -453,13 +519,17 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 		if c.Mode == "" {
 			c.Mode = SurfaceDefault(c.Surface)
 		}
-		if _, err = conn.ExecContext(ctx, `INSERT OR IGNORE INTO surface_gates(project_id,surface,minimum_avoided_delta,minimum_cost_sessions,no_harm_rise) VALUES(?,?,?,?,?)`, req.Session.ProjectID, c.Surface, SurfaceKeepRule(c.Surface).AvoidedDelta, SurfaceKeepRule(c.Surface).CostSessions, SurfaceKeepRule(c.Surface).NoHarmRise); err != nil {
-			return result, err
-		}
-		var gateState string
-		gateErr := conn.QueryRowContext(ctx, `SELECT state FROM surface_gates WHERE project_id=? AND surface=?`, req.Session.ProjectID, c.Surface).Scan(&gateState)
-		if gateErr != nil && !errors.Is(gateErr, sql.ErrNoRows) {
-			return result, gateErr
+		gateState, seen := gates[c.Surface]
+		if !seen {
+			rule := SurfaceKeepRule(c.Surface)
+			if _, err = conn.ExecContext(ctx, `INSERT OR IGNORE INTO surface_gates(project_id,surface,minimum_avoided_delta,minimum_cost_sessions,no_harm_rise) VALUES(?,?,?,?,?)`, req.Session.ProjectID, c.Surface, rule.AvoidedDelta, rule.CostSessions, rule.NoHarmRise); err != nil {
+				return result, err
+			}
+			gateErr := conn.QueryRowContext(ctx, `SELECT state FROM surface_gates WHERE project_id=? AND surface=?`, req.Session.ProjectID, c.Surface).Scan(&gateState)
+			if gateErr != nil && !errors.Is(gateErr, sql.ErrNoRows) {
+				return result, gateErr
+			}
+			gates[c.Surface] = gateState
 		}
 		if c.Mode == "off" || gateState == "off" {
 			continue
@@ -602,7 +672,28 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 		if sends && c.Action != "shadow" && c.EntryHash != "" && len(c.EntryHash) <= 80 && len(req.Branch) <= 512 && len(req.Head) <= 64 {
 			var verdict, inputs string
 			_ = conn.QueryRowContext(ctx, "SELECT verdict,inputs_hash FROM verdicts WHERE project_id=? AND checkout=? AND entry_id=?", req.Session.ProjectID, req.Session.Checkout, c.EntryID).Scan(&verdict, &inputs)
-			data, _ := json.Marshal(AdviceContext{Version: 1, Branch: req.Branch, Head: req.Head, EntryHash: c.EntryHash, Verdict: verdict, InputsHash: inputs})
+			detail := AdviceContext{Version: 1, Branch: req.Branch, Head: req.Head, EntryHash: c.EntryHash, Verdict: verdict, InputsHash: inputs}
+			if c.RulePath != "" && len(c.RulePath) <= 384 {
+				// This batch holds the writer lock and never appends to the
+				// journal. Reuse the first successful read until commit.
+				if ruleCursor == nil {
+					var cursor int64
+					if err := conn.QueryRowContext(ctx, "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='journal'),0)").Scan(&cursor); err == nil {
+						ruleCursor = &cursor
+					}
+				}
+				if ruleCursor != nil {
+					detail.RulePath, detail.RuleCursor = c.RulePath, ruleCursor
+				}
+			}
+			data, _ := json.Marshal(detail)
+			c.Detail = string(data)
+		} else if c.Moment == "bump" && c.Action == "control" && c.Detail == "override" && ruleEditKey(c.RuleEditKey) {
+			data, _ := json.Marshal(struct {
+				EntryHash string `json:"entry_hash"`
+				Path      string `json:"rule_path"`
+				Key       string `json:"rule_edit_key"`
+			}{c.EntryHash, c.RulePath, c.RuleEditKey})
 			c.Detail = string(data)
 		}
 		_, err = conn.ExecContext(ctx, `INSERT INTO deliveries(id,session_id,agent_id,epoch,ts,moment,entry_id,form,tokens,action,content_hash,block_id,project_id,checkout,detail,title,kind,level,surface,lane) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, receipt, req.Session.SessionID, req.AgentID, e.Number, stamp, c.Moment, c.EntryID, c.Form, c.Tokens, c.Action, c.ContentHash, block, req.Session.ProjectID, req.Session.Checkout, c.Detail, c.Title, c.Kind, c.Level, c.Surface, c.Lane)
@@ -610,7 +701,7 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 			return result, err
 		}
 		result.Receipts = append(result.Receipts, Receipt{c, receipt, block})
-		if err = addSurfaceWindow(ctx, conn, req, e, Receipt{c, receipt, block}); err != nil {
+		if err = windows.add(ctx, conn, req, e, Receipt{c, receipt, block}); err != nil {
 			return result, err
 		}
 		if c.Correction {
@@ -623,10 +714,7 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 			usedLanes[c.Lane] += c.Tokens
 			approved[c.EntryID] = true
 			if c.Action != "shadow" {
-				err = probeCounter(ctx, conn, stamp[:10], req.Session.Agent, "delivered")
-			}
-			if err != nil {
-				return result, err
+				delivered++
 			}
 			for _, oldID := range blockedIDs[id] {
 				if err = deliveredLater(ctx, conn, req, e.Number, oldID, stamp); err != nil {
@@ -643,6 +731,12 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 			}
 		}
 	}
+	if err = windows.flush(ctx, conn, req); err != nil {
+		return result, err
+	}
+	if err = probeCounter(ctx, conn, stamp[:10], req.Session.Agent, "delivered", delivered); err != nil {
+		return result, err
+	}
 	for _, c := range req.Conflicts {
 		if present[c.Winner] {
 			if _, err = conn.ExecContext(ctx, `INSERT OR IGNORE INTO delivery_conflicts VALUES(?,?,?,?,?,?,?,?)`, req.Session.SessionID, req.AgentID, e.Number, req.Session.ProjectID, req.Session.Checkout, c.Winner, c.Loser, c.Reason); err != nil {
@@ -654,11 +748,25 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 		if err = countClosedProbes(ctx, conn, req, e.Number); err != nil {
 			return result, err
 		}
+		// Only an agent session's end bounds the edits a learned rule is
+		// judged on; a CLI recall closes a bookkeeping session of its own.
+		if req.AgentID == "" && req.Session.Agent != "cli" {
+			if _, err = conn.ExecContext(ctx, `INSERT INTO rule_use_ends VALUES(?,?)
+ ON CONFLICT(session_id) DO UPDATE SET ended_at=excluded.ended_at
+ WHERE rtrim(ended_at,'Z')<rtrim(excluded.ended_at,'Z')`, req.Session.SessionID, stamp); err != nil {
+				return result, err
+			}
+		}
 	}
 	e.AdmittedTokens = e.TokensSent + e.ReservedTokens
-	_, err = conn.ExecContext(ctx, `UPDATE epochs SET tokens_sent=?,reserved_tokens=?,intent=?,closed=?,tool_calls=?,candidate_tokens=?,admitted_tokens=?,budget_held=? WHERE session_id=? AND agent_id=? AND epoch=?`, e.TokensSent, e.ReservedTokens, e.Intent, e.Closed, e.ToolCalls, e.CandidateTokens, e.AdmittedTokens, e.BudgetHeld, req.Session.SessionID, req.AgentID, e.Number)
-	if err != nil {
-		return result, err
+	// SessionTokens is computed across epochs, never stored on this row.
+	// A repeated start still handles pending notices and retention below.
+	stored.SessionTokens = e.SessionTokens
+	if stored != e {
+		_, err = conn.ExecContext(ctx, `UPDATE epochs SET tokens_sent=?,reserved_tokens=?,intent=?,closed=?,tool_calls=?,candidate_tokens=?,admitted_tokens=?,budget_held=? WHERE session_id=? AND agent_id=? AND epoch=?`, e.TokensSent, e.ReservedTokens, e.Intent, e.Closed, e.ToolCalls, e.CandidateTokens, e.AdmittedTokens, e.BudgetHeld, req.Session.SessionID, req.AgentID, e.Number)
+		if err != nil {
+			return result, err
+		}
 	}
 	if req.Reason == "startup" || req.Reason == "clear" {
 		if err = pruneDelivery(ctx, conn, req.Now.Add(-30*24*time.Hour).UTC().Format(time.RFC3339Nano), req.KeepSession); err != nil {
@@ -674,7 +782,7 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	}
 	next("record-surface-gates")
 	if req.Notify && !req.Offline {
-		result.Notices, err = claimSurfaceNotices(ctx, conn, req.Session.ProjectID)
+		result.Notices, err = claimSurfaceNotices(ctx, conn, req.Session.ProjectID, req.DeferNotice)
 		if err != nil {
 			return result, err
 		}
@@ -703,8 +811,27 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	committed := false
 	defer func() { cleanupHint(committed) }()
 	next("record-commit")
-	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
-		return DeliveryResult{}, err
+	if req.Profile != nil || req.MeasureActivity != nil {
+		recordActivity(ctx, conn, req, stamp)
+	}
+	observation, err := commitDelivery(ctx, conn, watchCommit)
+	if err != nil {
+		// Never retry an ambiguous write. Trace only the outcome, without
+		// exposing receipt IDs, session details or any observation content.
+		confirmed := confirmedDelivery(conn, result.Receipts, observation, err)
+		if hooks.Trace != nil && errors.Is(err, context.DeadlineExceeded) {
+			switch {
+			case confirmed:
+				hooks.Trace("commit-confirmed", 0)
+			case len(result.Receipts) == 0:
+				hooks.Trace("commit-no-receipts", 0)
+			default:
+				hooks.Trace("commit-unconfirmed", 0)
+			}
+		}
+		if !confirmed {
+			return DeliveryResult{}, err
+		}
 	}
 	committed = true
 	hooks.noteAnchorHints(req, result.Receipts)
@@ -713,6 +840,64 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	}
 	result.Epoch = e
 	return result, nil
+}
+
+// Observations can update shared rows or leave them unchanged. Another writer
+// can produce the same count or intent, so watch COMMIT on the pinned connection.
+// These callbacks are synchronous and owned exclusively by this private
+// database. A driver without callbacks leaves both flags false.
+type observationCommit struct{ started, rolledBack bool }
+
+func commitDelivery(ctx context.Context, conn *sql.Conn, watchCommit bool) (observationCommit, error) {
+	var o observationCommit
+	if watchCommit {
+		if err := conn.Raw(func(raw any) error {
+			if h, ok := raw.(sqlite.HookRegisterer); ok {
+				h.RegisterCommitHook(func() int32 { o.started = true; return 0 })
+				h.RegisterRollbackHook(func() { o.rolledBack = true })
+			}
+			return nil
+		}); err != nil {
+			return o, err
+		}
+		defer conn.Raw(func(raw any) error {
+			if h, ok := raw.(sqlite.HookRegisterer); ok {
+				h.RegisterCommitHook(nil)
+				h.RegisterRollbackHook(nil)
+			}
+			return nil
+		})
+	}
+	_, err := conn.ExecContext(ctx, "COMMIT")
+	return o, err
+}
+
+// SQLite may finish COMMIT just as the driver observes the writer deadline.
+// Never retry a write here. A fresh read transaction can only start if the
+// previous transaction ended, so it cannot see our own uncommitted inserts.
+// One newly inserted receipt and its random block ID prove the atomic batch.
+// Without a receipt, SQLite must have entered the commit hook, ended the
+// transaction and never called its rollback hook (including on commit failure).
+func confirmedDelivery(conn *sql.Conn, receipts []Receipt, observation observationCommit, commitErr error) bool {
+	if !errors.Is(commitErr, context.DeadlineExceeded) {
+		return false
+	}
+	if len(receipts) == 0 && (!observation.started || observation.rolledBack) {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
+	defer cancel()
+	if _, err := conn.ExecContext(ctx, "BEGIN DEFERRED"); err != nil {
+		return false
+	}
+	defer conn.ExecContext(context.Background(), "ROLLBACK")
+	if len(receipts) == 0 {
+		return true
+	}
+	r := receipts[0]
+	var found bool
+	err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=? AND block_id=?)", r.ID, r.BlockID).Scan(&found)
+	return err == nil && found
 }
 
 func receiptID() (string, error) {

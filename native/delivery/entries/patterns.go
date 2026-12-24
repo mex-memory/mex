@@ -46,7 +46,9 @@ func newPatterns(items []Item) *Patterns {
 			continue
 		}
 		for _, w := range it.Entry.When {
-			if w.Match != "literal" || strings.TrimSpace(w.Pattern) == "" {
+			// A required-file glob is not code. Scanning every edit for it would
+			// spend hook time and could match the glob text itself.
+			if w.Type == "file" || w.Match != "literal" || strings.TrimSpace(w.Pattern) == "" {
 				continue
 			}
 			id, ok := index[w.Pattern]

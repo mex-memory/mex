@@ -1,6 +1,6 @@
 import { cliEntryPath } from "../hooks/shim/launcher.js";
 import type { RecordWriter } from "./index.js";
-import { ownerPid } from "./jobs.js";
+import { ownerPid } from "./owner.js";
 import { commandMatchesHome, commandProgramName, endProcessTree, identifyProcess, listProcessCommands, type ProcessIdentity, type ProcessList } from "./process-identity.js";
 
 export type { ProcessIdentity } from "./process-identity.js";

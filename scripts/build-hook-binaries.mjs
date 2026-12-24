@@ -61,7 +61,7 @@ function dependencyNotices(env) {
     if (revision) modules.set(name, { revision, directory: parts.join("|") });
   }
   const goroot = execFileSync("go", ["env", "GOROOT"], { cwd, env, encoding: "utf8" }).trim();
-  const notices = ["MEX hook dependency notices", "Upstream inventories may also describe components that are not linked.", "Go standard library", goLicense(goroot)];
+  const notices = ["MEX hook dependency notices", "Upstream inventories may also describe components that are not linked.", readFileSync(join(root, "LICENSE"), "utf8"), "Go standard library", goLicense(goroot)];
   let total = 0;
   for (const [name, module] of [...modules].sort(([a], [b]) => a.localeCompare(b))) {
     const files = readdirSync(module.directory).filter((name) => /^(LICENSE(?:$|[-_.])|COPYING|NOTICE)/i.test(name)).sort();

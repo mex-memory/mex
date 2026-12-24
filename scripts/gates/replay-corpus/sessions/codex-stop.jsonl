@@ -1,0 +1,8 @@
+{"timestamp":"2026-12-09T12:00:00.000Z","type":"session_meta","payload":{"id":"01a01002-2000-7000-8000-020002000002","timestamp":"2026-12-09T12:00:00.000Z","cwd":"/replay/stop","originator":"codex_cli_rs","cli_version":"0.165.0","source":"cli","model_provider":"openai"}}
+{"timestamp":"2026-12-09T12:00:00.000Z","type":"turn_context","payload":{"cwd":"/replay/stop","model":"gpt-6.1-sol"}}
+{"timestamp":"2026-12-09T12:00:00.000Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Round the total to a whole number."}]}}
+{"timestamp":"2026-12-09T12:00:00.000Z","type":"response_item","payload":{"type":"custom_tool_call","name":"apply_patch","input":"*** Begin Patch\n*** Update File: src/total.mjs\n@@\n-export const total = (a, b) => a + b;\n+export const total = (a, b) => Math.round(a + b);\n*** End Patch\n","call_id":"call_patch"}}
+{"timestamp":"2026-12-09T12:00:00.000Z","type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"call_patch","output":"Exit code: 0\nWall time: 0.01 seconds\nOutput:\nSuccess. Updated the following files:\nM src/total.mjs\n"}}
+{"timestamp":"2026-12-09T12:00:00.000Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"The total is now rounded."}]}}
+{"timestamp":"2026-12-09T12:00:00.000Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":180,"cached_input_tokens":96,"output_tokens":60,"reasoning_output_tokens":20,"total_tokens":240}}}}
+{"timestamp":"2026-12-09T12:00:00.000Z","type":"event_msg","payload":{"type":"task_complete"}}

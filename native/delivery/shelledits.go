@@ -23,8 +23,12 @@ const (
 	// 10,000-file Windows checkout one diff took 160-170 ms, nearly all
 	// process startup; leave room for a busy machine, under one deadline
 	// for every Git read of that command.
-	shellDiffBudget = 500 * time.Millisecond
+	shellDiffBudgetDefault = 500 * time.Millisecond
 )
+
+// shellDiffBudget is a variable so behaviour tests on a loaded machine
+// don't fail on Git's start-up time; see UseBehaviorTestBudget.
+var shellDiffBudget = shellDiffBudgetDefault
 
 // snapshotWorktree and diffTracked are the git reads a shell command may
 // start. Tests replace them to prove a read-only command never does.
@@ -463,6 +467,25 @@ func shellLineChanges(checkout string, edits ChangedLines) ChangedLines {
 			today = append(today, span)
 		}
 		changed[filepath.Join(checkout, filepath.FromSlash(rel))] = today
+	}
+	return changed
+}
+
+// StopShellSpans reuses a completed capture diff. Only new-side lines
+// identify definitions. A deletion gap alone doesn't identify one.
+func StopShellSpans(patch string) ChangedLines {
+	changed, ok := diffSpans(patch)
+	if !ok {
+		return nil
+	}
+	for rel, spans := range changed {
+		kept := spans[:0]
+		for _, span := range spans {
+			if span.From <= span.To {
+				kept = append(kept, span)
+			}
+		}
+		changed[rel] = kept
 	}
 	return changed
 }

@@ -80,7 +80,7 @@ it("says a Go repo is not covered, and a second run still says so", async () => 
 
     const line = await readCodeMapLine(root, false);
     expect(line).toEqual({ state: "fresh", detail: "doesn't cover Go yet. Agents use search there." });
-    const doctor = formatStatus(view, { doctor: true, ascii: true, codeMap: line, now: Date.parse("2026-12-06T00:00:00Z") });
+    const doctor = formatStatus(view, { ascii: true, codeMap: line, now: Date.parse("2026-12-06T00:00:00Z") });
     expect(doctor).toContain("ok Code map: doesn't cover Go yet. Agents use search there.");
     expect(doctor).not.toContain("! Code map");
     expect(doctor).not.toContain("!!");
@@ -114,7 +114,7 @@ it("keeps the count and names Go when most of the repo is Go", async () => {
   expect(output.some(line => line.startsWith("Not indexed:"))).toBe(false);
   expect(output.join("\n")).not.toContain("!!");
   const line = await readCodeMapLine(root, false);
-  const doctor = formatStatus(view, { doctor: true, ascii: true, codeMap: line, now: Date.parse("2026-12-06T00:00:00Z") });
+  const doctor = formatStatus(view, { ascii: true, codeMap: line, now: Date.parse("2026-12-06T00:00:00Z") });
   expect(doctor).not.toContain("!!");
   if (graphEngineBinary()) {
     expect(line).toEqual({ state: "fresh", detail: "built and fresh. It doesn't cover Go yet. Agents use search there." });

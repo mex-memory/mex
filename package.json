@@ -1,7 +1,7 @@
 {
   "name": "mex-agent",
-  "version": "0.9.0-beta.2.1",
-  "description": "Persistent project memory and deterministic local code graphs for AI coding agents",
+  "version": "0.9.0",
+  "description": "Persistent project memory and deterministic local code graphs for AI coding agents. To set up MEX in a repo, run mex.",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -21,6 +21,7 @@
   },
   "files": [
     "dist",
+    "!dist/hub-legacy",
     "skills",
     "templates",
     "LICENSE",
@@ -93,6 +94,7 @@
     "hono": "^4.13.3",
     "ignore": "7.0.5",
     "ink": "^7.0.3",
+    "jsonc-parser": "3.3.1",
     "oxc-parser": "0.156.0",
     "react": "^19.2.6",
     "remark-frontmatter": "^5.0.0",

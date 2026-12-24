@@ -19,15 +19,15 @@ import { scanRecipes, type RecipesFile } from "../../recipes/index.js";
 import { selectSetupRecipes } from "../../recipe-entries.js";
 import { answeredHandEdits, answeredTestCommands, readAnswers } from "../answers.js";
 import { findGaps, MAX_QUESTIONS, type Gap } from "../gaps.js";
-import { pendingGaps, runSetupQuestions, type AskQuestion } from "../index.js";
+import { applySetupAnswers, pendingGaps, runSetupQuestions, type AskQuestion } from "../index.js";
 
 let base: string, root: string, home: string, location: RecordLocation, projectId: string;
 const write = (path: string, text: string) => { const file = join(root, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
-const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
+const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8", windowsHide: true, timeout: 5_000 });
 /** The evaluator's stand-in: every check passes today with a fixed observation. */
 const observeChecks: ObserveChecks = checks => checks.map(request => ({ check: {
   ...request, files: {},
-  saw: request.kind === "command" ? { exists: true } : request.kind === "key" ? { value: "@acme/db" } : request.kind === "section" ? { hash: `sha256:${"a".repeat(64)}` } : { hash: `sha256:${"b".repeat(64)}` },
+  saw: request.kind === "command" ? { exists: true, ...(request.target.checkScript ? { hash: `sha256:${"d".repeat(64)}` } : {}) } : request.kind === "key" ? { value: "@acme/db" } : request.kind === "section" ? { hash: `sha256:${"a".repeat(64)}` } : { hash: `sha256:${"b".repeat(64)}` },
 } as EntryCheck }));
 
 beforeEach(() => {
@@ -50,7 +50,7 @@ function conflictScan(a: string, b: string): RuleScan {
     review: [{ kind: "conflict", paths: ["AGENTS.md", "CLAUDE.md"], heading: "Testing", message: "" }] };
 }
 function recipe(command: string, file: string, source: "config" | "ci" = "config") {
-  return { package: "", purpose: "test", command, local: "yes", origin: [{ file, pointer: "/scripts/test" }], entry: { mex: { source: { type: source } } } };
+  return { package: "", purpose: "test", command, local: "yes", origin: [{ file, pointer: "/scripts/test" }], entry: { mex: { source: { type: source }, checks: [] } } };
 }
 const recipes = (items: unknown[], packages: unknown[] = []) => ({ version: 1, packages, recipes: items, build_order: [], review: [], partial: false, checks: "recorded" }) as unknown as RecipesFile;
 const facts = (fields: Partial<CodeFactsFile>): CodeFactsFile => ({ version: 1, built_at: "", head: null, commits_read: 100, skipped: null, change_together: [], layer_rules: [], generated: [], ...fields });
@@ -144,6 +144,20 @@ describe("answers", () => {
     expect(pendingGaps({ root, projectId, location, ...both })).toEqual([]);
   });
 
+  it("lets Review replace one recorded skip without asking again during setup", async () => {
+    const generated = facts({ generated: [{ path: "src/gen.ts", signal: "marker" }], hand_edited: [{ path: "src/gen.ts", commits: 3 }] });
+    const options = input({ facts: generated, ask: always("skip") });
+    await runSetupQuestions(options);
+    expect(pendingGaps(options)).toEqual([]);
+    const [gap] = pendingGaps(options, true);
+    expect(gap?.type).toBe("hand-edited");
+    const apply = () => applySetupAnswers({ ...options, answeringSkipped: true }, [{ gap: gap!, reply: "2" }]);
+    expect((await apply())?.map(outcome => outcome.status)).toEqual(["noted"]);
+    expect(readAnswers(location, projectId).answers[gap!.id]).toMatchObject({ choice: "2", label: gap!.choices[1].label });
+    expect(await apply()).toBeUndefined();
+    expect(pendingGaps(options, true)).toEqual([]);
+  });
+
   it("lets code facts and setup recipes step aside for an answer", async () => {
     const generated = facts({ generated: [{ path: "src/gen.ts", signal: "marker" }], hand_edited: [{ path: "src/gen.ts", commits: 3 }] });
     const noted = await runSetupQuestions(input({ facts: generated, ask: always("2") }));
@@ -154,8 +168,25 @@ describe("answers", () => {
     write("tox.ini", "[testenv]\ncommands = pytest\n");
     const two = recipes([recipe("npm run test", "package.json"), recipe("tox -e py3", "tox.ini")]);
     const chosen = await runSetupQuestions(input({ recipes: two, ask: always("1") }));
-    expect(saved(chosen.outcomes).mex.checks.map(check => check.kind)).toEqual(["command"]);
+    expect(saved(chosen.outcomes).mex.checks).toMatchObject([
+      { kind: "command", target: { checkScript: true, pointer: "/scripts/test" }, saw: { exists: true, hash: expect.stringMatching(/^sha256:/u) } },
+    ]);
     expect([...answeredTestCommands(location, projectId)]).toEqual([""]);
+  });
+
+  it("applies just the selected gap and leaves the terminal's next prompt and skip behavior intact", async () => {
+    const options = input({ scan: conflictScan("`npm test`", "`make test`"), recipes: layerRecipes, facts: layerFacts });
+    const [first, other] = pendingGaps(options);
+    expect((await applySetupAnswers(options, [{ gap: first!, reply: "skip" }]))?.map(outcome => outcome.status)).toEqual(["skipped"]);
+    expect(pendingGaps(options).map(gap => gap.id)).toEqual([other!.id]);
+    const seen: Array<[string, number, number]> = [];
+    const result = await runSetupQuestions({ ...options, ask: async (gap, index, total) => {
+      seen.push([gap.id, index, total]);
+      return "skip-all";
+    } });
+    expect(seen).toEqual([[other!.id, 0, 1]]);
+    expect(result).toMatchObject({ asked: 1, outcomes: [{ status: "skipped" }] });
+    expect(pendingGaps(options)).toEqual([]);
   });
 
   it("saves a rule-file answer as a decision that fires on the out-of-date command", async () => {

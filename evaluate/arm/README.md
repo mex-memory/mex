@@ -45,7 +45,12 @@ or a Node executable and CLI entry script when the default is a batch shim.
 `--cli` can point to a different built `dist/cli.js`. The manifest also records its
 hash, the Node version, OS release and architecture. `--deps` can point to an
 already installed, read-only `node_modules` for the subject. Prepare dependencies
-outside the run. The sampler defaults to one second. Set `--sample-ms 0` to
+outside the run. For a Bun install or pnpm workspace, keep the lockfile or
+`pnpm-workspace.yaml` next to that directory. Each checkout then gets its own
+writable tool caches. Verify that the pinned package manager can run the
+project's commands offline, that the MEX profile can write its own store,
+and that any required local services work equally in both arms. The sampler
+defaults to one second. Set `--sample-ms 0` to
 disable it for fixture checks. `--timeout-ms` limits each agent turn and each grader run.
 It defaults to five minutes, which a long task can exceed; a timeout stops the
 chain. The manifest records the limit, so use the same value for every chain
@@ -58,9 +63,15 @@ the absence of a MEX home. The MEX arm installs machine-level hooks inside
 its own homes, starts the installed `SessionStart` command with a fixture event,
 then runs the free repository setup at T0. Codex uses unattended hook trust
 after checking the installed handlers. A checkout hook file or a change to
-the checked hook settings stops the run. Arm isolation uses config paths and
-environment variables. Use separate OS-level sandboxes when running untrusted
-tasks or protecting data from deliberate filesystem access.
+the checked hook settings stops the run. After each task checkout, every arm
+that runs MEX, including both arms of a learned-rules contrast, rebuilds the
+index with `index --json --workers 2` and then the graph with `graph refresh --json`
+in that checkout before the agent starts. A refresh failure stops the chain.
+The manifest records `prepareMs` for each task and arm, separate from the
+agent-turn `wallMs`. The native baseline records `prepareMs` of 0. Arm
+isolation uses config paths and environment variables. Use separate OS-level
+sandboxes when running untrusted tasks or protecting data from deliberate
+filesystem access.
 
 Pass a file named `.credentials.json` for Claude Code or `auth.json` for Codex.
 The harness copies its bytes without parsing or logging them and unlinks the

@@ -10,9 +10,9 @@ export interface RankHit {
   matched: string[];
   exact: boolean;
 }
-export function rankBinary(): string | undefined {
-  const installed = join(mexHomeDir(), "bin", binaryFileName());
-  return process.env.MEX_HOOK_BINARY || (existsSync(installed) ? installed : findNativeBinary() ?? undefined);
+export function rankBinary(home = mexHomeDir(), env = process.env): string | undefined {
+  const installed = join(home, "bin", binaryFileName());
+  return env.MEX_HOOK_BINARY || (existsSync(installed) ? installed : findNativeBinary() ?? undefined);
 }
 /**
  * Whether ranking uses entries' written aliases and asks: the MEX_DELIVERY_ALIASES

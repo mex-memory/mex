@@ -124,7 +124,7 @@ func TestHookTelemetryHonorsSwitchesAndCI(t *testing.T) {
 				return base(name)
 			}
 			var out bytes.Buffer
-			Run([]string{"claude-code", "SessionStart"}, strings.NewReader(`{"session_id":"s","cwd":"/x"}`), &out, &bytes.Buffer{}, env)
+			Run([]string{"claude-code", "SessionStart"}, strings.NewReader(`{"session_id":"s"}`), &out, &bytes.Buffer{}, env)
 			if !json.Valid(out.Bytes()) {
 				t.Fatalf("invalid hook output: %q", out.String())
 			}
@@ -141,7 +141,7 @@ func TestHookTelemetryKeepsStoredOptOutAndFailsOpen(t *testing.T) {
 			h, env, location := telemetryHome(t)
 			write(t, filepath.Join(h.mex, "config.json"), contents)
 			var out bytes.Buffer
-			Run([]string{"claude-code", "SessionStart"}, strings.NewReader(`{"session_id":"s","cwd":"/x"}`), &out, &bytes.Buffer{}, env)
+			Run([]string{"claude-code", "SessionStart"}, strings.NewReader(`{"session_id":"s"}`), &out, &bytes.Buffer{}, env)
 			if !json.Valid(out.Bytes()) {
 				t.Fatal("hook did not fail open")
 			}

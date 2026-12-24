@@ -8,10 +8,9 @@ Learn rules from past reviews, fixes and contributor docs after you start it
 Options:
   --agent <id>           Choose claude-code or codex
   --model-setup <setup>  Choose mixed or best-only
-  --raise-ceiling        Review a higher token ceiling for a waiting learning
-                         job
-  --dry-run              Read the source inventory and show the estimate without
-                         starting a job
+  --raise-ceiling        Review a higher limit for a waiting learning job
+  --dry-run              Preview the sources without starting a job or calling a
+                         model
   --no-weekly            Run once without enrolling in weekly refresh
   --review               List every rule the newest run learned, to keep or drop
   -h, --help             display help for command
@@ -23,14 +22,17 @@ The next mex in a terminal asks about at most 5 rules it isn't sure of;
 the rest stay off. mex learn --review lists every learned rule.
 
 Weekly refresh checks for new reviews and docs every 7–14 days when idle,
-signed in, and within the 3% automatic allowance. Use --no-weekly for a
-one-time run. To pause an existing refresh, mex off turns MEX off here.
+signed in, and within the automatic allowance (3% by default). Use --no-weekly for a
+one-time run. To pause refreshes, run mex config set learning.weekly off --project.
 
 Project trials
   learning.stopCheck     Check scoped prose rules after an agent session.
   learning.procedures    Learn procedures from files that change together.
+  learning.linter        Suggest enabling linter rules (off by default).
+  learning.versionLimits Check version limits on new decisions (off by default).
+  learning.rejectedAlternatives Test rejected options against reviewed fixes (off by default).
   learning.prDecisions   Ask for a Decisions section in PR descriptions.
-  learning.alwaysOn      Load repo-wide learned rules. Off by default to save tokens.
+  learning.alwaysOn      No longer used; broad learned rules come at first touch.
   learning.deep.issues   Include qualifying closed issues as sources.
 
 Set a trial with mex config set <setting> <on|off> --project.
@@ -44,17 +46,27 @@ Set a config value (e.g. agent.defaults on|off, telemetry on|off)
 
 Options:
   --project   Set agent.defaults, delivery.scorer, delivery.surface.<id>,
-              learning.agent, learning.sharing or learning.stopCheck,
-              learning.procedures, learning.prDecisions, learning.alwaysOn,
-              learning.deep.issues for the registered project
+              learning.agent, learning.sharing or learning.rejectedAlternatives,
+              learning.versionLimits, learning.linter, learning.stopCheck,
+              learning.procedures, learning.deep.mirrors, learning.prDecisions,
+              learning.alwaysOn, learning.deep.issues for the registered project
   -h, --help  display help for command
+
+Settings:
+  ui browser|terminal
+  model.capPercent 1|3|5|10
+  background.enabled on|off
+  learning.weekly on|off --project
+  knowledge.hint_expiry_months 1–120 months (enter a number)
+  knowledge.agent_memory on|off
 "
 `;
 
 exports[`shows the 0.9 manual in command order 1`] = `
 "Usage: mex [options] [command]
 
-Project memory for your agents — run it in a repo to turn MEX on there
+Project memory for your agents. To set up MEX in a repo or open it, run mex; an
+agent runs it the same way
 
 Options:
   -V, --version                         output the version number
@@ -62,6 +74,9 @@ Options:
                                         repo, without the question
   --no-wait                             Show the first screen and leave the file
                                         index and git history to the background
+  --terminal                            Set up in the terminal instead of the
+                                        browser (for a person who wants that; to
+                                        set up MEX, run mex)
   -h, --help                            display help for command
 
 Commands:
@@ -74,6 +89,10 @@ Commands:
   off [options]                         Turn MEX off for this registered repo
   on [options]                          Turn MEX back on for this registered
                                         repo
+  pause [options]                       Pause MEX for the agent session running
+                                        here
+  resume [options]                      Resume MEX for a paused agent session
+                                        here
   capture [options] <state>             Turn capture off or on without changing
                                         delivery
   compact [options] [action]            Review, accept, or restore measured host
@@ -86,20 +105,20 @@ Commands:
   expand [options] <id>                 Read a note, its source and its checks
   edit [options] <id> <text>            Correct a note; preview changes to team
                                         entries
-  wrong [options] <id> <reason>         Report or retire an incorrect note
+  wrong [options] <id> <reason>         Report or retire a wrong note. An agent
+                                        holds a learned rule until judged
   forget [options] <id> [reason]        Remove a note from future sessions
   check [options]                       Check which notes still hold against the
                                         code
-  review [options]                      Review learned notes before sharing them
-  share [options]                       Share notes and rule files through a
-                                        reviewed git branch
+  review [options]                      Review learned notes that need your
+                                        decision
   rules [options]                       Read agent rule files and show lines
                                         that need review
   handoff [options] [line...]           Leave a branch handoff for a teammate
   upgrade [options]                     Preview the upgrade from 0.8; apply
                                         after review
-  what [options]                        Show what MEX gave or held back this
-                                        session
+  what [options]                        Show what MEX did in the latest session
+                                        here
   brief [options]                       Preview what a new session will receive
   learn [options]                       Learn rules from past reviews, fixes and
                                         contributor docs after you start it
@@ -113,8 +132,8 @@ Commands:
   sync [options]                        Run the knowledge judge now
   hints                                 Explicitly refresh or expire read-only
                                         agent-memory hints
-  report [options]                      Read local advisories or session cost
-                                        estimates
+  report [options]                      Read local advisories or measured
+                                        session usage
   alias [options] <id> <action> <text>  Add or remove a short name or symptom
                                         people use for an entry (kept only if it
                                         finds that entry first)
