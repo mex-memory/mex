@@ -782,6 +782,7 @@ class ReadOnlyRepositoryGitPort implements GitPort {
           ...arguments_,
         ],
         {
+          windowsHide: true,
           cwd: this.#projectRoot,
           env: environment,
           shell: false,

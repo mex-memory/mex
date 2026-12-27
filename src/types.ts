@@ -168,6 +168,8 @@ export type Severity = "error" | "warning" | "info";
 
 export type IssueCode =
   | "STALE_FILE"
+  /** Git did not answer, so this check was not finished. Not a claim that the file is stale or missing. */
+  | "GIT_UNREAD"
   | "MISSING_PATH"
   | "DEAD_COMMAND"
   | "DEPENDENCY_MISSING"

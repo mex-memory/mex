@@ -1,3 +1,8 @@
+import { gitRefusedLongPath, longPathGitArgs, longPathLimitSentence, openGitCheckout, rewriteGitError } from "../record/git-checkout.js";
+import { attachedV5Base, installGraphViews, v5BaseIsCurrent } from "./overlay.js";
+import { assertTextSource, graphCorpusLimitFailure, unavailableFileReason } from "./source-errors.js";
+import { collectGraphGarbage, graphLocation, graphStoragePathAllowed, withGraphStorageContext } from "./storage.js";
+import { currentGraphPath } from "./storage.js";
 import { discoverGraphReadPaths } from "./read-discovery.js";
 import { Glob, Ignore } from "glob";
 import { createHash } from "node:crypto";
@@ -13,7 +18,7 @@ import {
   statSync,
 } from "node:fs";
 import { lstat as lstatAsync, open as openAsync } from "node:fs/promises";
-import { basename, dirname, isAbsolute, relative, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSameResolvedPath, resolveRealPath, resolveRealPathAsync } from "../paths.js";
 import { promisify } from "node:util";
 import type {
@@ -25,9 +30,11 @@ import type {
 import type { Diagnostic, RepoState } from "../team/contracts/shared.js";
 import { DB_SCHEMA_VERSION, detectGraphSchemaLineage } from "./db/database.js";
 import { openSqlite, type SqliteDatabase } from "./db/sqlite.js";
+import { ENGINE_GRAPH_SCHEMA_VERSION, hasV5GraphSchema, inspectV5GraphInvariants, inspectV5GraphSchema } from "./db/v5.js";
 import { holdsAuditedBytes } from "./audit-record.js";
+import { timeGraphPhase, timeGraphPhaseAsync } from "./phase-timing.js";
 import { recallSource, rememberSource } from "./source-memo.js";
-import { BANDS, K } from "./config.js";
+import { BANDS, K, MIN_TOKENS } from "./config.js";
 import {
   GRAPH_CORPUS_GLOB_OPTIONS,
   graphCorpusIgnoreGlobs,
@@ -36,19 +43,18 @@ import {
   GRAPH_SUPPORTED_SOURCE_GLOB,
   GraphCorpusLimitError,
   addGraphCorpusBytes,
-  addGraphSemanticInput,
-  createGraphSemanticInputLedger,
 } from "./corpus-policy.js";
-import { graphManifest, graphManifestDiffersOnlyByConfig } from "./manifest.js";
+import { graphManifest, graphManifestDiffersOnlyByConfig, graphManifestForSchema } from "./manifest.js";
+import { graphEngineFallbackMessage } from "./engine-languages.js";
+import { graphEngineMemoryDiagnostic, readGraphMemoryFailure } from "./engine-memory.js";
 import { isSupportedSourceFile } from "./extraction/grammars.js";
-import { bandHashInts, decodeMinhash } from "./fingerprint.js";
+import { bandHashInts, decodeMinhash, indexedInLsh } from "./fingerprint.js";
 import type { Fingerprint } from "./reconcile.js";
 import {
   computeSourceCorpusDigest,
   GRAPH_SNAPSHOT_METADATA_KEY,
   parseGraphSnapshot,
   type GraphSnapshot,
-  type GraphSnapshotSemanticInput,
 } from "./snapshot.js";
 
 const execFileAsync = promisify(execFile);
@@ -71,7 +77,6 @@ const MAX_SCHEMA_OBJECTS = 1_000;
 const MAX_METADATA_VALUE_BYTES = 4_096;
 const STATUS_METADATA_KEYS = Object.freeze([
   GRAPH_SNAPSHOT_METADATA_KEY,
-  "compiler_version",
   "config_hash",
   "extractor_version",
   "grammar_hash",
@@ -235,6 +240,10 @@ export function inspectGraphSidecars(dbPath: string): GraphSidecarProbe {
 
 export interface InspectGraphStatusOptions {
   projectRoot: string;
+  /** Native maintenance supplies its captured inputs and re-proves them at publication. */
+  maintenanceInputs?: GraphMaintenanceInputs;
+  /** @internal Candidate publication independently checks Git refs. */
+  candidateValidation?: true;
   /** @internal Apply owns this growing set; other consumers prove the full corpus. */
   sourceScope?: ReadonlySet<string>;
   dbPath?: string;
@@ -251,7 +260,7 @@ export interface InspectGraphStatusOptions {
    * open is still exactly that file; every other check still runs. Nothing is
    * cached or written: the caller carries it for one read.
    */
-  auditedDatabase?: Pick<InternalGraphFreshObservationToken, "canonicalDbPath" | "databaseIdentity">;
+  auditedDatabase?: Pick<InternalGraphFreshObservationToken, "canonicalDbPath" | "databaseIdentity" | "baseIdentity">;
   /**
    * @internal Which persisted-structure audit this inspection runs.
    *
@@ -287,7 +296,6 @@ export interface InspectGraphStatusOptions {
   internal?: {
     beforeFreshValidation?: (attempt: number) => void | Promise<void>;
     afterSourceRead?: (path: string, pass: "initial" | "validation") => void;
-    afterSemanticInputRead?: (path: string, pass: "initial" | "validation") => void;
     /** Force the live-source read concurrency so every platform tests both walks. */
     liveSourceReadConcurrency?: number;
     beforeDatabaseResult?: (status: GraphStatusKind, attempt: number) => void;
@@ -298,6 +306,7 @@ export interface InspectGraphStatusOptions {
 export interface InternalGraphFreshObservationToken {
   readonly canonicalDbPath: string;
   readonly databaseIdentity: string;
+  readonly baseIdentity?: string;
   readonly snapshotRaw: string;
   readonly snapshotHash: string;
 }
@@ -357,18 +366,16 @@ interface LiveSources {
   diagnostics: Diagnostic[];
 }
 
-interface LiveSemanticInputs {
-  hashes: Map<string, string | null>;
-  changedPaths: string[];
-  unavailablePaths: string[];
-  complete: boolean;
-  diagnostics: Diagnostic[];
-}
-
 interface RepoObservation {
   state: RepoState;
   complete: boolean;
   diagnostics: Diagnostic[];
+}
+
+export interface GraphMaintenanceInputs {
+  repo: () => Promise<RepoObservation>;
+  live: LiveSources;
+  manifest: ReturnType<typeof graphManifest>;
 }
 
 interface ContainedDatabasePath {
@@ -392,7 +399,7 @@ interface InspectionContext {
 /**
  * @internal A known, bounded way a bindable store falls short of `fresh`.
  *
- * `config-drift` — the compiler inputs that produced its resolution changed,
+ * `config-drift` — the config inputs that produced its resolution changed,
  * so what it says about resolved references may be out of date.
  * `parse-degraded` — some files parsed partially or not at all, so what it
  * holds is incomplete. Its facts are still true; there are simply fewer of
@@ -424,12 +431,11 @@ export interface InternalGraphDegradedObservation {
 interface FreshObservation {
   repo: RepoObservation;
   live: LiveSources;
-  semantic: LiveSemanticInputs;
-  semanticInputs: readonly GraphSnapshotSemanticInput[];
   manifest: ReturnType<typeof graphManifest>;
   snapshotRaw: string;
   database: ContainedDatabasePath;
   databaseIdentity: string;
+  baseIdentity?: string;
 }
 
 interface FreshValidation {
@@ -467,7 +473,18 @@ class CorruptGraphIndexError extends Error {
 export async function inspectGraphStatus(
   options: InspectGraphStatusOptions,
 ): Promise<GraphStatus> {
-  return (await inspectGraphStatusWithFreshObservation(options)).graphStatus;
+  return withGraphStorageContext(async () => {
+    const { graphStatus } = await inspectGraphStatusInContext(options);
+    // A failed maintenance attempt is checkout health information. Candidate
+    // validation and freshness proofs use the database observation.
+    if (options.dbPath) return graphStatus;
+    const memoryMb = readGraphMemoryFailure(options.projectRoot);
+    return memoryMb === undefined ? graphStatus : {
+      ...graphStatus,
+      engineMemoryLimitMb: memoryMb,
+      diagnostics: [graphEngineMemoryDiagnostic(memoryMb), ...graphStatus.diagnostics],
+    };
+  });
 }
 
 /**
@@ -477,10 +494,25 @@ export async function inspectGraphStatus(
 export async function inspectGraphStatusWithFreshObservation(
   options: InspectGraphStatusOptions,
 ): Promise<InternalGraphStatusInspection> {
+  return withGraphStorageContext(() => inspectGraphStatusInContext(options));
+}
+/**
+ * The published graph, or, when the index folder is unsafe (a link above it),
+ * a path inside it that the containment check below refuses with a diagnostic.
+ */
+function statusGraphPath(projectRoot: string): string {
+  try { return currentGraphPath(projectRoot); }
+  catch (error) {
+    if ((error as Error).message !== "Unsafe graph directory") throw error;
+    return join(graphLocation(projectRoot).directory, "graph-missing.db");
+  }
+}
+async function inspectGraphStatusInContext(options: InspectGraphStatusOptions): Promise<InternalGraphStatusInspection> {
   const projectRoot = resolve(options.projectRoot);
+  if (!options.dbPath) { try { collectGraphGarbage(graphLocation(projectRoot)); } catch { /* The inspector reports unavailable or unsafe roots below. */ } }
   const requestedDbPath = options.dbPath
     ? (isAbsolute(options.dbPath) ? resolve(options.dbPath) : resolve(projectRoot, options.dbPath))
-    : resolve(projectRoot, ".mex", "graph.db");
+    : statusGraphPath(projectRoot);
   const context: InspectionContext = {
     options,
     projectRoot,
@@ -532,20 +564,22 @@ async function inspectGraphStatusAttempt(
   }
   const database = contained.database;
   const diagnostics: Diagnostic[] = [];
-  const repo = await inspectRepoState(projectRoot, observedAt);
+  const captured = context.options.maintenanceInputs;
+  const repo = await timeGraphPhaseAsync("inspect.repo", () => captured?.repo() ?? inspectRepoState(projectRoot, observedAt));
   const currentRepo = repo.state;
   diagnostics.push(...repo.diagnostics);
-  const live = await inspectLiveSources(
+  const live = captured?.live ?? await timeGraphPhaseAsync("inspect.sources", () => inspectLiveSources(
     projectRoot,
     database.projectRootRealPath,
     maxChangedPaths,
     context.options.internal?.liveSourceReadConcurrency ?? LIVE_SOURCE_READ_CONCURRENCY,
     (path) => context.options.internal?.afterSourceRead?.(path, "initial"),
     context.options.sourceScope,
-  );
+  ));
   diagnostics.push(...live.diagnostics);
-  const manifest = inspectCurrentManifest(projectRoot, diagnostics);
-  let buildPrerequisitesComplete = repo.complete && live.complete && manifest !== null;
+  let manifest = captured ? graphManifestForSchema(captured.manifest, DB_SCHEMA_VERSION)
+    : timeGraphPhase("inspect.manifest", () => inspectCurrentManifest(projectRoot, diagnostics));
+  const buildPrerequisitesComplete = repo.complete && live.complete && manifest !== null;
 
   let fileStat: ReturnType<typeof statSync>;
   try {
@@ -677,7 +711,8 @@ async function inspectGraphStatusAttempt(
   };
   try {
     db = openSqlite(database.canonicalPath, { readOnly: true, immutable: true });
-    if (!tableExists(db, "schema_versions")) {
+    const native = hasV5GraphSchema(db);
+    if (!native && !tableExists(db, "schema_versions")) {
       const oversizedSchemaName = db.prepare(
         `SELECT 1 FROM sqlite_master
          WHERE name NOT LIKE 'sqlite_%'
@@ -713,7 +748,8 @@ async function inspectGraphStatusAttempt(
         }));
     }
 
-    const schemaVersion = readSchemaVersion(db);
+    const schemaVersion = native ? ENGINE_GRAPH_SCHEMA_VERSION : readSchemaVersion(db);
+    if (native && manifest) manifest = graphManifestForSchema(manifest, ENGINE_GRAPH_SCHEMA_VERSION);
     if (schemaVersion === null) {
       diagnostics.push({
         code: "GRAPH_INDEX_SCHEMA_INVALID",
@@ -731,7 +767,7 @@ async function inspectGraphStatusAttempt(
           diagnostics,
         }));
     }
-    if (schemaVersion !== DB_SCHEMA_VERSION) {
+    if (!native && schemaVersion !== DB_SCHEMA_VERSION) {
       if (schemaVersion > DB_SCHEMA_VERSION) {
         diagnostics.push(rebuildDiagnostic(
           `This mex build supports graph schema ${DB_SCHEMA_VERSION}, but the index uses ${schemaVersion}.`,
@@ -765,7 +801,7 @@ async function inspectGraphStatusAttempt(
     }
 
     try {
-      if (detectGraphSchemaLineage(db, schemaVersion) !== "v4") {
+      if (!native && timeGraphPhase("inspect.lineage", () => detectGraphSchemaLineage(db!, schemaVersion)) !== "v4") {
         throw new Error("unexpected current schema lineage");
       }
     } catch {
@@ -786,7 +822,8 @@ async function inspectGraphStatusAttempt(
       }));
     }
 
-    const schemaFailures = inspectRequiredSchema(db);
+    const schemaFailures = timeGraphPhase("inspect.schema", () => native
+      ? inspectV5GraphSchema(db!) : inspectRequiredSchema(db!));
     if (schemaFailures.length > 0) {
       diagnostics.push({
         code: "GRAPH_INDEX_SCHEMA_INVALID",
@@ -805,17 +842,20 @@ async function inspectGraphStatusAttempt(
         }));
     }
 
+    // Bind both artifacts before reusing an overlay's audit.
+    installGraphViews(db, database.canonicalPath);
+    const base = attachedV5Base(db);
     // Revalidating a read re-audits nothing it could learn from: SQLite holds
     // this file open immutable, and a changed identity fails the caller's
     // observation comparison regardless. Any doubt runs the full audit.
     // A file holding exactly the bytes of a database that already passed the
     // full audit cannot fail it (issue #209); proven by SHA-256, not by stat.
-    const structureAudited = isAuditedDatabase(
+    const structureAudited = timeGraphPhase("inspect.auditIdentity", () => (base?.identity === context.options.auditedDatabase?.baseIdentity && isAuditedDatabase(
       context.options.auditedDatabase,
       database.canonicalPath,
       databaseFileIdentity(fileStat),
-    ) || holdsAuditedBytes(database.canonicalPath, fileStat!);
-    const integrity = structureAudited ? [] : quickCheck(db);
+    )) || holdsAuditedBytes(database.canonicalPath, fileStat!, base?.path));
+    const integrity = structureAudited ? [] : timeGraphPhase("inspect.quickCheck", () => quickCheck(db!));
     if (integrity.length > 0) {
       diagnostics.push({
         code: "GRAPH_INDEX_CORRUPT",
@@ -834,11 +874,14 @@ async function inspectGraphStatusAttempt(
         }));
     }
 
-    const coreInvariantFailures = structureAudited ? [] : inspectCoreInvariants(db, {
+    const coreInvariantFailures = structureAudited ? [] : timeGraphPhase("inspect.invariants", () => native
+      ? [...(base && !holdsAuditedBytes(base.path, statSync(base.path))
+        ? [...inspectV5GraphSchema(db!, "base"), ...quickCheck(db!, "base"), ...inspectV5GraphInvariants(db!, "base")] : []),
+        ...inspectV5GraphInvariants(db!)] : inspectCoreInvariants(db!, {
       fingerprints: context.options.structuralAudit !== "graph",
       bandHashMemo: context.options.bandHashMemo,
       ...(context.options.fingerprintScope ? { fingerprintScope: context.options.fingerprintScope } : {}),
-    });
+    }));
     if (coreInvariantFailures.length > 0) {
       diagnostics.push({
         code: "GRAPH_INDEX_INVARIANT_FAILED",
@@ -903,19 +946,7 @@ async function inspectGraphStatusAttempt(
       }));
     }
 
-    const semantic = snapshot
-      ? inspectSemanticInputs(
-          projectRoot,
-          database.projectRootRealPath,
-          snapshot.semanticInputs,
-          maxChangedPaths,
-          (path) => context.options.internal?.afterSemanticInputRead?.(path, "initial"),
-        )
-      : emptySemanticInputs();
-    diagnostics.push(...semantic.diagnostics);
-    buildPrerequisitesComplete = buildPrerequisitesComplete && semantic.complete;
-
-    const files = readFiles(db);
+    const files = timeGraphPhase("inspect.files", () => readFiles(db!));
     if (context.options.sourceScope) {
       retainUnscopedSources(live, files.map(file => [file.path, file.content_hash]), context.options.sourceScope);
     }
@@ -958,22 +989,15 @@ async function inspectGraphStatusAttempt(
         message: "Repository HEAD differs from the commit recorded by the last successful graph snapshot.",
       });
     }
-    const comparedSources = compareSources(
+    const sourceChanges = compareSources(
       files,
       live,
       snapshot,
-      currentRepo,
+      repo,
       manifest,
       metadata,
       maxChangedPaths,
     );
-    const semanticInputsChanged = !semantic.complete || semantic.changedPaths.length > 0;
-    const sourceChanges = semanticInputsChanged
-      ? {
-          ...comparedSources,
-          changes: { ...comparedSources.changes, configChanged: true },
-        }
-      : comparedSources;
     const rebuildRequired = metadata.get("rebuild_required")?.value === "1";
     if (rebuildRequired) {
       const reason = metadata.get("rebuild_reason")?.value;
@@ -988,23 +1012,6 @@ async function inspectGraphStatusAttempt(
         severity: "warning",
         message: "The current supported-source corpus does not match the successful graph snapshot.",
         remediation: [{ label: "Refresh graph", command: "mex graph refresh" }],
-      });
-    }
-    if (semantic.changedPaths.length > 0) {
-      diagnostics.push({
-        code: "GRAPH_SEMANTIC_INPUTS_CHANGED",
-        severity: "warning",
-        message: "Compiler configuration inputs no longer match the successful graph snapshot.",
-        ...(semantic.complete
-          ? { remediation: [{ label: "Republish graph with current inputs", command: "mex graph refresh" }] }
-          : {}),
-      });
-    }
-    if (!semantic.complete) {
-      diagnostics.push({
-        code: "GRAPH_SEMANTIC_INPUT_INSPECTION_INCOMPLETE",
-        severity: "warning",
-        message: "Compiler configuration input inspection was incomplete; graph freshness cannot be trusted.",
       });
     }
     if (sourceChanges.changes.branchChanged) {
@@ -1045,7 +1052,6 @@ async function inspectGraphStatusAttempt(
     }
 
     const freshnessUnproven = !live.complete
-      || !semantic.complete
       || !repo.complete
       || manifest === null;
     const stale = sourceChanges.changes.total > 0
@@ -1053,7 +1059,9 @@ async function inspectGraphStatusAttempt(
       || sourceChanges.changes.manifestChanged
       || sourceChanges.changes.configChanged
       || sourceChanges.digestChanged
-      || freshnessUnproven;
+      || !live.complete
+      || manifest === null
+      || (!repo.complete && !context.options.candidateValidation);
     const parseDegraded = parseHealth.partial > 0 || parseHealth.failed > 0;
     const status: GraphStatusKind = rebuildRequired
       ? "rebuild_required"
@@ -1061,10 +1069,26 @@ async function inspectGraphStatusAttempt(
         ? "stale"
       : stale
         ? "stale"
-        : parseDegraded
+        : parseDegraded || !repo.complete
           ? "degraded"
           : "fresh";
 
+    if (snapshot?.engineFallback) {
+      diagnostics.push({
+        code: "GRAPH_ENGINE_FALLBACK",
+        severity: "warning",
+        message: graphEngineFallbackMessage(snapshot.engineFallback),
+      });
+    }
+    if (snapshot?.nativeEngineUnavailable) {
+      diagnostics.push({
+        code: "GRAPH_ENGINE_WASI",
+        severity: "info",
+        message: `The WASI graph engine ran because ${snapshot.nativeEngineUnavailable}.`,
+      });
+    }
+    const engineRuntime = snapshot?.engineRuntime
+      ?? (snapshot?.engineFallback?.files === 0 ? "node" : undefined);
     const indexedAt = snapshot?.indexedAt ?? latestIndexedAt(files);
     const lastSuccessfulIndexAt = snapshot?.lastSuccessfulIndexAt
       ?? metadataTimestamp(metadata.get("manifest_hash"));
@@ -1079,6 +1103,9 @@ async function inspectGraphStatusAttempt(
       schemaVersion,
       extractorVersion: snapshot?.extractorVersion ?? metadata.get("extractor_version")?.value ?? null,
       grammarVersion: snapshot?.grammarHash ?? metadata.get("grammar_hash")?.value ?? null,
+      ...(snapshot?.engineFallback ? { engineFallback: snapshot.engineFallback } : {}),
+      engineRuntime,
+      nativeEngineUnavailable: snapshot?.nativeEngineUnavailable,
       parseHealth,
       changes: sourceChanges.changes,
       diagnostics,
@@ -1113,6 +1140,7 @@ async function inspectGraphStatusAttempt(
       && !freshnessUnproven
       && !sourceChanges.changes.branchChanged
       && !sourceChanges.changes.grammarChanged
+      && (!sourceChanges.changes.manifestChanged || configDriftTolerated)
       && (configDriftTolerated || !sourceChanges.changes.configChanged)
       && (!sourceDrifted || sourceDriftBounded)
       && (!sourceChanges.digestChanged || sourceDriftBounded);
@@ -1134,7 +1162,11 @@ async function inspectGraphStatusAttempt(
     // produce here; any other kind was returned long before this point.
     const bindable = status === "fresh"
       || (boundable && degradations.length > 0 && (status === "stale" || status === "degraded"));
-    if (!bindable || !snapshot || !snapshotRaw || !manifest) {
+    const candidateWithIncompleteRepo = context.options.candidateValidation
+      && !repo.complete && status === "degraded";
+    if (captured || (!bindable && !candidateWithIncompleteRepo) || !snapshot || !snapshotRaw || !manifest) {
+      if (!v5BaseIsCurrent(base)) return { retry: true, status: graphStatus({ ...result, status: "degraded",
+        diagnostics: [...result.diagnostics, observationRaceDiagnostic(["overlay base"])] }) };
       return { ...finishDatabaseResult(result), configDriftTolerated };
     }
 
@@ -1142,20 +1174,27 @@ async function inspectGraphStatusAttempt(
     const observation: FreshObservation = {
       repo,
       live,
-      semantic,
-      semanticInputs: snapshot.semanticInputs,
       manifest,
       snapshotRaw,
       database,
       databaseIdentity: databaseFileIdentity(fileStat),
+      ...(base ? { baseIdentity: base.identity } : {}),
     };
-    const validation = await validateFreshObservation(context, observation, degradations);
+    const validation = await timeGraphPhaseAsync("inspect.validateObservation", () =>
+      validateFreshObservation(context, observation));
     if (validation.stable) {
+      if (context.options.candidateValidation) {
+        return finishDatabaseResult(validation.diagnostics.length === 0 ? result : {
+          ...result,
+          status: "degraded",
+          diagnostics: [...result.diagnostics, ...validation.diagnostics],
+        });
+      }
       observationRechecks.set(validation.freshObservation!, async () => {
         // The initial pass and its independent validation already established
-        // this class and database. Re-read sources, config, semantic inputs,
+        // this class and database. Re-read sources, config,
         // Git, containment, sidecars and snapshot identity at the final boundary.
-        const final = await validateFreshObservation(context, observation, degradations, true);
+        const final = await validateFreshObservation(context, observation, true);
         if (!final.stable) {
           // Failures retain the full inspector's current diagnostics. A later
           // restoration cannot erase a race that the exact final proof saw.
@@ -1250,6 +1289,9 @@ function graphStatus(input: {
   extractorVersion?: string | null;
   grammarVersion?: string | null;
   inspected?: boolean;
+  engineFallback?: GraphStatus["engineFallback"];
+  engineRuntime?: GraphStatus["engineRuntime"];
+  nativeEngineUnavailable?: string;
   parseHealth: GraphParseHealth;
   changes: GraphSourceChanges;
   diagnostics: readonly Diagnostic[];
@@ -1266,6 +1308,9 @@ function graphStatus(input: {
     schemaVersion: input.schemaVersion ?? null,
     extractorVersion: input.extractorVersion ?? null,
     grammarVersion: input.grammarVersion ?? null,
+    ...(input.engineFallback ? { engineFallback: input.engineFallback } : {}),
+    ...(input.engineRuntime ? { engineRuntime: input.engineRuntime } : {}),
+    ...(input.nativeEngineUnavailable ? { nativeEngineUnavailable: input.nativeEngineUnavailable } : {}),
     parseHealth: input.parseHealth,
     changes: input.changes,
     diagnostics: input.diagnostics,
@@ -1295,7 +1340,7 @@ function resolveContainedDatabasePath(
   projectRoot: string,
   requestedPath: string,
 ): ContainedDatabaseResult {
-  if (!isPathContained(projectRoot, requestedPath)) {
+  if (!isPathContained(projectRoot, requestedPath) && !graphStoragePathAllowed(projectRoot, requestedPath)) {
     return { database: undefined, diagnostic: containmentDiagnostic("GRAPH_INDEX_PATH_OUTSIDE_PROJECT") };
   }
   let projectRootRealPath: string;
@@ -1355,7 +1400,7 @@ function resolveContainedDatabasePath(
       };
     }
   }
-  if (!isPathContained(projectRootRealPath, canonicalPath)) {
+  if (!isPathContained(projectRootRealPath, canonicalPath) && !graphStoragePathAllowed(projectRoot, canonicalPath)) {
     return { database: undefined, diagnostic: containmentDiagnostic("GRAPH_INDEX_PATH_OUTSIDE_PROJECT") };
   }
   return {
@@ -1502,7 +1547,6 @@ function stabilizeDatabaseResult(
 async function validateFreshObservation(
   context: InspectionContext,
   before: FreshObservation,
-  degradations: readonly GraphReadDegradation[] = [],
   rebaseGit = false,
 ): Promise<FreshValidation> {
   const firstSidecars = inspectGraphSidecars(before.database.canonicalPath);
@@ -1529,29 +1573,25 @@ async function validateFreshObservation(
     return unstableObservation("degraded", ["database path"]);
   }
 
-  const repo = await inspectRepoState(context.projectRoot, context.observedAt);
-  const live = await inspectLiveSources(
+  const candidate = context.options.candidateValidation;
+  const repo = candidate && !before.repo.complete ? before.repo
+    : await timeGraphPhaseAsync("inspect.validation.repo", () => inspectRepoState(context.projectRoot, context.observedAt));
+  const live = await timeGraphPhaseAsync("inspect.validation.sources", () => inspectLiveSources(
     context.projectRoot,
     contained.database.projectRootRealPath,
     context.maxChangedPaths,
     context.options.internal?.liveSourceReadConcurrency ?? LIVE_SOURCE_READ_CONCURRENCY,
     (path) => context.options.internal?.afterSourceRead?.(path, "validation"),
     context.options.sourceScope,
-  );
+  ));
   if (context.options.sourceScope) {
     retainUnscopedSources(live, before.live.hashes, context.options.sourceScope);
   }
-  const semantic = inspectSemanticInputs(
-    context.projectRoot,
-    contained.database.projectRootRealPath,
-    before.semanticInputs,
-    context.maxChangedPaths,
-    (path) => context.options.internal?.afterSemanticInputRead?.(path, "validation"),
-  );
   const manifestDiagnostics: Diagnostic[] = [];
-  const manifest = inspectCurrentManifest(context.projectRoot, manifestDiagnostics);
-  if (!repo.complete || !live.complete || !semantic.complete || manifest === null) {
-    const status = !repo.complete ? "degraded" : "stale";
+  const manifest = timeGraphPhase("inspect.validation.manifest", () =>
+    inspectCurrentManifest(context.projectRoot, manifestDiagnostics, before.manifest.inputs.db));
+  if ((!repo.complete && !candidate) || !live.complete || manifest === null) {
+    const status = !repo.complete && !candidate ? "degraded" : "stale";
     return {
       stable: false,
       status,
@@ -1559,7 +1599,6 @@ async function validateFreshObservation(
       diagnostics: [
         ...repo.diagnostics,
         ...live.diagnostics,
-        ...semantic.diagnostics,
         ...manifestDiagnostics,
         observationRaceDiagnostic(["freshness inputs"]),
       ],
@@ -1578,10 +1617,13 @@ async function validateFreshObservation(
 
   let snapshotRaw: string;
   let identity: string;
+  let baseIdentity: string | undefined;
   try {
-    const snapshotIdentity = readSnapshotIdentity(contained.database.canonicalPath);
+    const snapshotIdentity = timeGraphPhase("inspect.validation.snapshot", () =>
+      readSnapshotIdentity(contained.database.canonicalPath));
     snapshotRaw = snapshotIdentity.snapshotRaw;
     identity = snapshotIdentity.databaseIdentity;
+    baseIdentity = snapshotIdentity.baseIdentity;
   } catch {
     return {
       stable: false,
@@ -1626,25 +1668,23 @@ async function validateFreshObservation(
   // does, while proving Git is stable across this final source pass.
   const repoAfter = rebaseGit ? await inspectRepoState(context.projectRoot, context.observedAt) : repo;
   const changed: string[] = [];
-  if (!repoAfter.complete
-    || (rebaseGit
+  if (rebaseGit && !repoAfter.complete) {
+    return {
+      stable: false,
+      status: "degraded",
+      retryable: true,
+      diagnostics: repoAfter.diagnostics,
+    };
+  }
+  if (before.repo.complete && repo.complete && (rebaseGit
       ? before.repo.state.branch !== repo.state.branch || !sameRepoState(repo.state, repoAfter.state)
       : !sameRepoState(before.repo.state, repo.state))) changed.push("Git state");
   // Comparing the two observations to each other is the race check and always
   // applies; comparing either to the stored snapshot is the freshness question
   // the caller already answered.
   if (liveSourceIdentity(before.live) !== liveSourceIdentity(live)) changed.push("source corpus");
-  // Two comparisons live here. Whether the two observations agree with each
-  // other is a race check and always applies. Whether they agree with the
-  // stored snapshot is a freshness check, already decided by the caller — for
-  // a config-drifted read it is the very condition being served, so repeating
-  // it here would report a race that did not happen.
-  if (semanticInputIdentity(before.semantic) !== semanticInputIdentity(semantic)
-    || (!degradations.includes("config-drift") && semantic.changedPaths.length > 0)) {
-    changed.push("compiler semantic inputs");
-  }
   if (!sameManifest(before.manifest, manifest)) changed.push("graph manifest");
-  if (before.snapshotRaw !== snapshotRaw || before.databaseIdentity !== identity) changed.push("graph snapshot");
+  if (before.snapshotRaw !== snapshotRaw || before.databaseIdentity !== identity || before.baseIdentity !== baseIdentity) changed.push("graph snapshot");
   if (finalContained.database.canonicalPath !== contained.database.canonicalPath
     || finalContained.database.projectRootRealPath !== contained.database.projectRootRealPath) {
     changed.push("database path");
@@ -1654,27 +1694,24 @@ async function validateFreshObservation(
       stable: true,
       status: "degraded",
       retryable: false,
-      diagnostics: [],
+      diagnostics: repo.complete || repo === before.repo ? [] : repo.diagnostics,
       repoState: repoAfter.state,
       freshObservation: Object.freeze({
         canonicalDbPath: finalContained.database.canonicalPath,
         databaseIdentity: identity,
+        ...(baseIdentity ? { baseIdentity } : {}),
         snapshotRaw,
         snapshotHash: sha256(snapshotRaw),
       }),
     };
   }
-  const unstable = unstableObservation(
-    changed.some((entry) => entry === "graph snapshot") ? "degraded" : "stale",
+  return unstableObservation(
+    changed.includes("graph snapshot") ? "degraded" : "stale",
     changed,
   );
-  return {
-    ...unstable,
-    diagnostics: [...semantic.diagnostics, ...unstable.diagnostics],
-  };
 }
 
-function readSnapshotIdentity(dbPath: string): { snapshotRaw: string; databaseIdentity: string } {
+function readSnapshotIdentity(dbPath: string): { snapshotRaw: string; databaseIdentity: string; baseIdentity?: string } {
   const before = statSync(dbPath);
   if (!before.isFile()
     || !Number.isSafeInteger(before.size)
@@ -1684,7 +1721,9 @@ function readSnapshotIdentity(dbPath: string): { snapshotRaw: string; databaseId
   }
   const db = openSqlite(dbPath, { readOnly: true, immutable: true });
   let snapshotRaw: string;
+  let baseIdentity: string | undefined;
   try {
+    if (hasV5GraphSchema(db)) installGraphViews(db, dbPath);
     const row = db.prepare(
       `SELECT CASE
          WHEN typeof(value) = 'text' AND length(CAST(value AS BLOB)) <= ? THEN value
@@ -1693,6 +1732,9 @@ function readSnapshotIdentity(dbPath: string): { snapshotRaw: string; databaseId
     ).get(GRAPH_CORPUS_LIMITS.maxSnapshotMetadataBytes, GRAPH_SNAPSHOT_METADATA_KEY) as { value?: unknown } | undefined;
     if (typeof row?.value !== "string") throw new Error("Missing graph snapshot identity");
     snapshotRaw = row.value;
+    const base = attachedV5Base(db);
+    if (!v5BaseIsCurrent(base)) throw new Error("The overlay base changed while its snapshot identity was read.");
+    baseIdentity = base?.identity;
   } finally {
     db.close();
   }
@@ -1706,7 +1748,7 @@ function readSnapshotIdentity(dbPath: string): { snapshotRaw: string; databaseId
   if (databaseFileIdentity(before) !== databaseFileIdentity(after)) {
     throw new Error("The graph database changed while its snapshot identity was read.");
   }
-  return { snapshotRaw, databaseIdentity: databaseFileIdentity(after) };
+  return { snapshotRaw, databaseIdentity: databaseFileIdentity(after), ...(baseIdentity ? { baseIdentity } : {}) };
 }
 
 function unstableObservation(
@@ -1746,124 +1788,6 @@ function liveSourceIdentity(live: LiveSources): string {
   return JSON.stringify([...live.hashes].sort(([left], [right]) => compareCodePoints(left, right)));
 }
 
-function semanticInputIdentity(semantic: LiveSemanticInputs): string {
-  return JSON.stringify([
-    [...semantic.hashes].sort(([left], [right]) => compareCodePoints(left, right)),
-    semantic.changedPaths,
-    semantic.unavailablePaths,
-    semantic.complete,
-  ]);
-}
-
-function emptySemanticInputs(): LiveSemanticInputs {
-  return {
-    hashes: new Map(),
-    changedPaths: [],
-    unavailablePaths: [],
-    complete: true,
-    diagnostics: [],
-  };
-}
-
-function inspectSemanticInputs(
-  projectRoot: string,
-  projectRootRealPath: string,
-  expected: readonly GraphSnapshotSemanticInput[],
-  diagnosticLimit: number,
-  afterRead?: (path: string) => void,
-): LiveSemanticInputs {
-  const hashes = new Map<string, string | null>();
-  const changedPaths: string[] = [];
-  const unavailablePaths: string[] = [];
-  const diagnostics: Diagnostic[] = [];
-  let complete = true;
-  const semanticInputLedger = createGraphSemanticInputLedger();
-  let omittedDiagnostics = 0;
-  const report = (diagnostic: Diagnostic): void => {
-    if (diagnostics.length < diagnosticLimit) diagnostics.push(diagnostic);
-    else omittedDiagnostics += 1;
-  };
-  const reportCorpusLimit = (): void => {
-    if (diagnostics.some((diagnostic) =>
-      diagnostic.code === "GRAPH_SEMANTIC_INPUT_CORPUS_LIMIT_EXCEEDED")) return;
-    diagnostics.push({
-      code: "GRAPH_SEMANTIC_INPUT_CORPUS_LIMIT_EXCEEDED",
-      severity: "warning",
-      message: "The compiler semantic-input corpus exceeds MEX's bounded inspection policy.",
-    });
-  };
-
-  for (const input of expected) {
-    let contentHash: string | null | undefined;
-    try {
-      const content = readStableContainedUtf8File(
-        projectRoot,
-        projectRootRealPath,
-        input.path,
-        () => afterRead?.(input.path),
-      );
-      addGraphSemanticInput(
-        semanticInputLedger,
-        input.path,
-        Buffer.byteLength(content, "utf8"),
-      );
-      contentHash = sha256(content);
-    } catch (error) {
-      if (errorCode(error) === "ENOENT" || errorCode(error) === "ENOTDIR") {
-        try {
-          assertSecurelyContainedMissingPath(projectRoot, projectRootRealPath, input.path);
-          addGraphSemanticInput(semanticInputLedger, input.path, null);
-          contentHash = null;
-        } catch (containmentError) {
-          error = containmentError;
-        }
-      }
-      if (contentHash === undefined) {
-        complete = false;
-        unavailablePaths.push(input.path);
-        const outsideProject = errorCode(error) === "GRAPH_CONTAINED_FILE_OUTSIDE_PROJECT";
-        const corpusLimit = error instanceof GraphCorpusLimitError;
-        if (corpusLimit) reportCorpusLimit();
-        else report({
-          code: outsideProject
-            ? "GRAPH_SEMANTIC_INPUT_PATH_OUTSIDE_PROJECT"
-            : "GRAPH_SEMANTIC_INPUT_READ_FAILED",
-          severity: "warning",
-          message: outsideProject
-            ? `Refused to inspect compiler semantic input ${input.path} because its resolved target escapes the project root.`
-            : `Could not hash compiler semantic input ${input.path} safely.`,
-          path: input.path,
-        });
-        if (corpusLimit) break;
-        continue;
-      }
-    }
-    hashes.set(input.path, contentHash);
-    if (contentHash !== input.contentHash) {
-      changedPaths.push(input.path);
-      const change = input.contentHash === null
-        ? "appeared"
-        : contentHash === null
-          ? "disappeared"
-          : "changed";
-      report({
-        code: "GRAPH_SEMANTIC_INPUT_CHANGED",
-        severity: "warning",
-        message: `Compiler semantic input ${input.path} ${change} after graph publication.`,
-        path: input.path,
-      });
-    }
-  }
-  if (omittedDiagnostics > 0) {
-    diagnostics.push({
-      code: "GRAPH_SEMANTIC_INPUT_DIAGNOSTICS_TRUNCATED",
-      severity: "info",
-      message: `${omittedDiagnostics} additional compiler semantic-input diagnostic(s) were omitted.`,
-    });
-  }
-  return { hashes, changedPaths, unavailablePaths, complete, diagnostics };
-}
-
 /**
  * @internal Read one repository-relative source through the same contained,
  * identity-stable, size-capped descriptor read that status inspection hashes.
@@ -1888,7 +1812,7 @@ function readStableContainedUtf8File(
     );
   }
   const canonicalPath = resolveRealPath(absolutePath);
-  if (!isPathContained(projectRootRealPath, canonicalPath)) {
+  if (!isPathContained(projectRootRealPath, canonicalPath) && !graphStoragePathAllowed(projectRoot, canonicalPath)) {
     throw containedFileError(
       "GRAPH_CONTAINED_FILE_OUTSIDE_PROJECT",
       "The resolved file target escapes the project root.",
@@ -1962,7 +1886,7 @@ async function readStableContainedUtf8FileAsync(
     );
   }
   const canonicalPath = await resolveRealPathAsync(absolutePath);
-  if (!isPathContained(projectRootRealPath, canonicalPath)) {
+  if (!isPathContained(projectRootRealPath, canonicalPath) && !graphStoragePathAllowed(projectRoot, canonicalPath)) {
     throw containedFileError(
       "GRAPH_CONTAINED_FILE_OUTSIDE_PROJECT",
       "The resolved file target escapes the project root.",
@@ -2014,66 +1938,6 @@ async function readStableContainedUtf8FileAsync(
   }
 }
 
-function assertSecurelyContainedMissingPath(
-  projectRoot: string,
-  projectRootRealPath: string,
-  path: string,
-): void {
-  const absolutePath = resolve(projectRoot, path);
-  if (!isPathContained(projectRoot, absolutePath)) {
-    throw containedFileError(
-      "GRAPH_CONTAINED_FILE_OUTSIDE_PROJECT",
-      "The repository-relative path escapes the project root.",
-    );
-  }
-  try {
-    const exact = lstatSync(absolutePath);
-    if (exact.isSymbolicLink()) {
-      throw containedFileError(
-        "GRAPH_CONTAINED_FILE_UNAVAILABLE",
-        "A missing repository path is represented by an unresolved symlink.",
-      );
-    }
-  } catch (error) {
-    if (errorCode(error) !== "ENOENT" && errorCode(error) !== "ENOTDIR") throw error;
-  }
-
-  let ancestor = dirname(absolutePath);
-  for (;;) {
-    try {
-      const canonicalAncestor = resolveRealPath(ancestor);
-      if (!isPathContained(projectRootRealPath, canonicalAncestor)) {
-        throw containedFileError(
-          "GRAPH_CONTAINED_FILE_OUTSIDE_PROJECT",
-          "The missing file's resolved ancestor escapes the project root.",
-        );
-      }
-      return;
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT" && errorCode(error) !== "ENOTDIR") throw error;
-      try {
-        if (lstatSync(ancestor).isSymbolicLink()) {
-          throw containedFileError(
-            "GRAPH_CONTAINED_FILE_UNAVAILABLE",
-            "A missing file's ancestor is an unresolved symlink.",
-          );
-        }
-      } catch (lstatError) {
-        if (errorCode(lstatError) !== "ENOENT" && errorCode(lstatError) !== "ENOTDIR") {
-          throw lstatError;
-        }
-      }
-      const parent = dirname(ancestor);
-      if (parent === ancestor) {
-        throw containedFileError(
-          "GRAPH_CONTAINED_FILE_UNAVAILABLE",
-          "No stable repository ancestor could be resolved.",
-        );
-      }
-      ancestor = parent;
-    }
-  }
-}
 
 function containedFileError(code: string, message: string): Error & { code: string } {
   return Object.assign(new Error(message), { code });
@@ -2116,6 +1980,7 @@ async function readLiveSourcesConcurrently(
           path,
           () => afterSourceRead?.(path),
         );
+        assertTextSource(content);
         const bytes = Buffer.byteLength(content, "utf8");
         results[index] = { ok: true, bytes, hash: sha256(content) };
         completedBytes += bytes;
@@ -2146,6 +2011,7 @@ function readLiveSourceSync(
       path,
       () => afterSourceRead?.(path),
     );
+    assertTextSource(content);
     return { ok: true, bytes: Buffer.byteLength(content, "utf8"), hash: sha256(content) };
   } catch (error) {
     return { ok: false, error };
@@ -2168,13 +2034,13 @@ async function inspectLiveSources(
     if (diagnostics.length < diagnosticLimit) diagnostics.push(diagnostic);
     else omittedDiagnostics++;
   };
-  const reportCorpusLimit = (): void => {
+  const reportCorpusLimit = (error: GraphCorpusLimitError): void => {
     if (diagnostics.some((diagnostic) =>
       diagnostic.code === "GRAPH_SOURCE_CORPUS_LIMIT_EXCEEDED")) return;
     diagnostics.push({
       code: "GRAPH_SOURCE_CORPUS_LIMIT_EXCEEDED",
       severity: "warning",
-      message: "The supported source corpus exceeds MEX's bounded inspection policy.",
+      message: error.message,
     });
   };
   let matches: string[];
@@ -2197,7 +2063,7 @@ async function inspectLiveSources(
         : "GRAPH_SOURCE_DISCOVERY_FAILED",
       severity: "warning",
       message: error instanceof GraphCorpusLimitError
-        ? "The supported source corpus exceeds MEX's bounded inspection policy."
+        ? error.message
         : `Could not discover supported source files: ${errorMessage(error)}`,
     });
     return { hashes, discoveredPaths, complete: false, diagnostics };
@@ -2238,7 +2104,7 @@ async function inspectLiveSources(
       // A file the bounded policy will not read for its own size is skipped by
       // indexing too, so the corpus observation stays complete and the walk
       // continues. Only a corpus-wide breach makes the observation partial.
-      if (isPerFileCorpusLimitError(error)) {
+      if (isPerFileCorpusLimitError(error) || unavailableFileReason(error)) {
         discoveredPaths.delete(path);
         reportPathDiagnostic({
           code: "GRAPH_SOURCE_FILE_SKIPPED",
@@ -2253,7 +2119,7 @@ async function inspectLiveSources(
       const outsideProject = code === "GRAPH_CONTAINED_FILE_OUTSIDE_PROJECT";
       const invalidPath = code === "GRAPH_CONTAINED_FILE_INVALID";
       const corpusLimit = error instanceof GraphCorpusLimitError;
-      if (corpusLimit) reportCorpusLimit();
+      if (corpusLimit) reportCorpusLimit(error);
       else reportPathDiagnostic({
         code: outsideProject
             ? "GRAPH_SOURCE_PATH_OUTSIDE_PROJECT"
@@ -2312,7 +2178,7 @@ function compareSources(
   files: FileRow[],
   live: LiveSources,
   snapshot: GraphSnapshot | undefined,
-  currentRepo: RepoState,
+  repo: RepoObservation,
   manifest: ReturnType<typeof graphManifest> | null,
   metadata: Map<string, MetadataValue>,
   limit: number,
@@ -2344,9 +2210,7 @@ function compareSources(
   const grammarChanged = manifest !== null && storedGrammar !== undefined
     ? storedGrammar !== manifest.grammarHash
     : false;
-  const branchChanged = snapshot !== undefined
-    ? snapshot.indexedBranch !== currentRepo.branch
-    : false;
+  const branchChanged = repo.complete && snapshot !== undefined && snapshot.indexedBranch !== repo.state.branch;
   const digestChanged = live.complete && snapshot !== undefined
     ? snapshot.sourceCount !== live.hashes.size
       || snapshot.sourceCorpusDigest !== graphSourceCorpusDigest(live.hashes)
@@ -2581,23 +2445,23 @@ function inspectCoreInvariants(
       WHERE n.id IS NULL
     `],
     ["node(s) missing from full-text search", `
-      SELECT COUNT(*) AS count FROM nodes n
-      LEFT JOIN nodes_fts_docsize fts ON fts.id = n.rowid
+      SELECT COUNT(*) AS count FROM main.nodes n
+      LEFT JOIN main.nodes_fts_docsize fts ON fts.id = n.rowid
       WHERE fts.id IS NULL
     `],
     ["orphan node full-text row(s)", `
-      SELECT COUNT(*) AS count FROM nodes_fts_docsize fts
-      LEFT JOIN nodes n ON n.rowid = fts.id
+      SELECT COUNT(*) AS count FROM main.nodes_fts_docsize fts
+      LEFT JOIN main.nodes n ON n.rowid = fts.id
       WHERE n.rowid IS NULL
     `],
     ["source chunk(s) missing from full-text search", `
-      SELECT COUNT(*) AS count FROM source_chunks c
-      LEFT JOIN source_chunks_fts_docsize fts ON fts.id = c.id
+      SELECT COUNT(*) AS count FROM main.source_chunks c
+      LEFT JOIN main.source_chunks_fts_docsize fts ON fts.id = c.id
       WHERE fts.id IS NULL
     `],
     ["orphan source-chunk full-text row(s)", `
-      SELECT COUNT(*) AS count FROM source_chunks_fts_docsize fts
-      LEFT JOIN source_chunks c ON c.id = fts.id
+      SELECT COUNT(*) AS count FROM main.source_chunks_fts_docsize fts
+      LEFT JOIN main.source_chunks c ON c.id = fts.id
       WHERE c.id IS NULL
     `],
   ];
@@ -2659,15 +2523,19 @@ function inspectFingerprintInvariants(
 
 /**
  * The change-sized half of {@link fingerprintStorageIsExact}, for a delta
- * publication into a copy of a fully audited store: every fingerprint of a
- * rewritten file's nodes is well formed and owns each of its BANDS buckets
- * with the expected hash, and the store holds exactly BANDS buckets per
- * fingerprint. Fingerprints of other files are rows the audited store already
- * held; the bucket total catches a bucket left behind by a removed one.
+ * publication into a copy of a fully audited store: every indexed fingerprint
+ * of a rewritten file's nodes (see `indexedInLsh`) is well formed and owns
+ * each of its BANDS buckets with the expected hash, and the store holds
+ * exactly BANDS buckets per indexed fingerprint. Fingerprints of other files
+ * are rows the audited store already held; the bucket total catches a bucket
+ * left behind by a removed one, or one written for a small fingerprint. A
+ * store that still holds buckets for small fingerprints fails this check and
+ * gets the full one, which accepts them.
  */
 function fingerprintScopeIsExact(db: SqliteDatabase, paths: readonly string[]): boolean {
   const counts = db.prepare(
-    "SELECT (SELECT COUNT(*) FROM node_fingerprints) AS fingerprints, (SELECT COUNT(*) FROM lsh_buckets) AS buckets",
+    `SELECT (SELECT COUNT(*) FROM node_fingerprints WHERE token_count >= ${MIN_TOKENS}) AS fingerprints,
+            (SELECT COUNT(*) FROM lsh_buckets) AS buckets`,
   ).get() as { fingerprints?: unknown; buckets?: unknown } | undefined;
   if (typeof counts?.fingerprints !== "number" || counts.buckets !== counts.fingerprints * BANDS) return false;
   const rows = db.prepare(
@@ -2679,6 +2547,7 @@ function fingerprintScopeIsExact(db: SqliteDatabase, paths: readonly string[]): 
     if (typeof row.ref !== "string" || typeof row.node_id !== "string") return false;
     const fingerprint = decodeStoredFingerprint(row);
     if (!fingerprint) return false;
+    if (!indexedInLsh(fingerprint)) continue;
     const hashes = bandHashInts(fingerprint);
     const ref = BigInt(row.ref);
     for (let band = 0; band < BANDS; band++) {
@@ -2690,7 +2559,8 @@ function fingerprintScopeIsExact(db: SqliteDatabase, paths: readonly string[]): 
 
 /**
  * Whether every fingerprint is well formed and owns exactly its BANDS LSH
- * buckets with the expected hashes, and no other bucket exists: the verdict
+ * buckets with the expected hashes (a small one, see `indexedInLsh`, owns
+ * either all of them or none), and no other bucket exists: the verdict
  * of {@link orderedFingerprintAudit} when it finds nothing. It holds each
  * fingerprint's expected band hashes in memory and reads the buckets in their
  * primary-key order, so the LSH table is never sorted by ref, which was most
@@ -2700,7 +2570,19 @@ function fingerprintStorageIsExact(
   db: SqliteDatabase,
   bandHashMemo?: Map<string, readonly string[]>,
 ): boolean {
-  const expected = new Map<string, { hashes: readonly string[]; seen: Uint8Array }>();
+  // A small fingerprint's hashes are computed only if a bucket names it.
+  const expected = new Map<string, {
+    fingerprint: Fingerprint; key: string; hashes?: readonly string[]; seen: Uint8Array; optional: boolean;
+  }>();
+  const hashesOf = (entry: { fingerprint: Fingerprint; key: string; hashes?: readonly string[] }): readonly string[] => {
+    if (entry.hashes) return entry.hashes;
+    let hashes = bandHashMemo?.get(entry.key);
+    if (!hashes) {
+      hashes = bandHashInts(entry.fingerprint).map(String);
+      bandHashMemo?.set(entry.key, hashes);
+    }
+    return entry.hashes = hashes;
+  };
   const fingerprints = db.prepare(
     "SELECT CAST(ref AS TEXT) AS ref, node_id, minhash, neighbors, token_count FROM node_fingerprints",
   ).iterate() as IterableIterator<StoredFingerprintRow>;
@@ -2709,12 +2591,9 @@ function fingerprintStorageIsExact(
     const fingerprint = decodeStoredFingerprint(row);
     if (!fingerprint) return false;
     const key = bandHashMemo ? Buffer.from(row.minhash as Uint8Array).toString("latin1") : "";
-    let hashes = bandHashMemo?.get(key);
-    if (!hashes) {
-      hashes = bandHashInts(fingerprint).map(String);
-      bandHashMemo?.set(key, hashes);
-    }
-    expected.set(row.ref, { hashes, seen: new Uint8Array(BANDS) });
+    const entry = { fingerprint, key, seen: new Uint8Array(BANDS), optional: !indexedInLsh(fingerprint) };
+    if (!entry.optional) hashesOf(entry);
+    expected.set(row.ref, entry);
   }
   // One band at a time through the primary key: reading rows in batches is
   // far cheaper than stepping a cursor, and a batch stays small. The bands
@@ -2729,13 +2608,15 @@ function fingerprintStorageIsExact(
     visited += rows.length;
     for (const [ref, bandHash] of rows) {
       const entry = typeof ref === "string" ? expected.get(ref) : undefined;
-      if (!entry || entry.seen[band] !== 0 || bandHash !== entry.hashes[band]) return false;
+      if (!entry || entry.seen[band] !== 0 || bandHash !== hashesOf(entry)[band]) return false;
       entry.seen[band] = 1;
     }
   }
   const stored = db.prepare("SELECT COUNT(*) AS count FROM lsh_buckets").get() as { count?: unknown } | undefined;
   if (stored?.count !== visited) return false;
-  for (const entry of expected.values()) if (entry.seen.includes(0)) return false;
+  for (const entry of expected.values()) {
+    if (entry.seen.includes(0) && !(entry.optional && !entry.seen.includes(1))) return false;
+  }
   return true;
 }
 
@@ -2803,8 +2684,9 @@ function orderedFingerprintAudit(db: SqliteDatabase): string[] {
       bucketStep = bucketIterator.next();
       advanceMalformedBucketOwners();
     }
+    const unindexed = fingerprint !== null && !indexedInLsh(fingerprint) && bandCounts.every((count) => count === 0);
     for (const count of bandCounts) {
-      if (count === 0) missingBands += 1;
+      if (count === 0 && !unindexed) missingBands += 1;
       else if (count > 1) duplicateBuckets += count - 1;
     }
   }
@@ -2910,8 +2792,8 @@ function readSnapshot(raw: string | undefined): { snapshot?: GraphSnapshot; erro
     : { error: "graph_snapshot_v1 has invalid JSON, fields, or version." };
 }
 
-function quickCheck(db: SqliteDatabase): string[] {
-  const rows = db.prepare("PRAGMA quick_check(100)").all() as Array<Record<string, unknown>>;
+export function quickCheck(db: SqliteDatabase, schema: "main" | "base" = "main"): string[] {
+  const rows = db.prepare(`PRAGMA ${schema}.quick_check(100)`).all() as Array<Record<string, unknown>>;
   return rows.map((row) => String(row.quick_check ?? Object.values(row)[0] ?? ""))
     .filter((result) => result.toLowerCase() !== "ok");
 }
@@ -2942,72 +2824,106 @@ function metadataTimestamp(metadata: MetadataValue | undefined): string | null {
 function inspectCurrentManifest(
   projectRoot: string,
   diagnostics: Diagnostic[],
+  schemaVersion = DB_SCHEMA_VERSION,
 ): ReturnType<typeof graphManifest> | null {
   try {
-    return graphManifest(projectRoot);
+    return graphManifest(projectRoot, schemaVersion);
   } catch (error) {
-    const corpusLimit = isGraphCorpusLimitError(error);
+    const corpusLimit = graphCorpusLimitFailure(error);
     diagnostics.push({
       code: corpusLimit
         ? "GRAPH_MANIFEST_CORPUS_LIMIT_EXCEEDED"
         : "GRAPH_MANIFEST_INSPECTION_FAILED",
       severity: "warning",
       message: corpusLimit
-        ? "The graph configuration corpus exceeds MEX's bounded inspection policy."
+        ? corpusLimit.message
         : `Could not inspect the current graph build manifest: ${errorMessage(error)}`,
     });
     return null;
   }
 }
 
-async function inspectRepoState(
+export async function inspectRepoState(
   projectRoot: string,
   observedAt: string,
+  options: { paths?: readonly string[]; signal?: AbortSignal } = {},
 ): Promise<RepoObservation> {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+  const checkout = openGitCheckout(projectRoot);
   try {
-    const result = await execFileAsync("git", [
+    const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
+    const args = [
       "--no-optional-locks",
+      ...(options.paths ? ["--literal-pathspecs"] : []),
       "-c",
       "core.fsmonitor=false",
       "-c",
       "core.untrackedCache=false",
+      ...longPathGitArgs(projectRoot, checkout.path),
       "-C",
-      projectRoot,
+      checkout.path,
       "status",
       "--porcelain=v2",
       "--branch",
       "--untracked-files=normal",
-    ], {
-      cwd: projectRoot,
-      env,
-      encoding: "utf8",
-      timeout: 5_000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    let branch: string | null = null;
-    let head: string | null = null;
-    let dirty = false;
-    for (const line of result.stdout.split(/\r?\n/)) {
-      if (line.startsWith("# branch.head ")) {
-        const value = line.slice("# branch.head ".length);
-        branch = value === "(detached)" ? null : value || null;
-      } else if (line.startsWith("# branch.oid ")) {
-        const value = line.slice("# branch.oid ".length);
-        head = /^[0-9a-f]{40,64}$/i.test(value) ? value : null;
-      } else if (line !== "" && !line.startsWith("# ")) {
-        dirty = true;
+      ...(options.paths ? ["--", ...options.paths] : []),
+    ];
+    let message = "Git status was cancelled.";
+    for (let attempt = 0; attempt < 2 && !options.signal?.aborted; attempt++) {
+      const deadline = AbortSignal.timeout(5_000);
+      const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+      try {
+        // `-C` names the checkout. A child's working folder must fit Windows'
+        // 260-character limit, and a spawn that fails on it raises an
+        // unhandled socket error instead of rejecting.
+        const { stdout } = await execFileAsync("git", args, {
+          windowsHide: true,
+          env,
+          encoding: "utf8",
+          signal,
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        // An abort can race with a successful child exit. Check the signal
+        // before trusting stdout, even when execFile reports success.
+        signal.throwIfAborted();
+        const [oidLine, branchLine, ...entries] = checkout.rewrite(stdout).split(/\r?\n/);
+        const oid = /^# branch\.oid (\(initial\)|[0-9a-f]{40}|[0-9a-f]{64})$/u.exec(oidLine)?.[1];
+        const branch = /^# branch\.head ([^\u0000-\u0020\u007f]+)$/u.exec(branchLine ?? "")?.[1];
+        if (oid && branch && stdout.endsWith("\n") && !(oid === "(initial)" && branch === "(detached)")) {
+          return {
+            state: {
+              branch: branch === "(detached)" ? null : branch,
+              head: oid === "(initial)" ? null : oid,
+              dirty: entries.some(line => line !== "" && !line.startsWith("# ")),
+              observedAt,
+            },
+            complete: true,
+            diagnostics: [],
+          };
+        }
+        message = "Git status returned incomplete branch or HEAD information.";
+      } catch (error) {
+        rewriteGitError(error, checkout.rewrite);
+        if (!signal.aborted && isRecord(error) && error.code === 128
+          && typeof error.stderr === "string" && error.stderr.startsWith("fatal: not a git repository")) {
+          return { state: emptyRepoState(observedAt), complete: true, diagnostics: [] };
+        }
+        // Git for Windows cannot use a checkout past 260 characters. The
+        // junction is tried first. When git still refuses, this is not an
+        // empty repository and not a folder without Git.
+        if (!signal.aborted && isRecord(error) && error.code === 128
+          && typeof error.stderr === "string" && gitRefusedLongPath(error.stderr)) {
+          return {
+            state: emptyRepoState(observedAt),
+            complete: false,
+            diagnostics: [{
+              code: "GRAPH_REPO_PATH_TOO_LONG",
+              severity: "warning",
+              message: longPathLimitSentence(projectRoot.length),
+            }],
+          };
+        }
+        message = deadline.aborted ? "Git status timed out." : errorMessage(error);
       }
-    }
-    return {
-      state: { branch, head, dirty, observedAt },
-      complete: true,
-      diagnostics: [],
-    };
-  } catch (error) {
-    const message = errorMessage(error);
-    if (/not a git repository/i.test(message)) {
-      return { state: emptyRepoState(observedAt), complete: true, diagnostics: [] };
     }
     return {
       state: emptyRepoState(observedAt),
@@ -3018,6 +2934,8 @@ async function inspectRepoState(
         message: `Could not inspect Git working-tree state: ${message}`,
       }],
     };
+  } finally {
+    checkout.close();
   }
 }
 
@@ -3118,15 +3036,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isGraphCorpusLimitError(error: unknown): boolean {
-  if (error instanceof GraphCorpusLimitError || errorCode(error) === "GRAPH_CORPUS_LIMIT_EXCEEDED") {
-    return true;
-  }
-  if (!isRecord(error) || !Array.isArray(error.failures)) return false;
-  return error.failures.some((failure) =>
-    isRecord(failure) && failure.code === "GRAPH_CORPUS_LIMIT_EXCEEDED");
 }
 
 function errorCode(error: unknown): string {

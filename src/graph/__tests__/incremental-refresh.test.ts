@@ -18,7 +18,6 @@ import { cpSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { incrementalClosureBudget } from "../extraction-cache.js";
 import { createGraphEngine, GraphSourceStagingError, type GraphRefreshStrategy } from "../engine-impl.js";
 import type { BuildResult } from "../engine.js";
 import { openGraphDatabase } from "../db/database.js";
@@ -79,7 +78,7 @@ const EXACT_TABLES = undefined;
  * and file mtimes and path-dependent metadata belong to its own directory.
  */
 const CROSS_TREE_TABLES: (keyof GraphDump)[] = [
-  "fileContents", "nodes", "edges", "importBindings", "unresolvedRefs", "fingerprints",
+  "fileContents", "coverage", "nodes", "edges", "importBindings", "unresolvedRefs", "fingerprints",
   "lshBuckets", "sourceChunks", "rowDigests", "extractionCache", "sourceChunksFts", "nodesFts",
 ];
 
@@ -112,7 +111,7 @@ async function startHarness(fixture: Fixture): Promise<Harness> {
 }
 
 async function step(harness: Harness, edit: Edit, context: string): Promise<void> {
-  // Each refresh is long synchronous compiler work; let the test worker answer
+  // Each refresh includes synchronous staging work; let the test worker answer
   // its runner between steps.
   await new Promise((resolve) => setImmediate(resolve));
   edit.apply(harness.root);
@@ -199,10 +198,9 @@ describe("incremental refresh converges with the full-restage oracle", () => {
 });
 
 // Written before the optimisation landed (issue #209): the incremental path is
-// actually taken where it is safe, and the conservative fallbacks (a global
-// declaration, any config change) report themselves.
+// actually taken where it is safe, and config changes that invalidate the cache report themselves.
 describe("incremental refresh reports its mode", () => {
-  it("takes the incremental path for safe edits and the full path for config or global changes", async () => {
+  it("takes the incremental path for source edits and the full path for config changes", async () => {
     const harness = await startHarness(TS_FIXTURE);
     for (const [index, edit] of TS_FIXTURE.edits.entries()) {
       await step(harness, edit, `mode step ${index + 1} (${edit.name})`);
@@ -266,70 +264,5 @@ describe("grounding across an incremental move", () => {
     const moved = withGroundingGraph(harness.root, harness.incrementalDb, (graph) =>
       graph.getNode((incremental as { resolvedNode: string }).resolvedNode));
     expect(moved?.filePath).toBe("src/tokens.ts");
-  }, 240_000);
-});
-
-// A refresh whose re-extraction closure reaches past the budget costs more than
-// a build, so it must publish through the full path and say why.
-describe("incremental refresh falls back to a full extraction past the closure budget", () => {
-  const HUB_FILES = 130;
-  const hubFixture: Fixture = {
-    name: "hub",
-    files: {
-      "tsconfig.json": JSON.stringify({ compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true }, include: ["src"] }),
-      "package.json": JSON.stringify({ name: "fixture-hub", type: "module" }),
-      "src/hub.ts": "export function hub(value: number): number {\n  return value + 1;\n}\n",
-      ...Object.fromEntries(Array.from({ length: HUB_FILES }, (_, index) => [
-        `src/user${index}.ts`,
-        `import { hub } from "./hub";\n\nexport function use${index}(): number {\n  return hub(${index});\n}\n`,
-      ])),
-    },
-    edits: [],
-  };
-
-  it("budgets 100 files up to 200 compiler files, then half of them", () => {
-    expect(incrementalClosureBudget(10)).toBe(100);
-    expect(incrementalClosureBudget(200)).toBe(100);
-    expect(incrementalClosureBudget(1000)).toBe(500);
-  });
-
-  it("stays incremental below the budget, falls back above it, and matches a full build", async () => {
-    const harness = await startHarness(hubFixture);
-    const modeOf = (index: number): { mode?: string; fallbackReason?: string } | undefined =>
-      (harness.results[index]!.incremental as BuildResult & { refresh?: { mode?: string; fallbackReason?: string } }).refresh;
-
-    await step(harness, {
-      name: "leaf body edit",
-      apply: replace("src/user3.ts", "hub(3)", "hub(3) + 1"),
-    }, "leaf edit");
-    expect(modeOf(0)?.mode).toBe("incremental");
-
-    await step(harness, {
-      name: "hub signature change",
-      apply: replace("src/hub.ts", "value: number): number", "value: number, extra = 0): string"),
-    }, "hub signature edit");
-    expect(modeOf(1)?.mode).toBe("full");
-    expect(modeOf(1)?.fallbackReason).toMatch(/^the changed set reaches \d+ of 131 compiler files$/);
-  }, 240_000);
-
-  it("holds no previous cache payload when the fallback extraction starts", async () => {
-    const harness = await startHarness(hubFixture);
-    replace("src/hub.ts", "value: number): number", "value: number, extra = 0): string")(harness.root);
-    const retained: number[] = [];
-    const engine = createGraphEngine({
-      rootDir: harness.root,
-      dbPath: harness.incrementalDb,
-      __internalRefreshStrategy: "incremental",
-      __internalGraphEngineHooks: { beforeFullExtraction: (count: number) => retained.push(count) },
-    } as Parameters<typeof createGraphEngine>[0]);
-    try {
-      const result = await engine.sync([]) as BuildResult & { refresh?: { mode?: string } };
-      expect(result.refresh?.mode).toBe("full");
-    } finally {
-      engine.close();
-    }
-    expect(retained).toEqual([0]);
-    await refresh(harness.root, harness.fullDb, "full");
-    expectSameGraph(harness.incrementalDb, harness.fullDb, EXACT_TABLES, "fallback vs full build, cache rows included");
   }, 240_000);
 });

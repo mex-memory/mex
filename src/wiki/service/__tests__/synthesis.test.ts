@@ -101,8 +101,8 @@ interface Fixture {
   options: SynthesisOptions;
 }
 
-function fixture(): Fixture {
-  const repoRoot = mkdtempSync(join(tmpdir(), "mex-syn-repo-"));
+function fixture(prefix = "mex-syn-repo-"): Fixture {
+  const repoRoot = mkdtempSync(join(tmpdir(), prefix));
   roots.push(repoRoot);
   mkdirSync(join(repoRoot, "src", "auth"), { recursive: true });
   writeFileSync(
@@ -198,7 +198,9 @@ describe("wiki build", () => {
     // The reference addressed nine MCP tools. mex has no MCP server, so a
     // playbook that named one would send an agent looking for something that
     // does not exist and stop the run at step zero.
-    const playbook = wikiSynthesisBuild(fixture().options).data.playbook;
+    // The user-supplied path can contain either substring. Check only the instructions.
+    const { options, repoRoot } = fixture("mex-syn-repo-mcp-kg_fixture-");
+    const playbook = wikiSynthesisBuild(options).data.playbook.replaceAll(repoRoot, "<repo>");
     expect(playbook).not.toMatch(/kg_[a-z_]+/);
     expect(playbook.toLowerCase()).not.toContain("mcp");
   });

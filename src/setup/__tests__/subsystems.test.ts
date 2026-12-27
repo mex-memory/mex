@@ -1,3 +1,5 @@
+import { currentGraphPath } from "../../graph/storage.js";
+import { plantGraph } from "../../graph/__tests__/plant-graph.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -87,6 +89,13 @@ describe("factBudgetForRank", () => {
 });
 
 describe("rankSubsystemCandidates: structure", () => {
+  it("keeps installed managed skill runtimes out of project coverage and its size target", () => {
+    const source = [...filesIn("src/alpha", 3), ...filesIn("src/beta", 3), ...filesIn("src/gamma", 3)];
+    const installed = [".claude", ".agents"].flatMap((client) =>
+      filesIn(`${client}/skills/mex-statechart/upstream/scripts`, 200, "mjs"));
+    expect(rankSubsystemCandidates({ files: [...source, ...installed] }))
+      .toEqual(rankSubsystemCandidates({ files: source }));
+  });
   it("splits a src wrapper into its folders, ranked by size when there is no history", () => {
     const files = [...filesIn("src/router", 20), ...filesIn("src/http", 12), ...filesIn("src/utils", 5), ...filesIn("scripts", 3)];
     const plan = rankSubsystemCandidates({ files });
@@ -472,7 +481,8 @@ describe("git history reading", () => {
 
   it("reports paths relative to the project folder inside a larger repository", () => {
     const root = repoWithHistory();
-    const commits = readGitCommitFiles(join(root, "src", "b"))!;
+    const commits = readGitCommitFiles(join(root, "src", "b"));
+    if (commits === null || commits === "unread") throw new Error("expected commit paths");
     expect(commits.flat().every((path) => path.startsWith("file"))).toBe(true);
   });
 
@@ -501,18 +511,18 @@ function insertNode(db: ReturnType<typeof openGraphDatabase>, id: string, file: 
 }
 
 function buildFixtureGraph(root: string, files: string[]): void {
-  const mex = join(root, ".mex");
-  mkdirSync(mex, { recursive: true });
-  const db = openGraphDatabase(join(mex, "graph.db"));
-  try {
-    const insertFile = db.prepare("INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at) VALUES (?, 'h', 'typescript', 1, 0, 0)");
-    for (const file of files) {
-      insertFile.run(file);
-      insertNode(db, `fn:${file}`, file);
+  plantGraph(root, (graphFile) => {
+    const db = openGraphDatabase(graphFile);
+    try {
+      const insertFile = db.prepare("INSERT INTO files (path, content_hash, language, size, modified_at, indexed_at) VALUES (?, 'h', 'typescript', 1, 0, 0)");
+      for (const file of files) {
+        insertFile.run(file);
+        insertNode(db, `fn:${file}`, file);
+      }
+    } finally {
+      db.close();
     }
-  } finally {
-    db.close();
-  }
+  });
 }
 
 describe("graph-backed plan", () => {
@@ -531,7 +541,7 @@ describe("graph-backed plan", () => {
     const root = tempRoot();
     expect(readGraphSubsystemInputs(root)).toBeNull();
     mkdirSync(join(root, ".mex"), { recursive: true });
-    writeFileSync(join(root, ".mex", "graph.db"), "not a database");
+    plantGraph(root, "not a database");
     expect(readGraphSubsystemInputs(root)).toBeNull();
   });
 });

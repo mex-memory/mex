@@ -93,7 +93,7 @@ export const TS_FIXTURE: Fixture = {
     "src/stream.ts": "export class StreamApi {\n  pipe(): number {\n    return 1;\n  }\n\n  onAbort(listener: () => void): void {\n    listener();\n  }\n\n  abort(): void {\n    this.onAbort(() => undefined);\n  }\n}\n",
     "src/stream-user.ts": "import { StreamApi } from \"./stream\";\n\nexport function openStream(): StreamApi {\n  const stream = new StreamApi();\n  stream.onAbort(() => undefined);\n  return stream;\n}\n",
     "src/stream-consumer.ts": "import { openStream } from \"./stream-user\";\n\nexport function closeStream(): void {\n  openStream().abort();\n}\n",
-    // Outside every tsconfig project: the compiler extracts it in its inferred program.
+    // Outside every tsconfig project: it is still in the source corpus.
     "docs/widget.js": "function setupWidget() {\n  return document.title;\n}\nsetupWidget();\n",
   },
   edits: [
@@ -129,14 +129,16 @@ export const TS_FIXTURE: Fixture = {
     ) },
     // A script's declarations are visible to the inferred program's other files.
     { name: "add a script outside every project", apply: write("docs/kapa.js", "function initKapa() {\n  return setupWidget();\n}\ninitKapa();\n") },
-    { name: "change the ambient declaration", apply: replace("src/globals.d.ts", "version: string", "version: string;\n    build: number"), expectMode: "full" },
-    // Neither field decides what the compiler resolves, so both are no-ops.
+    { name: "change the ambient declaration", apply: replace("src/globals.d.ts", "version: string", "version: string;\n    build: number"), expectMode: "incremental" },
+    // Neither field decides module resolution, so both are no-ops.
     { name: "change an insignificant tsconfig option", apply: replace("tsconfig.json", "\"strict\": true", "\"strict\": false") },
     { name: "rename the package", apply: replace("package.json", "\"fixture-ts\"", "\"fixture-ts-renamed\"") },
     { name: "change tsconfig", apply: replace("tsconfig.json", "\"target\": \"ES2022\"", "\"target\": \"ES2020\""), expectMode: "full" },
     { name: "change package.json", apply: replace("package.json", "\"type\": \"module\"", "\"type\": \"module\",\n  \"imports\": { \"#util\": \"./src/util/index.ts\" }"), expectMode: "full" },
-    { name: "file stops parsing", apply: write("src/helpers.ts", "export function helper(input: string): string {\n  return input.trim(\n}}}} ((( [[[ export const = ;\n"), refuses: true },
-    // Not the last published bytes, or the refresh after the refusal is a no-op.
+    { name: "file stops parsing", apply: write("src/helpers.ts", "export function helper(input: string): string {\n  return input.trim(\n}}}} ((( [[[ export const = ;\n") },
+    // 0.8 refused to publish here; now the file is reported as not covered and
+    // the rest of the graph publishes. The mode isn't asserted: a file that no
+    // longer parses can't prove its dependents unaffected, so the refresh may go full.
     { name: "file parses again", apply: write("src/helpers.ts", "export function helper(input: string): string {\n  return input.trim().toLowerCase();\n}\n"), expectMode: "incremental" },
     { name: "branch-switch batch", apply: all(
       write("src/util/math.ts", "export function add(a: number, b: number): number {\n  return a + b + 0;\n}\n\nexport function scale(value: number, factor: number): number {\n  return value * factor;\n}\n"),
@@ -378,7 +380,40 @@ export const ORDER_FIXTURE: Fixture = {
   ],
 };
 
+const PACKAGE_TSCONFIG = JSON.stringify({
+  compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true },
+  include: ["src"],
+}, null, 2);
+
+/**
+ * Three tsconfig projects (#281): `app` imports `core`, `tools` stands alone.
+ * A refresh reuses a project whose program read no changed file without
+ * building that program, and must still match the oracle.
+ */
+export const MONOREPO_FIXTURE: Fixture = {
+  name: "monorepo",
+  files: {
+    "packages/core/tsconfig.json": PACKAGE_TSCONFIG,
+    "packages/core/src/math.ts": "export function add(a: number, b: number): number {\n  return a + b;\n}\n\nexport function scale(value: number, factor: number): number {\n  return value * factor;\n}\n",
+    "packages/core/src/index.ts": "export * from \"./math\";\n",
+    "packages/app/tsconfig.json": PACKAGE_TSCONFIG,
+    "packages/app/src/main.ts": "import { add, scale } from \"../../core/src/index\";\n\nexport function run(): number {\n  return scale(add(1, 2), 3);\n}\n",
+    "packages/tools/tsconfig.json": PACKAGE_TSCONFIG,
+    "packages/tools/src/lint.ts": "export function lint(source: string): string[] {\n  return source.split(\"\\n\").filter((line) => line.length > 80);\n}\n",
+    "packages/tools/src/report.ts": "import { lint } from \"./lint\";\n\nexport function report(source: string): string {\n  return lint(source).join(\"\\n\");\n}\n",
+  },
+  edits: [
+    { name: "edit a standalone project", apply: replace("packages/tools/src/report.ts", ".join(\"\\n\")", ".join(\", \")"), expectMode: "incremental" },
+    { name: "edit a shared library", apply: replace("packages/core/src/math.ts", "return a + b;", "return b + a;"), expectMode: "incremental" },
+    { name: "change a shared signature", apply: replace("packages/core/src/math.ts", "factor: number): number", "factor = 2): number"), expectMode: "incremental" },
+    { name: "rename in a leaf project", apply: replace("packages/app/src/main.ts", "function run", "function start"), expectMode: "incremental" },
+    { name: "comment a shared library", apply: append("packages/core/src/math.ts", "\n// shared helpers\n"), expectMode: "incremental" },
+    { name: "add a file to a project", apply: write("packages/tools/src/extra.ts", "import { report } from \"./report\";\n\nexport const extra = report(\"x\");\n") },
+    { name: "delete a file from a project", apply: remove("packages/tools/src/extra.ts") },
+  ],
+};
+
 export const FIXTURES = [
-  TS_FIXTURE, ORDER_FIXTURE, JS_FIXTURE, PYTHON_FIXTURE, RUST_FIXTURE, CSHARP_FIXTURE,
+  TS_FIXTURE, ORDER_FIXTURE, MONOREPO_FIXTURE, JS_FIXTURE, PYTHON_FIXTURE, RUST_FIXTURE, CSHARP_FIXTURE,
   EXPRESS_FIXTURE, FASTAPI_FIXTURE, FLASK_FIXTURE, NESTJS_FIXTURE, NEXT_FIXTURE,
 ];

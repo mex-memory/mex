@@ -184,9 +184,19 @@ async function buildFileSection(
     .filter((i) => i.claim?.kind === "path")
     .map((i) => i.claim!.value);
 
-  const diff = claimedPaths.length
-    ? await getGitDiff(claimedPaths, projectRoot)
-    : target.gitDiff ?? "";
+  let diff = "";
+  let diffNote = "";
+  if (claimedPaths.length) {
+    try { diff = await getGitDiff(claimedPaths, projectRoot); }
+    catch (error) {
+      // An empty diff would read as "nothing changed". The sentence says the read did not finish.
+      diffNote = error instanceof Error && error.message
+        ? error.message
+        : "Git didn't finish, so MEX didn't read the recent changes. Run this again.";
+    }
+  } else {
+    diff = target.gitDiff ?? "";
+  }
 
   // For MISSING_PATH issues, find what actually exists nearby
   const fileContext = buildFileContext(target, projectRoot);
@@ -208,7 +218,11 @@ ${fileContent}
 ${fileContext}`;
   }
 
-  if (diff) {
+  if (diffNote) {
+    section += `
+
+**Recent git changes:** ${diffNote}`;
+  } else if (diff) {
     section += `
 
 **Recent git changes in referenced paths:**

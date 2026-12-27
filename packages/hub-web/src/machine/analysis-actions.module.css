@@ -1,0 +1,11 @@
+.muted { font-size: 13px; color: var(--muted-foreground); }
+.textButton svg { width: 18px; height: 18px; flex: none; }
+.actions { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+.actions a, .primary, .secondary { display: inline-flex; justify-content: center; align-items: center; gap: 8px; min-height: 46px; border-radius: 8px; padding: 0 20px; font-weight: 500; }
+.actions a, .primary { background: var(--primary); color: var(--primary-foreground); border: 1px solid var(--primary); text-decoration: none; }
+.actions a:hover, .primary:hover:enabled { background: var(--primary-hover); color: var(--primary-foreground); }
+.secondary { background: var(--card); color: var(--foreground); border: 1px solid var(--border-strong); }
+.secondary:hover:enabled { background: var(--muted); }
+.primary:disabled, .secondary:disabled { color: var(--muted-foreground); background: var(--muted); border-color: var(--border); }
+.textButton { display: inline-flex; align-items: center; gap: 6px; color: var(--link); border: 0; background: none; }
+.textButton:hover { text-decoration: underline; }
