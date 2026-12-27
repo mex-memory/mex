@@ -8,8 +8,8 @@
   {
     "id": "impact-walk",
     "query": "How is transitive blast radius computed for a symbol?",
-    "expected": ["runImpact", "transitiveCallers"],
-    "rubric": ["transitiveCallers"]
+    "expected": ["runImpact", "transitiveCallNeighbors"],
+    "rubric": ["transitiveCallNeighbors"]
   },
   {
     "id": "budget",

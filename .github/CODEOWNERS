@@ -3,5 +3,5 @@
 # rule wins. Owners must have write access to the repository, otherwise the
 # rule is silently ignored.
 
-# Default owner for everything in the repo.
-*       @theDakshJaitly
+# Default owners for everything in the repo.
+*       @theDakshJaitly @theyashasvipandey @architdhamija @Akshtdhamija
