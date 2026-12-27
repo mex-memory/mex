@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `mex check` compares Rust and Go dependency claims with `Cargo.toml` and `go.mod` (#326).
 - The exported `Claim` type has an optional `ecosystem` field, `"npm"` or `"python"`, on dependency and version claims.
 
 ## [0.9.0]
