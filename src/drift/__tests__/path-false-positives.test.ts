@@ -45,6 +45,11 @@ describe("MISSING_PATH false positives", () => {
     ]);
   });
 
+  it("does not claim alternation shorthand as a single path (#202 defect 4)", () => {
+    expect(missingPaths("The existing unit tests in `tests/grounding|traversal|edges|store.test.ts`.")).toEqual([]);
+    expect(missingPaths("See `src/missing.ts` and `tests/a|b.test.ts`.")).toEqual(["src/missing.ts"]);
+  });
+
   it("treats an unrooted leading slash as a route but checks paths in real directories", () => {
     expect(missingPaths("Serve `/index.html`, then load `/src/app.js` and `/src/real.js`.", { "src/real.js": "" }))
       .toEqual(["/src/app.js"]);
@@ -73,13 +78,24 @@ describe("MISSING_PATH false positives", () => {
     ).toEqual([]);
   });
 
-  // Not part of #143. A trailing version number reads as a file extension to
-  // the guard above, so `release/2.1.0` never reaches the unrooted check and is
-  // reported as a missing path. Tracked separately; unskip with the fix.
-  it.skip("does not claim a version-shaped branch name", () => {
+  // Not part of #143. A trailing version number used to read as a file
+  // extension, so `release/2.1.0` never reached the unrooted check (#201).
+  it("does not claim a version-shaped branch name", () => {
     expect(
       missingPaths("# Release\n\n- Work landed on `release/2.1.0` and `python/3.11`\n")
     ).toEqual([]);
+  });
+
+  it("still claims a missing file whose extension has a digit in it", () => {
+    expect(
+      missingPaths("# Assets\n\n- The intro is `media/intro.mp4`, the notes `docs/setup.md`\n")
+    ).toEqual(["media/intro.mp4", "docs/setup.md"]);
+  });
+
+  it("still checks a version-shaped value rooted at a directory that exists", () => {
+    expect(
+      missingPaths("# API\n\n- Clients call `api/v1.2`\n", { "api/README.md": "# API\n" })
+    ).toEqual(["api/v1.2"]);
   });
 
   it("does not claim a pseudo-path pair such as overall/overall", () => {

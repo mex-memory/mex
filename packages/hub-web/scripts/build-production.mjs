@@ -9,8 +9,5 @@ const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 process.env.NODE_ENV = "production";
 
 const { build } = await import("vite");
-await build({
-  configFile: join(packageRoot, "vite.config.ts"),
-  mode: "production",
-  root: packageRoot,
-});
+const configFile = join(packageRoot, "vite.config.ts");
+await build({ configFile, mode: "production", root: packageRoot });

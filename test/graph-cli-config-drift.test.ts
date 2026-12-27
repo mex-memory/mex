@@ -1,7 +1,9 @@
+import { currentGraphPath } from "../src/graph/storage.js";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { dirname } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentCommandDeps } from "../src/graph/cli-agent.js";
 import {
   runGraphGet,
@@ -20,7 +22,11 @@ import {
 const roots: string[] = [];
 type Rec = Record<string, unknown>;
 
+// These fixtures exercise the writable v4 layout.
+beforeEach(() => vi.stubEnv("MEX_GRAPH_STORAGE", "v4"));
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -76,7 +82,7 @@ function driftConfig(root: string): void {
 }
 
 function breakEngineIdentity(root: string): void {
-  const db = openSqlite(join(root, ".mex", "graph.db"));
+  const db = openSqlite(currentGraphPath(root));
   try {
     const row = db.prepare("SELECT value FROM project_metadata WHERE key = ?")
       .get(GRAPH_SNAPSHOT_METADATA_KEY) as { value: string };
@@ -224,7 +230,8 @@ describe("graph reads after a config-only change", () => {
   it("does not touch the store while reading it drifted", async () => {
     const { root } = await fixture();
     driftConfig(root);
-    const mexDir = join(root, ".mex");
+    // The store is the published graph's index folder.
+    const mexDir = dirname(currentGraphPath(root));
     const before = readdirSync(mexDir).sort().map((name) => {
       const path = join(mexDir, name);
       return statSync(path).isFile()

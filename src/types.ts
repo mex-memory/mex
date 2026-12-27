@@ -158,6 +158,10 @@ export interface Claim {
   line: number;
   /** Section heading the claim was found under */
   section: string | null;
+  /** Explicit ecosystem evidence for dependency/version claims. Omitted when
+   *  prose does not distinguish npm from Python; package names alone generally
+   *  cannot establish an ecosystem. */
+  ecosystem?: "npm" | "python";
   /** If true, this claim is negated (e.g. "does NOT use X") */
   negated: boolean;
 }
@@ -168,6 +172,8 @@ export type Severity = "error" | "warning" | "info";
 
 export type IssueCode =
   | "STALE_FILE"
+  /** Git did not answer, so this check was not finished. Not a claim that the file is stale or missing. */
+  | "GIT_UNREAD"
   | "MISSING_PATH"
   | "DEAD_COMMAND"
   | "DEPENDENCY_MISSING"
