@@ -134,11 +134,14 @@ function isAbandoned(path: string, owner: SetupLockOwner | null, now: Date): boo
   }
   if (owner.root !== undefined && owner.root !== dirname(dirname(path))) return true;
   if (owner.host !== hostname()) return false;
-  if (!processRunning(owner.pid)) return !hasRecentAgentOutput(path, now);
+  return ownerExited(owner) && !hasRecentAgentOutput(path, now);
+}
+
+function ownerExited(owner: SetupLockOwner): boolean {
+  if (!processRunning(owner.pid)) return true;
   // A live pid that started after the lock was written is a reused pid, not the owner.
   const started = processStartedAt(owner.pid);
-  return started !== null && Date.parse(started) > Date.parse(owner.startedAt) + 1000
-    && !hasRecentAgentOutput(path, now);
+  return started !== null && Date.parse(started) > Date.parse(owner.startedAt) + 1000;
 }
 
 /** A killed parent can leave its agents writing; inspect only known, bounded output paths. */
@@ -221,8 +224,11 @@ function busy(owner: SetupLockOwner | null): SetupError {
   const clear = owner !== null && owner.host !== hostname()
     ? ` If no setup is running there, delete .mex/${SETUP_LOCK_FILE}.`
     : "";
+  const agent = owner !== null && owner.host === hostname() && ownerExited(owner)
+    ? " An agent from an earlier setup may still be running."
+    : "";
   return new SetupError(
-    `Another MEX setup is already running in this checkout${where}. An agent from an earlier setup may still be running. Wait for it to finish or stop it, then rerun setup.${clear}`,
+    `Another MEX setup is already running in this checkout${where}.${agent} Wait for it to finish or stop it, then rerun setup.${clear}`,
   );
 }
 
