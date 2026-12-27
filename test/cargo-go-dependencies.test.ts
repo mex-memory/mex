@@ -129,6 +129,64 @@ describe("Cargo.toml dependencies (#326)", () => {
     ].join("\n"));
     expect(checkDependencies([claim("serde")], root)).toEqual([]);
   });
+
+  it("reads crates that have a table of their own", () => {
+    cargo([
+      "[dependencies.regex-automata]",
+      'version = "0.4.0"',
+      "default-features = false",
+      "",
+      "[target.'cfg(windows)'.dependencies.winapi-util]",
+      'version = "0.1.6"',
+      "",
+      "[dev-dependencies.renamed]",
+      'package = "real-crate"',
+      'version = "2.0.0"',
+    ].join("\n"));
+    const issues = checkDependencies([
+      claim("regex-automata"), claim("winapi-util"), claim("renamed"), claim("real_crate"),
+      claim("regex-automata 0.4.0", "version"), claim("real-crate 2.0.0", "version"),
+      claim("default-features"), claim("regex-automata 9.9.9", "version"),
+    ], root);
+    expect(issues.map((issue) => [issue.code, issue.claim?.value])).toEqual([
+      ["DEPENDENCY_MISSING", "default-features"],
+      ["VERSION_MISMATCH", "regex-automata 9.9.9"],
+    ]);
+  });
+
+  it("reads crates declared with dotted keys", () => {
+    cargo(["[dependencies]", "serde.workspace = true", 'tokio.version = "1.35"', "tokio.features = [", '  "full",', "]"].join("\n"));
+    expect(checkDependencies([claim("serde"), claim("tokio"), claim("tokio 1.35", "version")], root)).toEqual([]);
+    expect(checkDependencies([claim("full")], root)).toHaveLength(1);
+  });
+
+  it("checks an inherited version against the workspace that declares it", () => {
+    mkdirSync(join(root, "api"), { recursive: true });
+    writeFileSync(join(root, "api/Cargo.toml"), "[dependencies]\nserde = { workspace = true }\ntokio.workspace = true\n");
+    cargo('[workspace.dependencies]\nserde = "1.0.5"\ntokio = { version = "1.35", features = ["full"] }\n');
+    expect(checkDependencies([claim("serde 1.0.5", "version"), claim("tokio 1.35", "version")], root)).toEqual([]);
+    expect(checkDependencies([claim("serde 2.0.0", "version")], root)).toHaveLength(1);
+  });
+
+  it("reads a package key that follows a features list on later lines", () => {
+    cargo(["[dependencies]", 'my_alias = { version = "1.0", features = [', '  "derive",', '], package = "real-crate" }', 'cc = "1"'].join("\n"));
+    expect(checkDependencies([claim("real-crate"), claim("my-alias"), claim("cc")], root)).toEqual([]);
+  });
+
+  it("keeps reading at the next table when an inline table is never closed", () => {
+    cargo(["[dependencies]", 'serde = {', '  version = "1.0"', "", "[dev-dependencies]", 'criterion = "0.5"'].join("\n"));
+    expect(checkDependencies([claim("serde"), claim("criterion")], root)).toEqual([]);
+  });
+
+  it("does not take a crate or a module for an npm or Python package", () => {
+    cargo('[dependencies]\nserde = "1.0"\n');
+    gomod("module example.com/svc\n\nrequire (\n\tgioui.org v0.7.1\n\tgithub.com/spf13/cobra v1.8.0\n)\n");
+    writeFileSync(join(root, "package.json"), JSON.stringify({ dependencies: { express: "4.18.0" } }));
+    for (const ecosystem of ["npm", "python"] as const) {
+      const issues = checkDependencies(["serde", "gioui.org", "cobra"].map((name) => ({ ...claim(name), ecosystem })), root);
+      expect(issues.map((issue) => issue.code)).toEqual(Array(3).fill("DEPENDENCY_MISSING"));
+    }
+  });
 });
 
 describe("go.mod dependencies (#326)", () => {
@@ -209,6 +267,19 @@ describe("go.mod dependencies (#326)", () => {
     // `v5` is the module path's major version, not a package of its own.
     expect(checkDependencies([claim("chi")], root)).toEqual([]);
     expect(checkDependencies([claim("github.com/go-chi/chi/v5")], root)).toEqual([]);
+  });
+
+  it("matches a module written without its major version", () => {
+    gomod("module example.com/svc\n\nrequire (\n\tgithub.com/go-chi/chi/v5 v5.0.0\n\tgopkg.in/yaml.v3 v3.0.1\n)\n");
+    expect(checkDependencies([
+      claim("github.com/go-chi/chi"), claim("yaml"), claim("yaml.v3"), claim("gopkg.in/yaml.v3"),
+    ], root)).toEqual([]);
+    expect(checkDependencies([claim("v5")], root)).toHaveLength(1);
+  });
+
+  it("reads a module path with a tilde", () => {
+    gomod("module example.com/svc\n\nrequire (\n\tgithub.com/spf13/cobra v1.8.0\n\tgit.sr.ht/~sbinet/gg v0.6.0\n)\n");
+    expect(checkDependencies([claim("gg")], root)).toEqual([]);
   });
 });
 

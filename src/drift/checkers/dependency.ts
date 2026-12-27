@@ -183,7 +183,7 @@ function findDependency(deps: DepEntry[], claimed: string, ecosystem?: Claim["ec
   if (alias) return alias;
   const pep503 = deps.find((d) => belongs(d) && d.normalizes === "pep503" && normalizeName(d.name) === normalizeName(claimed));
   if (pep503) return pep503;
-  return deps.find((d) => belongs(d) && d.normalizes === "cargo" && normalizeCrateName(d.name) === normalizeCrateName(claimed));
+  return deps.find((d) => belongs(d) && d.normalizes === "cargo" && [d.name, ...(d.aliases ?? [])].some((n) => normalizeCrateName(n) === normalizeCrateName(claimed)));
 }
 
 // Manifest reads preserve the existing per-file and aggregate byte budgets.
@@ -274,6 +274,11 @@ function loadAllDependencies(projectRoot: string, repository: RepositoryInventor
       return null;
     }
   }
+
+  // A crate that inherits its version (`workspace = true`) says nothing about
+  // which one is used, so a declaration that names a version is found first.
+  const inherits = (entry: DepEntry) => entry.normalizes === "cargo" && entry.version === "*";
+  entries.sort((a, b) => Number(inherits(a)) - Number(inherits(b)));
 
   // `null` is the only "this project's packages can't be read" signal the
   // checker has, and it suppresses every dependency issue. A manifest parser
@@ -439,7 +444,8 @@ export function parsePyprojectDependencies(content: string): DepEntry[] {
  * `[target.'cfg(unix)'.dependencies]` for a platform-gated crate. The version
  * is either a bare string (`serde = "1.0"`) or the `version` key of an inline
  * table (`serde = { version = "1.0", features = ["derive"] }`), which Cargo
- * also writes across several lines.
+ * also writes across several lines. A crate can also have a table of its own
+ * (`[dependencies.serde]`) or dotted keys (`serde.workspace = true`).
  *
  * Crate names are matched the way Cargo matches them: `my-crate` and
  * `my_crate` are the same crate, because Cargo itself accepts either spelling
@@ -448,40 +454,52 @@ export function parsePyprojectDependencies(content: string): DepEntry[] {
 export function parseCargoDependencies(content: string): DepEntry[] {
   const entries: DepEntry[] = [];
   let inDependencyTable = false;
-  // The crate whose inline table is still open, with what has been read from
-  // it so far. A crate whose table closes without a version is still declared.
-  // `depth` counts the braces the table still has open.
-  let openCrate: { key: string; version?: string; package?: string; depth: number } | null = null;
+  // The crate whose table is still open, with what has been read from it so
+  // far. A crate whose table closes without a version is still declared.
+  // `depth` counts the braces an inline table still has open; a crate with a
+  // table of its own (`[dependencies.serde]`) has none and ends at the next header.
+  let openCrate: OpenCrate | null = null;
+  const close = (crate: OpenCrate) => entries.push(cargoEntry(crate.key, crate.version, crate.package));
 
   for (const rawLine of content.split(/\r?\n/)) {
     const line = stripComment(rawLine);
     if (!line) continue;
 
+    const header = /^\[{1,2}([^\]]+)\]{1,2}$/.exec(line);
+    if (header) {
+      if (openCrate) close(openCrate);
+      const table = header[1]!.trim();
+      const own = /^(.+)\.["']?([\w-]+)["']?$/.exec(table);
+      openCrate = own && isCargoDependencyTable(own[1]!) ? { key: own[2]! } : null;
+      inDependencyTable = isCargoDependencyTable(table);
+      continue;
+    }
+
     if (openCrate) {
-      const version = /\bversion\s*=\s*(["'])((?:(?!\1).)*)\1/.exec(line);
-      if (version && openCrate.version === undefined) openCrate.version = version[2]!;
-      const renamed = /\bpackage\s*=\s*(["'])((?:(?!\1).)*)\1/.exec(line);
-      if (renamed && openCrate.package === undefined) openCrate.package = renamed[2]!;
+      readCrateKeys(openCrate, line);
+      if (openCrate.depth === undefined) continue;
       openCrate.depth += braceDepth(line);
       if (openCrate.depth <= 0) {
-        entries.push(cargoEntry(openCrate.key, openCrate.version, openCrate.package));
+        close(openCrate);
         openCrate = null;
       }
       continue;
     }
 
-    const header = /^\[{1,2}([^\]]+)\]{1,2}$/.exec(line);
-    if (header) {
-      inDependencyTable = isCargoDependencyTable(header[1]!.trim());
-      continue;
-    }
-
     if (!inDependencyTable) continue;
 
-    const keyValue = /^["']?([A-Za-z0-9][\w.-]*)["']?\s*=\s*(.*)$/.exec(line);
+    // `serde = ...`, or a dotted key such as `serde.workspace = true`.
+    const keyValue = /^["']?([A-Za-z0-9][\w-]*)["']?(?:\.([\w-]+))?\s*=\s*(.*)$/.exec(line);
     if (!keyValue) continue;
     const key = keyValue[1]!;
-    const value = keyValue[2]!.trim();
+    const value = keyValue[3]!.trim();
+
+    if (keyValue[2]) {
+      const crate: OpenCrate = { key };
+      readCrateKeys(crate, `${keyValue[2]} = ${value}`);
+      close(crate);
+      continue;
+    }
 
     // `serde = "1.0"` — the version is the string itself.
     const bare = /^(["'])((?:(?!\1).)*)\1$/.exec(value);
@@ -490,33 +508,33 @@ export function parseCargoDependencies(content: string): DepEntry[] {
       continue;
     }
 
-    // `serde = { version = "1.0", features = ["derive"] }` — one line.
-    const inline = /\bversion\s*=\s*(["'])((?:(?!\1).)*)\1/.exec(value);
-    const renamed = /\bpackage\s*=\s*(["'])((?:(?!\1).)*)\1/.exec(value);
-    if (inline || renamed) {
-      entries.push(cargoEntry(key, inline?.[2], renamed?.[2]));
-      continue;
-    }
-
     if (!/^\{/.test(value)) continue;
 
-    // `serde = { features = ["derive"] }` — a crate with no version of its
-    // own, but still a declared dependency.
-    if (braceDepth(value) <= 0) {
-      entries.push(cargoEntry(key));
-      continue;
-    }
-
-    // `serde = {` followed by the keys on later lines.
-    openCrate = { key, depth: braceDepth(value) };
+    // `serde = { version = "1.0", features = ["derive"] }`, on one line or
+    // continued on later ones.
+    const crate: OpenCrate = { key, depth: braceDepth(value) };
+    readCrateKeys(crate, value);
+    if (crate.depth! <= 0) close(crate);
+    else openCrate = crate;
   }
 
-  // An inline table left open at the end of the file still declares its crate.
-  if (openCrate) {
-    entries.push(cargoEntry(openCrate.key, openCrate.version, openCrate.package));
-  }
+  // A table left open at the end of the file still declares its crate.
+  if (openCrate) close(openCrate);
 
   return entries;
+}
+
+interface OpenCrate {
+  key: string;
+  version?: string;
+  package?: string;
+  depth?: number;
+}
+
+/** Take the `version` and `package` keys a line of a crate's table carries. */
+function readCrateKeys(crate: OpenCrate, line: string): void {
+  crate.version ??= /\bversion\s*=\s*(["'])((?:(?!\1).)*)\1/.exec(line)?.[2];
+  crate.package ??= /\bpackage\s*=\s*(["'])((?:(?!\1).)*)\1/.exec(line)?.[2];
 }
 
 /** One crate, as the manifest declares it.
@@ -629,24 +647,18 @@ function goModuleEntry(line: string): DepEntry | null {
   if (!path || !version) return null;
   // A module path is a domain or a host-prefixed path; anything else is a
   // directive the parser misread.
-  if (!/^[A-Za-z0-9][\w.-]*(\.[A-Za-z0-9][\w.-]*)*(\/[\w.-]+)*$/.test(path)) return null;
-  const segments = path.split("/");
-  const alias = goModuleAlias(segments);
-  return {
-    name: path,
-    version,
-    aliases: alias ? [alias] : undefined,
-  };
+  if (!/^[A-Za-z0-9][\w.-]*(\.[A-Za-z0-9][\w.-]*)*(\/[\w.~-]+)*$/.test(path)) return null;
+  return { name: path, version, aliases: goModuleAliases(path) };
 }
 
-/** The package name a Go module path ends with.
+/** The other names a Go module goes by: its path without the major version,
+ *  and the package name that path ends with.
  *
  *  A major-version suffix belongs to the module path, not to the package:
- *  `github.com/go-chi/chi/v5` is the package `chi`, so the suffix is skipped
- *  and the segment before it is the name. */
-function goModuleAlias(segments: string[]): string | undefined {
-  if (segments.length < 2) return undefined;
-  const last = segments[segments.length - 1]!;
-  if (/^v\d+$/.test(last)) return segments[segments.length - 2];
-  return last;
+ *  `github.com/go-chi/chi/v5` is the package `chi`, and `gopkg.in/yaml.v3` is
+ *  the package `yaml`. */
+function goModuleAliases(path: string): string[] {
+  const unversioned = path.replace(/(?:\/|\.)v\d+$/, "");
+  const last = (value: string) => value.slice(value.lastIndexOf("/") + 1);
+  return [...new Set([unversioned, last(unversioned), last(path)])].filter((alias) => !/^v\d+$/.test(alias));
 }
