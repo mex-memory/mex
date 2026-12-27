@@ -27,8 +27,8 @@ export function makePlan({ event, refType, refName, dryRun = true, requireGates 
   if (!dry && !required) throw new Error('A real publish cannot bypass gates');
   // A fix release on a beta (0.9.0-beta.1.1) passes that beta's gates.
   const beta = /^0\.9\.0-beta\.(\d+)(?:\.\d+)?$/.exec(version);
-  return { version, commit, dryRun: dry, requireGates: required, distTag: version.includes('-') ? 'next' : 'latest',
-    prerelease: version.includes('-'), release: beta ? (+beta[1] <= 1 ? 'beta.1' : 'beta.2') : 'final', tag: `v${version}`, packages: packagesFor(version) };
+  return { version, commit, dryRun: dry, requireGates: required, distTag: 'latest',
+    release: beta ? (+beta[1] <= 1 ? 'beta.1' : 'beta.2') : 'final', tag: `v${version}`, packages: packagesFor(version) };
 }
 
 export function requireEvidence(plan, evidence = {}) {

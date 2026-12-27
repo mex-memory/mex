@@ -12,11 +12,12 @@ import { recordChecks } from "../../judge/native.js";
 import { hash } from "../../judge/evidence.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { REFERENCE_BATCH } from "../../model-runner/budget-prices.js";
+import { serializeEntry, type KnowledgeEntry } from "../../knowledge/entry.js";
 import { note } from "../../knowledge/store.js";
 import { createFilterKind, readFilterBatch, type FilterDependencies } from "../job.js";
 import { acknowledgeTyped, filterInput, type FilterInput, type FilterParams } from "../input.js";
 import { filterPending, queuePendingFilters } from "../pending.js";
-import { replyContexts } from "../transcript.js";
+import * as transcript from "../transcript.js";
 
 // Extraction tests exercise the staging seam; consolidation has its own integration fixtures.
 vi.mock("../consolidation.js", () => ({ consolidateNext: async () => undefined }));
@@ -36,15 +37,21 @@ function answer(request: ModelRequest): ModelResult {
     ...input.messages.map(m => item(m.id, m.text)), ...input.notes.map(n => item(n.id, n.entry.mex.source.quote!)),
   ] }) };
 }
-function add(session: string, text: string, options: { seen?: string; at?: string; marks?: string; finished?: boolean } = {}) {
+function add(session: string, text: string, options: { seen?: string; at?: string; marks?: string; finished?: boolean; transcript?: string } = {}) {
   const seen = options.seen ?? old;
   hooks.prepare("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?,?,0)").run(session, "codex", project, root, old, seen);
   const id = Number(hooks.prepare("INSERT INTO journal(session_id,ts,kind,text,marks) VALUES(?,?,'typed',?,?)").run(session, options.at ?? old, text, options.marks ?? "").lastInsertRowid);
   if (options.finished !== undefined) {
     const dir = join(writer.location.directory, "filter-sessions"); mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${shortHash(project + "\0" + session)}.json`), JSON.stringify({ version: 1, project_id: project, checkout: root, agent: "codex", session_id: session, seen_at: seen, finished: options.finished, transcript: "" }));
+    writeFileSync(join(dir, `${shortHash(project + "\0" + session)}.json`), JSON.stringify({ version: 1, project_id: project, checkout: root, agent: "codex", session_id: session, seen_at: seen, finished: options.finished, transcript: options.transcript ?? "" }));
   }
   return id;
+}
+function unchecked(id: string, source: KnowledgeEntry["mex"]["source"], evidence: KnowledgeEntry["mex"]["evidence"]) {
+  const dir = join(home, "projects", project, "notes"); mkdirSync(dir, { recursive: true });
+  const text = "Run the test suite with the local environment set.";
+  writeFileSync(join(dir, id + ".md"), serializeEntry({ text, mex: { id, kind: "recipe", scope: ["**"], source, evidence,
+    one_line: text, checks: [], status: "active", created: "2026-01-01" } }));
 }
 function queue() { registerJobKind(createFilterKind(deps)); return enqueueJob(writer, { kind: "filter", projectId: project, params: params() }).job.id; }
 async function run(id: string) { await runOneBatch(writer, "filter-test", { only: new Set([id]) }); return row(id); }
@@ -70,6 +77,50 @@ beforeEach(() => {
 afterEach(() => { hooks.close(); writer.close(); vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); });
 
 describe("filter batches and provenance", () => {
+  it("finishes without a model call for unchecked fail-pass observations alone", async () => {
+    writer.db.prepare("DELETE FROM settings WHERE scope='global' AND key='learning.statements'").run();
+    unchecked("mx_fix" + "1".repeat(32), { type: "observed", producer: "fail-pass", ref: "capture journal" }, "observed");
+    const job = await run(queue());
+    expect(calls).toHaveLength(0);
+    expect(job.state).toBe("done");
+    expect(batches()).toHaveLength(0);
+  });
+  it("only enriches explicit person quotes when observations and typed messages are also present", async () => {
+    writer.db.prepare("DELETE FROM settings WHERE scope='global' AND key='learning.statements'").run();
+    const first = add("ended", "A typed statement while opted out.", { finished: true });
+    unchecked("mx_fix" + "2".repeat(32), { type: "observed", producer: "fail-pass", ref: "capture journal" }, "observed");
+    unchecked("mx_quoted1", { type: "docs", ref: "README.md", quote: "Only a document quote" }, "docs");
+    unchecked("mx_mixed01", { type: "person", ref: "mixed", quote: "Unconfirmed quote" }, "observed");
+    unchecked("mx_blank01", { type: "person", ref: "blank", quote: "   " }, "person");
+    const saved = note({ text: "Tests use vitest because the project chose it." }, { projectPath: root, home });
+    await run(queue());
+    expect(calls).toHaveLength(1);
+    const input = inputOf(calls[0]!);
+    expect(input.messages).toEqual([]);
+    expect(input.notes.map(n => n.id)).toEqual([saved.entry.mex.id]);
+    expect(writer.setting(project, "journal.consumed")).toBe(String(first));
+    writer.db.prepare("INSERT OR REPLACE INTO settings(scope,key,value) VALUES('global','learning.statements','on')").run();
+    add("later", "Another message after opting in.", { finished: true });
+    const next = filterInput(writer, project, params(), true, now)!;
+    expect(next.notes).toEqual([]);
+    expect(next.messages.map(m => m.text)).toEqual(["Another message after opting in."]);
+  });
+  it("advances an opt-out scan by ID without loading typed content or previous replies", () => {
+    writer.db.prepare("DELETE FROM settings WHERE scope='global' AND key='learning.statements'").run();
+    const id = add("ended", "Omitted", { finished: true, transcript: join(base, "unused.jsonl") });
+    note({ text: "An explicit note still needs checking." }, { projectPath: root, home });
+    const scan = { after: 0 };
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    const replies = vi.spyOn(transcript, "replyContexts");
+    try {
+      expect(filterInput(writer, project, params(), true, now, scan)?.notes).toHaveLength(1);
+      expect(scan).toMatchObject({ through: id, more: false, deferred: [] });
+      expect(replies).not.toHaveBeenCalled();
+      const queries = prepare.mock.calls.map(([sql]) => sql).filter(sql => /FROM journal/i.test(sql));
+      expect(queries).toHaveLength(1);
+      expect(queries[0]).not.toMatch(/\b(text|marks)\b|\*/iu);
+    } finally { replies.mockRestore(); prepare.mockRestore(); }
+  });
   it("uses the 20-message / 24-hour thresholds for expensive runs", () => {
     for (let i = 0; i < 19; i++) add("s", `message ${i}`);
     expect(filterInput(writer, project, params(), false, now)).toBeUndefined();
@@ -475,9 +526,9 @@ it("uses assistant tails only as transient context from a contained host transcr
     { type: "response_item", payload: { role: "user", content: [{ type: "input_text", text: "no, the other one" }] } },
   ].map(r => JSON.stringify(r)).join("\n") + "\n");
   add("s", "no, the other one"); const messages = filterInput(writer, project, params(), true, now)!.messages;
-  replyContexts(file, "codex", messages); expect(messages[0]!.previous_reply).toBe("I suggest the old parser.");
+  transcript.replyContexts(file, "codex", messages); expect(messages[0]!.previous_reply).toBe("I suggest the old parser.");
   const outside = join(base, "outside.jsonl"); writeFileSync(outside, readFileSync(file));
-  messages[0]!.previous_reply = null; replyContexts(outside, "codex", messages); expect(messages[0]!.previous_reply).toBeNull();
+  messages[0]!.previous_reply = null; transcript.replyContexts(outside, "codex", messages); expect(messages[0]!.previous_reply).toBeNull();
 });
 
 it("reads a previous host's reply when the next session uses another agent", () => {

@@ -3,7 +3,7 @@
  * killed halfway can be finished or discarded. Cleanup never forces and
  * stops at any link or junction.
  */
-import { lstatSync, readdirSync, readlinkSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { linkSync, lstatSync, readdirSync, readlinkSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { randomBytes } from "node:crypto";
 import { KnowledgeError } from "./contract.js";
@@ -18,9 +18,13 @@ export interface ShareState {
   /** The temporary worktree's folder. */
   worktree: string;
   step: ShareStep;
+  /** The process making the share, while it can still write to the worktree. */
+  pid?: number;
   ids: string[];
   started: string;
   baseName?: string;
+  /** Exact staged tree reviewed before a dashboard share began. */
+  expectedTree?: string;
   /** Exact approved notes, so recovery cannot silently accept later edits. */
   entryHashes?: Record<string, string>;
   /** The same approved source receipts must still accompany those entries. */
@@ -41,13 +45,23 @@ export function readShareState(projectDirectory: string): ShareState | undefined
   } catch { throw new KnowledgeError("SHARE_STATE", "The unfinished share record could not be read safely; it was kept for review."); }
 }
 
-export function saveShareState(projectDirectory: string, state: ShareState): void {
+export function saveShareState(projectDirectory: string, state: ShareState, first = false): void {
   const file = join(projectDirectory, SHARE_STATE);
   const temporary = `${file}.${randomBytes(6).toString("hex")}.tmp`;
   const text = `${JSON.stringify(state, null, 2)}\n`;
   if (Buffer.byteLength(text) > 1024 * 1024) throw new KnowledgeError("SHARE_STATE", "The share's progress record exceeds its size limit.");
-  writeFileSync(temporary, text, { mode: 0o600 });
-  renameSync(temporary, file);
+  try {
+    writeFileSync(temporary, text, { mode: 0o600, flag: "wx" });
+    if (first) linkSync(temporary, file);
+    else renameSync(temporary, file);
+  } catch (error) {
+    if (first && (error as NodeJS.ErrnoException).code === "EEXIST") {
+      throw new KnowledgeError("SHARE_IN_PROGRESS", "Another share has already started.");
+    }
+    throw error;
+  } finally {
+    try { unlinkSync(temporary); } catch { /* already renamed or absent */ }
+  }
 }
 
 export function clearShareState(projectDirectory: string): void {

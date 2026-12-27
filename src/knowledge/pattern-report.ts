@@ -47,7 +47,7 @@ function patternedEntries(options: KnowledgeOptions): KnowledgeEntry[] {
     try { out.push(parseEntry(content)); } catch { /* an unreadable note is reported elsewhere */ }
   }
   for (const team of teamEntries(options).entries) out.push(team.entry);
-  return out.filter(entry => entry.mex.status === "active" && (entry.mex.when?.some(w => w.type !== "creates") ?? false));
+  return out.filter(entry => entry.mex.status === "active" && (entry.mex.when?.some(w => w.type !== "creates" && w.type !== "hand-in") ?? false));
 }
 
 export function patternReport(options: KnowledgeOptions, now = new Date()): PatternReport {

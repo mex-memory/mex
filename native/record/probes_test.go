@@ -209,6 +209,40 @@ func TestAgentRuleReportRollsBackItsControlReceipt(t *testing.T) {
 	}
 }
 
+func TestUntiedReportsShareANamedSession(t *testing.T) {
+	location := testLocation(t)
+	now := time.Now()
+	save := func(entry, session, invocation, detail string) {
+		t.Helper()
+		if err := SaveAgentRuleReport(location, entry, session, "project", "/repo", invocation, detail, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save("mx_abcdef", "chat", "one", "first report")
+	save("mx_abcdef", "chat", "two", "second report")
+	save("mx_abcdef", "other", "three", "other chat")
+	save("mx_abcdef", "", "four", "no chat")
+	save("mx_other", "chat", "five", "other rule")
+	h, err := openHooks(location, testBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	var sessions, chatDeliveries, chatFollowups int
+	if err = h.db.QueryRow(`SELECT count(*) FROM sessions WHERE session_id LIKE 'mex:wrong:%'`).Scan(&sessions); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.db.QueryRow(`SELECT count(*) FROM deliveries WHERE session_id=?`, "mex:wrong:chat").Scan(&chatDeliveries); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.db.QueryRow(`SELECT count(*) FROM followups f JOIN deliveries d ON d.id=f.delivery_id WHERE d.session_id=? AND d.entry_id=?`, "mex:wrong:chat", "mx_abcdef").Scan(&chatFollowups); err != nil {
+		t.Fatal(err)
+	}
+	if sessions != 3 || chatDeliveries != 2 || chatFollowups != 2 {
+		t.Fatalf("sessions %d, chat deliveries %d, followups on the first rule %d", sessions, chatDeliveries, chatFollowups)
+	}
+}
+
 func TestProbeDeduplicationIsolationAndCounts(t *testing.T) {
 	h, err := openHooks(testLocation(t), testBudget)
 	if err != nil {

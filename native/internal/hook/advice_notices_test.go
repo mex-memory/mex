@@ -37,7 +37,7 @@ func TestAdviceNoticeOnlyNextNewSessionOnSameBranch(t *testing.T) {
 	checkout := judgeRepo(t)
 	id := seedAdviceNotice(t, h, checkout, "claude-code")
 	ev := contract.Event{Kind: contract.SessionStart, Agent: "claude-code", ProjectID: projectID, Checkout: checkout, SessionID: "next"}
-	if ids, line := adviceNotice(ev, h, h.mex); len(ids) != 1 || ids[0] != id || !strings.Contains(line, "mex report") {
+	if ids, line := adviceNotice(ev, h, h.mex); len(ids) != 1 || ids[0] != id || !strings.Contains(line, "1 local advisory") || !strings.HasSuffix(line, " · run mex report in a terminal") {
 		t.Fatal(ids, line)
 	}
 	for _, mode := range []string{"same-session", "resume", "compact", "child", "other-checkout", "other-branch"} {
@@ -81,18 +81,30 @@ func TestAdviceReceiptFollowsCompleteVisibleOutput(t *testing.T) {
 				}
 				return seen
 			}
-			Run([]string{agent, "SessionStart"}, strings.NewReader(string(payload)), failedJudgeOutput{}, io.Discard, env)
+			// No surface is named, so a session start stays queued until the prompt.
+			_, start := run(t, []string{agent, "SessionStart"}, strings.NewReader(string(payload)), env)
+			if strings.Contains(start, "local advisor") || shown() {
+				t.Fatal("hidden start displayed or acknowledged the advisory")
+			}
+			Run([]string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), failedJudgeOutput{}, io.Discard, env)
 			if shown() {
 				t.Fatal("failed output marked advisory shown")
 			}
-			_, out := run(t, []string{agent, "SessionStart"}, strings.NewReader(string(payload)), env)
-			if !strings.Contains(out, "local advisories") || !shown() {
+			_, out := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
+			if !strings.Contains(out, "1 local advisory") || !shown() || strings.Contains(out, "additionalContext\":\"MEX ·") {
 				t.Fatal(out, shown())
 			}
-			_, again := run(t, []string{agent, "SessionStart"}, strings.NewReader(string(payload)), env)
-			if strings.Contains(again, "local advisories") {
+			_, again := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
+			if strings.Contains(again, "local advisor") {
 				t.Fatal(again)
 			}
 		})
+	}
+}
+
+func TestAdvicePersonLineUsesPluralAndKeepsItsNextStep(t *testing.T) {
+	if got := advicePersonLine(2, strings.Repeat("x", 140)); !strings.HasPrefix(got, "MEX · 2 local advisories ") ||
+		!strings.HasSuffix(got, " · run mex report in a terminal") || len([]rune(got)) >= 120 || strings.ContainsAny(got, "\r\n") {
+		t.Fatal(got)
 	}
 }

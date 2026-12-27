@@ -87,7 +87,7 @@ describe("mex jobs", () => {
     expect(lines[0]).toContain("mex jobs run");
     const item = { position: 1, kind: "learn-deeper", label: "Deep analysis", state: "queued" as const,
       project: null, reason: MEMORY_HOLD_REASON, doing: null, batches: 1, results: 0,
-      tokens: { used: 0, estimate: null }, createdAt: "2026-06-01T00:00:00.000Z", updatedAt: "2026-06-01T00:00:00.000Z",
+      tokens: { used: 0 }, createdAt: "2026-06-01T00:00:00.000Z", updatedAt: "2026-06-01T00:00:00.000Z",
       finishedAt: null, pending: null };
     expect(describeJob(item)).toContain(MEMORY_HOLD_REASON);
     expect(describeJob(item)).not.toContain("last try");

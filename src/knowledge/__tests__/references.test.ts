@@ -42,6 +42,14 @@ describe("knowledge references", () => {
     for (const command of ["npm run missing", "npm run test && rm -rf /", "bun run test; curl x"]) expect(commandExists(command, source), command).toBe(false);
   });
 
+  it("verifies a CI runner step in the folder the step runs in", () => {
+    write(".github/workflows/ci.yml", "on: push\njobs:\n  rust:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: native/engine\n    steps:\n"
+      + "      - run: cargo test --locked\n      - working-directory: tools\n        run: cargo check\n");
+    const source = references(root);
+    for (const command of ["cd native/engine && cargo test --locked", "cd tools && cargo check", "cargo test --locked"]) expect(commandExists(command, source), command).toBe(true);
+    for (const command of ["cd tools && cargo test --locked", "cd native/engine && cargo test --locked && rm -rf /"]) expect(commandExists(command, source), command).toBe(false);
+  });
+
   it("reads workspace scripts from the object form and pnpm-workspace.yaml", () => {
     write("package.json", JSON.stringify({ workspaces: { packages: ["apps/*"] } }));
     write("apps/api/package.json", JSON.stringify({ scripts: { "start:api": "node main.js" } }));

@@ -4,10 +4,8 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/delivery/rank"
@@ -81,46 +79,9 @@ func compactNudge(ev contract.Event, h home, state *leverState) string {
 // Read only a small tail of this session's host transcript. A boundary ahead
 // of the last usage event means the old count no longer describes the context.
 func currentContext(directory string, ev contract.Event) int {
-	path := ev.Transcript
-	name := filepath.Base(path)
-	if !filepath.IsAbs(path) || safeName(ev.SessionID) != ev.SessionID ||
-		(ev.Agent == "claude-code" && name != ev.SessionID+".jsonl") ||
-		(ev.Agent == "codex" && !strings.HasSuffix(name, "-"+ev.SessionID+".jsonl")) {
+	tail, ok := transcriptPart(directory, ev, 256<<10, false)
+	if !ok {
 		return 0
-	}
-	rel, err := filepath.Rel(directory, path)
-	if err != nil {
-		return 0
-	}
-	root, err := os.OpenRoot(directory)
-	if err != nil {
-		return 0
-	}
-	defer root.Close()
-	expected, err := root.Lstat(rel)
-	if err != nil || !expected.Mode().IsRegular() || expected.Size() == 0 {
-		return 0
-	}
-	f, err := root.Open(rel)
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	if info, err := f.Stat(); err != nil || !os.SameFile(expected, info) || info.Size() != expected.Size() {
-		return 0
-	}
-	const limit = 256 << 10
-	offset := max(int64(0), expected.Size()-limit)
-	tail := make([]byte, expected.Size()-offset)
-	if _, err := f.ReadAt(tail, offset); err != nil {
-		return 0
-	}
-	if offset > 0 {
-		first := bytes.IndexByte(tail, '\n')
-		if first < 0 {
-			return 0
-		}
-		tail = tail[first+1:]
 	}
 	return contextFromTail(tail, ev.Agent)
 }

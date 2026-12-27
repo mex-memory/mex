@@ -1,4 +1,4 @@
-import { mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { writeAtomic } from "../file-index/store.js";
 import { shortHash } from "./project.js";
@@ -23,10 +23,16 @@ export function hookCheckoutText(row: Row): string {
   })}\n`;
 }
 
-/** Strict publication for commands which must report an off switch as saved. */
-export function writeHookCheckout(row: Row, recordDirectory: string): void {
+function checkoutMirrorDirectory(recordDirectory: string): string {
   const directory = join(recordDirectory, HOOK_CHECKOUTS_DIRECTORY);
   mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (!lstatSync(directory).isDirectory()) throw new Error("The hook checkout directory is redirected.");
+  return directory;
+}
+
+/** Strict publication for commands which must report an off switch as saved. */
+export function writeHookCheckout(row: Row, recordDirectory: string): void {
+  const directory = checkoutMirrorDirectory(recordDirectory);
   const file = join(directory, `${shortHash(row.path)}.json`);
   const text = hookCheckoutText(row);
   try { if (readFileSync(file, "utf8") === text) return; } catch { /* publish below */ }
@@ -40,9 +46,8 @@ export function writeHookCheckouts(db: Source, recordDirectory: string): void {
     // Serialize the read and publication with checkout mutations. Otherwise
     // an older registration snapshot can overwrite a newer off command.
     db.exec("BEGIN IMMEDIATE"); held = true;
-    const directory = join(recordDirectory, HOOK_CHECKOUTS_DIRECTORY);
+    const directory = checkoutMirrorDirectory(recordDirectory);
     const rows = db.prepare("SELECT project_id,path,state,off_until,provisional FROM checkouts").all() as Row[];
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
     const keep = new Set<string>();
     for (const row of rows) {
       const name = `${shortHash(row.path)}.json`;

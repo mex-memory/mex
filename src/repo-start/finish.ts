@@ -32,6 +32,8 @@ export interface FinishOptions {
   writer: RecordWriter;
   projectId: string;
   jobs: readonly FinishJob[];
+  /** Live terminal reservation while this runner waits for its children. */
+  setupOwner?: string;
   mode: ScreenMode;
   /** Redraw a progress line in place (a colour terminal); otherwise print only the results. */
   live: boolean;
@@ -123,8 +125,9 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
   const { ownerId, recoverInterruptedJobs, releaseJobs, requestJob, runOneBatch } = await import("../record/jobs.js");
   const { writer } = options;
   const self = ownerId("foreground");
-  // A run killed while it waited left its jobs running under a dead process: queue them again.
-  recoverInterruptedJobs(writer, self);
+  // Spare the live setup reservation during recovery. The children need their own
+  // owner so handing them off on timeout doesn't release setup before its final update.
+  recoverInterruptedJobs(writer, options.setupOwner ?? self);
   const only = new Set(options.jobs.map(job => job.id));
   /** Jobs this run leaves to the background process (a big repo's code map). */
   const background = new Set<string>();

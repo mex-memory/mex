@@ -23,10 +23,13 @@ export const TELEMETRY_COMMANDS = [
   "inbox.proposal.reject", "inbox.proposal.withdraw", "inbox.proposal.mark-stale", "inbox.proposal.repair",
   "relay.draft.save", "relay.draft.delete", "relay.publish", "relay.acknowledge", "relay.close",
 ] as const;
+/** The dashboard's pages (packages/hub-web/src/machine/routes.ts), plus its intro and not-found screens. */
 export const TELEMETRY_PAGES = [
-  "home", "search", "knowledge", "knowledge_detail", "code", "code_symbol", "workstreams",
-  "specs", "spec_detail", "playbooks", "catch_up", "inbox", "relays", "members", "activity",
-  "jobs", "health", "settings", "setup", "not_found",
+  "intro", "home", "knowledge", "knowledge_items", "knowledge_review", "knowledge_rule_files",
+  "knowledge_brief", "activity_sessions", "activity_jobs", "activity_usage", "activity_deep_analysis",
+  "settings_repo", "settings_general", "settings_agents", "settings_privacy", "settings_storage", "settings_health",
+  "settings_uninstall", "setup", "setup_quick", "setup_questions",
+  "setup_deep_analysis", "setup_done", "not_found",
 ] as const;
 export const TELEMETRY_ACTIONS = [
   "member.add", "member.update", "member.deactivate", "member.reactivate", "member.select", "member.clear",

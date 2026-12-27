@@ -1807,6 +1807,7 @@ function matchVanishedNodes(
     compatibilitySignatureKey,
   );
   const byBody = groupUnique(fresh.filter((node) => node.bodyHash), (node) => `${node.kind}\0${node.bodyHash}`);
+  const unresolved: GraphNode[] = [];
   for (const old of oldNodes) {
     if (freshIds.has(old.id)) continue;
     const qualified = byQualified.get(`${old.filePath}\0${old.kind}\0${old.qualifiedName}`);
@@ -1828,10 +1829,15 @@ function matchVanishedNodes(
       });
       plan.canonicalMap.set(old.id, match.node.id);
     } else {
-      const baseline = fingerprints.get(old.id);
-      if (baseline && baseline.tokenCount >= MIN_TOKENS) {
-        plan.fingerprints.push({ id: old.id, kind: old.kind, baseline });
-      }
+      unresolved.push(old);
+    }
+  }
+  if (unresolved.length === 0) return;
+  const batched = fingerprints.getV5ContinuityBaselines(unresolved.map((node) => node.id), plan.oldAliases);
+  for (const old of unresolved) {
+    const baseline = batched ? batched.get(old.id) ?? null : fingerprints.get(old.id);
+    if (baseline && baseline.tokenCount >= MIN_TOKENS) {
+      plan.fingerprints.push({ id: old.id, kind: old.kind, baseline });
     }
   }
 }
@@ -1847,11 +1853,13 @@ function createCompatibilityAliases(
   }
   if (plan.fingerprints.length > 0) {
     const freshById = new Map(fresh.map((node) => [node.id, node]));
-    for (const old of plan.fingerprints) {
-      const match = fingerprintAliasMatch(old, old.baseline, freshFingerprints, id => freshById.get(id));
-      if (!match) continue;
-      store.insertAlias(old.id, match.node.id, match.method, match.confidence);
-      plan.canonicalMap.set(old.id, match.node.id);
+    if (!applyV5FingerprintAliases(store, plan, freshById, freshFingerprints)) {
+      for (const old of plan.fingerprints) {
+        const match = fingerprintAliasMatch(old, old.baseline, freshFingerprints, id => freshById.get(id));
+        if (!match) continue;
+        store.insertAlias(old.id, match.node.id, match.method, match.confidence);
+        plan.canonicalMap.set(old.id, match.node.id);
+      }
     }
   }
   for (const alias of plan.oldAliases) {
@@ -1925,12 +1933,64 @@ function fingerprintAliasMatch(
     .filter(candidate => matchesKind(candidate.nodeId))
     .map(candidate => ({ nodeId: candidate.nodeId, score: minhashJaccard(baseline.minhash, candidate.fingerprint.minhash) }))
     .sort((left, right) => right.score - left.score || left.nodeId.localeCompare(right.nodeId));
-  const best = scored[0];
+  const winner = fingerprintAliasWinner(scored[0], scored[1]);
+  if (!winner) return null;
+  const node = lookupNode(winner.nodeId);
+  return node ? { node, method: "fingerprint", confidence: winner.score } : null;
+}
+
+type FingerprintAliasScore = { nodeId: string; score: number };
+
+function fingerprintAliasBeats(left: FingerprintAliasScore, right: FingerprintAliasScore | undefined): boolean {
+  return !right || left.score > right.score
+    || (left.score === right.score && left.nodeId.localeCompare(right.nodeId) < 0);
+}
+
+function fingerprintAliasWinner(
+  best: FingerprintAliasScore | undefined,
+  runnerUp: FingerprintAliasScore | undefined,
+): FingerprintAliasScore | null {
   if (!best || best.score < 0.95) return null;
-  const runnerUp = scored[1];
   if (runnerUp && best.score - runnerUp.score < 0.08) return null;
-  const node = lookupNode(best.nodeId);
-  return node ? { node, method: "fingerprint", confidence: best.score } : null;
+  return best;
+}
+
+/** V5 full-publication alias fallback: match pending queries in bounded destination scans. */
+function applyV5FingerprintAliases(
+  store: GraphStore,
+  plan: CompatibilityAliasPlan,
+  freshById: ReadonlyMap<string, GraphNode>,
+  freshFingerprints: FingerprintStore,
+): boolean {
+  const queries = plan.fingerprints;
+  const tops = queries.map(() => ({
+    best: undefined as FingerprintAliasScore | undefined,
+    runnerUp: undefined as FingerprintAliasScore | undefined,
+  }));
+  const streamed = freshFingerprints.forEachV5BandMatch(
+    queries.map((query) => query.baseline),
+    (queryIndex, nodeId, minhash) => {
+      const query = queries[queryIndex]!;
+      if (freshById.get(nodeId)?.kind !== query.kind) return;
+      const candidate = { nodeId, score: minhashJaccard(query.baseline.minhash, minhash) };
+      const top = tops[queryIndex]!;
+      if (fingerprintAliasBeats(candidate, top.best)) {
+        top.runnerUp = top.best;
+        top.best = candidate;
+      } else if (fingerprintAliasBeats(candidate, top.runnerUp)) {
+        top.runnerUp = candidate;
+      }
+    },
+  );
+  if (!streamed) return false;
+  for (let index = 0; index < queries.length; index += 1) {
+    const winner = fingerprintAliasWinner(tops[index]!.best, tops[index]!.runnerUp);
+    const node = winner ? freshById.get(winner.nodeId) : undefined;
+    if (!winner || !node) continue;
+    store.insertAlias(queries[index]!.id, node.id, "fingerprint", winner.score);
+    plan.canonicalMap.set(queries[index]!.id, node.id);
+  }
+  return true;
 }
 
 function groupUnique<T>(values: readonly T[], key: (value: T) => string): Map<string, T[]> {

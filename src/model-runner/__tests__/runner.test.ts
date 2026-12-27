@@ -57,6 +57,41 @@ describe("model selection", () => {
       }
     }
   });
+  it("pins background maintenance to its own model and high effort in every setup", () => {
+    for (const setup of [undefined, "mixed", "best-only"] as const) {
+      expect(selectModel("claude", { role: "maintenance", setup })).toBe("claude-haiku-5-5");
+      expect(selectModel("codex", { role: "maintenance", setup })).toBe("gpt-6-luna");
+      const claude = buildModelCommand("claude", "", { role: "maintenance", setup }).args;
+      expect(claude.filter(arg => arg === "--model")).toHaveLength(1);
+      expect(claude.slice(claude.indexOf("--model"), claude.indexOf("--model") + 4))
+        .toEqual(["--model", "claude-haiku-5-5", "--effort", "high"]);
+      for (const isolatedText of [false, true]) {
+        const codex = buildModelCommand("codex", "-", { role: "maintenance", setup, isolatedText }).args;
+        expect(codex.filter(arg => arg === "--model")).toHaveLength(1);
+        expect(codex.filter(arg => arg.startsWith("model_reasoning_effort="))).toEqual(['model_reasoning_effort="high"']);
+        expect(codex.slice(codex.indexOf("--model"), codex.indexOf("--model") + 4))
+          .toEqual(["--model", "gpt-6-luna", "-c", 'model_reasoning_effort="high"']);
+      }
+    }
+    // The shared cheap row that other cheap calls use is unchanged.
+    expect(DEFAULT_MODELS.claude).toMatchObject({ cheap: "haiku", cheapEffort: "medium" });
+    expect(DEFAULT_MODELS.codex).toMatchObject({ cheap: "gpt-6-luna", cheapEffort: "high" });
+  });
+  it("never falls back from maintenance to another model", () => {
+    const models = { ...DEFAULT_MODELS, claude: { cheap: "cheap-fixture", best: "best-fixture" } };
+    expect(() => selectModel("claude", { role: "maintenance", models })).toThrow("Invalid model table entry");
+    expect(() => selectModel("claude", { role: "maintenance", models: { ...models, claude: { ...models.claude, maintenance: "--flag" } } }))
+      .toThrow("Invalid model table entry");
+    for (const maintenanceEffort of [undefined, "medium"]) {
+      expect(() => selectModel("claude", { role: "maintenance", models: { ...DEFAULT_MODELS, claude: { ...DEFAULT_MODELS.claude, maintenanceEffort } } }))
+        .toThrow("Invalid model table entry");
+    }
+    for (const agent of ["gemini", "copilot"] as const) expect(() => selectModel(agent, { role: "maintenance" })).toThrow("Invalid model table entry");
+  });
+  it("prices every maintenance model so automatic admission can run it", async () => {
+    const { knownPrice } = await import("../budget-prices.js");
+    for (const agent of ["claude", "codex"] as const) expect(knownPrice(selectModel(agent, { role: "maintenance" }))).toBe(true);
+  });
   it("uses the best effort when a replacement table has no cheap model", () => {
     const models = { ...DEFAULT_MODELS, claude: { cheap: null, cheapEffort: "low", best: "best-fixture", bestEffort: "high" } };
     const args = buildModelCommand("claude", "", { role: "cheap", models }).args;
@@ -187,6 +222,22 @@ describe("one-shot model runner with fake agents", () => {
     expect(result.selectedModel).toBe(DEFAULT_MODELS[agent].best);
     expect(saved()).toHaveLength(1); expect(saved()[0]).toMatchObject({agent,model:"unknown",purpose:"filter.test",estimated:0});
     expect(JSON.stringify(saved())).not.toContain("PRIVATE_PROMPT");
+  });
+  it.each([
+    ["claude", ["--model", "claude-haiku-5-5", "--effort", "high"]],
+    ["codex", ["--model", "gpt-6-luna", "-c", 'model_reasoning_effort="high"']],
+  ] as const)("launches %s maintenance with the pinned model and effort and admits it automatically", async (agent, pinned) => {
+    const root = fixture();
+    const spawn = transport(`process.stdin.resume();process.stdin.on('end',()=>{for(const e of ${JSON.stringify(done(agent))}){process.stdout.write(JSON.stringify(e));process.stdout.write(String.fromCharCode(10));}});`);
+    const result = await runModel({ agent, role: "maintenance", setup: "best-only", prompt: "task", projectRoot: root, purpose: "judge",
+      automatic: { estimate: { input: 100, cache_write: 0, cache_read: 0, output: 100 } }, __internal: { spawn } });
+    expect(result.selectedModel).toBe(pinned[1]);
+    const [command, args] = spawn.mock.calls[0]!;
+    expect(command).toBe(agent);
+    expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 4)).toEqual(pinned);
+    const reader = openRecordReadOnly()!;
+    try { expect(reader.all("SELECT requested_model, state FROM model_batches")).toEqual([{ requested_model: pinned[1], state: "done" }]); }
+    finally { reader.close(); }
   });
   it("honors pre-start cancellation and the suite's no-real-agent guard", async () => {
     const root=fixture(), c=new AbortController(); c.abort(); const spawn=transport("process.exit(99)");
@@ -351,6 +402,11 @@ describe("one-shot model runner with fake agents", () => {
     expect(spawn).toHaveBeenCalledTimes(3);
     expect(spawn.mock.calls[2][1]).not.toContain("--effort");
     expect(saved()).toHaveLength(2);
+
+    // An older CLI must never silently downgrade background verification.
+    await expect(runLegacyModel({ ...request, role: "maintenance" })).rejects.toMatchObject({ category: "arguments" });
+    expect(spawn).toHaveBeenCalledTimes(4);
+    expect(spawn.mock.calls[3][1]).toEqual(expect.arrayContaining(["claude-haiku-5-5", "--effort", "high"]));
   });
 
   it("keeps the requested model separate from a reported model", async () => {

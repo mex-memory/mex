@@ -452,7 +452,7 @@ async function runLockedSetup(
         mode, stage: "needs_population", populated: isScaffoldPopulated(mexDir), ready: false, selectedTools,
         prompt: SETUP_HANDOFF_PROMPT, populationTool: null, populationCompleted: false,
         commitCommands: setupCommitCheckpointCommands(selectedTools), anchorNotes,
-        message: `${unfinished.line} No agent CLI could run here, so paste the prompt into your agent; it runs \`mex setup next\` until setup is complete.`,
+        message: `${unfinished.line} No agent CLI could run here, so paste the prompt into your agent; it runs \`mex\`, which opens the setup page for the person.`,
       };
     }
   }
@@ -599,7 +599,7 @@ async function runLockedSetup(
         const unfinished = await prepareSetupQueue(projectRoot, { mode, projectState: state, scannerBrief, ...(options.perSubsystem?.env === undefined ? {} : { env: options.perSubsystem.env }) });
         handoff = { line: unfinished.line };
       } catch (error) {
-        options.onMessage?.(`Warning: Could not record the setup plan for \`mex setup next\` (${error instanceof Error ? error.message : String(error)}). It is created on its first run.`);
+        options.onMessage?.(`Warning: Could not record the setup plan (${error instanceof Error ? error.message : String(error)}). It is created on its first run.`);
       }
     }
     return {
@@ -615,7 +615,7 @@ async function runLockedSetup(
       anchorNotes,
       ...(coverageNotice ? { coverageNotice } : {}),
       message: handoff !== null
-        ? `${options.confirmPopulation === true ? "Required scaffold placeholders remain. " : ""}${handoff.line} No agent CLI could run here, so paste the prompt into your agent; it runs \`mex setup next\` until setup is complete.`
+        ? `${options.confirmPopulation === true ? "Required scaffold placeholders remain. " : ""}${handoff.line} No agent CLI could run here, so paste the prompt into your agent; it runs \`mex\`, which opens the setup page for the person.`
         : coverageNotice !== undefined
         ? `The shared scaffold files still have required placeholders, so setup did not finalize. ${coverageNotice} Rerun \`mex setup\` to continue.`
         : populationCompleted

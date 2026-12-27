@@ -28,6 +28,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/crossing"
@@ -60,6 +61,7 @@ type bump struct {
 	rel     string
 	project string
 	check   string // checkout
+	review  *reviewEdit
 }
 
 // SpeedBump decides one pre-tool event. The empty reply lets the call run.
@@ -71,12 +73,16 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	if t := ev.Tool.Name; t != contract.ToolEdit && t != contract.ToolWrite && t != contract.ToolPatch && t != contract.ToolShell {
 		return contract.Reply{}
 	}
+	if env.fault("speed-bump") {
+		return contract.Reply{}
+	}
 	found := bumpCandidates(ev, env)
 	if len(found) == 0 {
 		return contract.Reply{}
 	}
 	h, err := record.OpenHooks(record.Location{Directory: env.RecordDirectory, Hooks: filepath.Join(env.RecordDirectory, "hooks.db")})
 	if err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{}
 	}
 	defer h.Close()
@@ -84,10 +90,14 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	defer noise.close()
 	retirements := entries.Retirements{Directory: env.RecordDirectory}
 	defer retirements.Close()
-	epoch, _, err := h.CurrentEpoch(ev.SessionID, ev.AgentID)
+	epoch, open, err := h.CurrentEpoch(ev.SessionID, ev.AgentID)
 	if err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{}
 	}
+	// A closed epoch is still named, so the receipt is refused as usual. A
+	// subagent's first tool call has no epoch yet; recording the stop opens one.
+	knownEpoch := open || epoch.Closed
 	file := bumpStatePath(env.RecordDirectory, ev)
 	state := loadBumpState(file, epoch.Number)
 	full := map[string]map[[2]string]*entries.Item{}
@@ -148,16 +158,18 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 		if b.item.Entry.Learned() && noise.suppressed(b.project, id) {
 			continue
 		}
-		if !retirements.Allows(b.project, b.item) {
-			continue // dropped by the person: the note file stays, the record says so
+		if !retirements.Allows(b.project, b.check, b.item) {
+			continue
 		}
 		v, ok, err := h.VerdictOf(b.project, b.check, id)
-		if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed) && !keeps(b.check, id)) {
+		// A learned rule's verdict is decided by shape, from its current key:
+		// a stored row can be older than the edit that settles it.
+		if !b.item.Entry.Learned() && (err != nil || (ok && (v.Verdict == broken || v.Verdict == changed) && !keeps(b.check, id))) {
 			continue // a rule the code no longer supports never stops an edit
 		}
 		{
 			it := fullItem(b)
-			if it == nil {
+			if it == nil || (b.review != nil && !b.review.proved(it.Entry, b.rel, b.check, b.trigger.Pattern)) {
 				continue
 			}
 			verdict := unknown
@@ -167,7 +179,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			shaped := shapeBump(b, it, verdict)
 			if shaped.action != "given" {
 				if it.Entry.Learned() && shaped.action == "replaced" && rechecking == "" {
-					rechecking = learnedPointer(id)
+					rechecking = contract.MarkAs("recheck", learnedPointer(id))
 				}
 				continue
 			}
@@ -177,9 +189,14 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 		}
 		if state.Stopped[id] {
 			// The agent went ahead: this rule is being changed on purpose.
-			if !state.Passed[id] {
+			// Each file it goes ahead in is its own crossing, the stopped
+			// edit made again too, so every file is named.
+			if !state.passedIn(id, b.rel) {
 				state.Passed[id] = true
-				state.remember(b)
+				state.PassedFiles[id] = append(state.PassedFiles[id], b.rel)
+				if env.SessionActivity == nil {
+					state.remember(b)
+				}
 				overrides = append(overrides, b)
 			}
 			continue
@@ -188,8 +205,9 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	}
 	if len(stop) == 0 {
 		if len(overrides) > 0 && state.save(file) == nil {
+			recordBumpActivity(ev, env, epoch.Number, nil, overrides)
 			noteCrossings(env, overrides)
-			bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
+			bumpReceipts(h, ev, env, epoch.Number, knownEpoch, overrides, "control", "override")
 		}
 		return contract.Reply{Context: rechecking}
 	}
@@ -198,11 +216,13 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	for _, b := range stop {
 		state.Stopped[b.item.Entry.ID] = true
 	}
-	if state.save(file) != nil {
+	if err := state.save(file); err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{} // without a record it could stop twice
 	}
+	recordBumpActivity(ev, env, epoch.Number, stop, overrides)
 	noteCrossings(env, overrides)
-	bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
+	bumpReceipts(h, ev, env, epoch.Number, knownEpoch, overrides, "control", "override")
 	fullStops := map[[4]string]bool{}
 	for _, b := range stop[:min(len(stop), bumpMaxReasons)] {
 		fullStops[[4]string{b.project, b.check, b.item.Level, b.item.Entry.ID}] = true
@@ -219,32 +239,24 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			// A retired, missing or rewritten note cannot supply the other reason.
 			if other == nil || other.Entry.Status != "active" || !other.Entry.Learned() || other.Entry.Kind != "decision" ||
 				!slices.Contains(other.Entry.Companions, it.Entry.ID) || !slices.Contains(other.Entry.When, b.trigger) ||
-				!retirements.Allows(b.project, other) {
+				!retirements.Allows(b.project, b.check, other) {
 				continue
 			}
-			v, ok, err := h.VerdictOf(b.project, b.check, id)
-			if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed) && !keeps(b.check, id)) {
-				continue
-			}
-			verdict := unknown
-			if ok {
-				verdict = v.Verdict
-			}
-			if shapeBump(b, other, verdict).action == "given" {
+			if shapeBump(b, other, unknown).action == "given" {
 				return strings.TrimSpace(other.Full)
 			}
 		}
 		return ""
 	}
 	reply, shown := renderBump(stop, fullItem, companion)
-	bumpReceipts(h, ev, env, epoch.Number, stop[:shown], "given", "")
+	bumpReceipts(h, ev, env, epoch.Number, knownEpoch, stop[:shown], "given", "")
 	for _, b := range stop {
 		noteViolation(env.RecordDirectory, b.project, b.item.Entry.ID, env.Now)
 	}
 	return contract.Reply{Decision: contract.Deny, Reason: reply, Context: rechecking}
 }
 
-func bumpReceipts(h *record.Hooks, ev contract.Event, env Environment, epoch int, rules []bump, action, detail string) {
+func bumpReceipts(h *record.Hooks, ev contract.Event, env Environment, epoch int, knownEpoch bool, rules []bump, action, detail string) {
 	requests := map[[2]string]*record.DeliveryRequest{}
 	for _, b := range rules {
 		e := b.item.Entry
@@ -254,14 +266,27 @@ func bumpReceipts(h *record.Hooks, ev contract.Event, env Environment, epoch int
 		key := [2]string{b.project, b.check}
 		req := requests[key]
 		if req == nil {
+			var expected *int
+			if knownEpoch {
+				n := epoch
+				expected = &n
+			}
 			req = &record.DeliveryRequest{
 				Session: record.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: b.project, Checkout: b.check},
-				AgentID: ev.AgentID, Now: env.Now, ExpectedEpoch: &epoch,
+				AgentID: ev.AgentID, Now: env.Now, ExpectedEpoch: expected,
 			}
 			requests[key] = req
 		}
 		req.Candidates = append(req.Candidates, record.DeliveryCandidate{EntryID: e.ID, Moment: "bump",
 			Form: "one-line", Action: action, Detail: detail, Kind: e.Kind, Level: b.item.Level, Mode: "on", Exempt: true, Resend: action == "given"})
+		if action == "given" {
+			last := &req.Candidates[len(req.Candidates)-1]
+			last.EntryHash, last.RulePath = b.item.Hash, b.rel
+		} else if ev.Tool != nil && ev.Tool.UseID != "" {
+			last := &req.Candidates[len(req.Candidates)-1]
+			last.EntryHash, last.RulePath = b.item.Hash, b.rel
+			last.RuleEditKey = capture.RuleEditKey(ev, *ev.Tool, env.Now)
+		}
 	}
 	for _, req := range requests {
 		_, _ = h.CheckAndMark(*req)
@@ -284,7 +309,7 @@ func completeCheck(it *entries.Item) bool {
 // bumpCandidates finds, without opening any database, the strong rules whose
 // anti-pattern the call adds in scope. One snapshot per checkout.
 func bumpCandidates(ev contract.Event, env Environment) []bump {
-	var out []bump
+	var out, quoted []bump
 	snaps := map[string]*entries.Snapshot{}
 	broad := map[string]func(*entries.Entry) bool{}
 	for _, v := range views(ev, env.Resolve) {
@@ -333,8 +358,10 @@ func bumpCandidates(ev contract.Event, env Environment) []bump {
 			m.project, m.check = v.project, v.checkout
 			out = append(out, m)
 		}
+		quoted = reviewedEdits(snap, v, quoted)
 	}
-	return out
+	// Exact matches always take priority over a possible delimiter variant.
+	return append(out, quoted...)
 }
 
 // matchEdit finds the rules in snap whose anti-pattern (or rejected option)
@@ -396,6 +423,21 @@ var importSpec = lazy(`(?:\bfrom\s*|\bimport\s*\(?\s*|\brequire\s*\(\s*)["']([^"
 // the file index resolves them, relative to the edited file; package imports
 // name no folder here and never stop an edit.
 func relationBump(it *entries.Item, rel, added, old string) (entries.Trigger, bool) {
+	var trigger entries.Trigger
+	importScopes(it, rel, func(to *regexp.Regexp) bool {
+		before := importsInto(rel, old, to)
+		for spec, n := range importsInto(rel, added, to) {
+			if n > before[spec] {
+				trigger = entries.Trigger{Type: "anti", Match: "literal", Pattern: spec}
+				return true
+			}
+		}
+		return false
+	})
+	return trigger, trigger.Pattern != ""
+}
+
+func importScopes(it *entries.Item, rel string, visit func(*regexp.Regexp) bool) {
 	for _, c := range it.Entry.Checks {
 		query, _ := c.Target["query"].(string)
 		from, _ := c.Target["from"].(string)
@@ -411,14 +453,10 @@ func relationBump(it *entries.Item, rel, added, old string) (entries.Trigger, bo
 		if err != nil {
 			continue
 		}
-		before := importsInto(rel, old, toRE)
-		for spec, n := range importsInto(rel, added, toRE) {
-			if n > before[spec] {
-				return entries.Trigger{Type: "anti", Match: "literal", Pattern: spec}, true
-			}
+		if visit(toRE) {
+			return
 		}
 	}
-	return entries.Trigger{}, false
 }
 
 // importsInto counts the relative imports in text, from file, that resolve
@@ -648,7 +686,25 @@ type bumpState struct {
 	Epoch   int             `json:"epoch"`
 	Stopped map[string]bool `json:"stopped"`
 	Passed  map[string]bool `json:"passed"` // stopped, then repeated: deliberate
-	Crossed []crossedNote   `json:"crossed,omitempty"`
+	// PassedFiles are the files each passed rule was crossed in.
+	PassedFiles map[string][]string `json:"passed_files,omitempty"`
+	Crossed     []crossedNote       `json:"crossed,omitempty"`
+	// HandIn is a process rule already shown this epoch. Separate from Stopped:
+	// a stop check must not swallow the hand-in reminder, or the reverse.
+	HandIn map[string]bool `json:"hand_in,omitempty"`
+	// HandInDenied is set once a hand-in command was stopped. Later reminders
+	// in the epoch are context, so the same command is not stopped again.
+	HandInDenied bool `json:"hand_in_denied,omitempty"`
+}
+
+// passedIn reports a crossing of the rule already recorded for this file.
+// A state saved before files were kept knows only the rule.
+func (s *bumpState) passedIn(id, rel string) bool {
+	files, kept := s.PassedFiles[id]
+	if !kept {
+		return s.Passed[id] && rel == ""
+	}
+	return slices.Contains(files, rel)
 }
 
 func (s *bumpState) remember(b bump) {
@@ -734,10 +790,16 @@ func loadBumpState(file string, epoch int) *bumpState {
 		_ = json.Unmarshal(data, s)
 	}
 	if s.Epoch != epoch || s.Stopped == nil {
-		s = &bumpState{Epoch: epoch, Stopped: map[string]bool{}, Passed: map[string]bool{}}
+		s = &bumpState{Epoch: epoch, Stopped: map[string]bool{}, Passed: map[string]bool{}, HandIn: map[string]bool{}}
 	}
 	if s.Passed == nil {
 		s.Passed = map[string]bool{}
+	}
+	if s.HandIn == nil {
+		s.HandIn = map[string]bool{}
+	}
+	if s.PassedFiles == nil {
+		s.PassedFiles = map[string][]string{}
 	}
 	return s
 }
@@ -804,6 +866,7 @@ func mergeBump(disk, ours *bumpState) *bumpState {
 		Epoch:   ours.Epoch,
 		Stopped: map[string]bool{},
 		Passed:  map[string]bool{},
+		HandIn:  map[string]bool{},
 	}
 	for id, on := range disk.Stopped {
 		if on {
@@ -823,6 +886,28 @@ func mergeBump(disk, ours *bumpState) *bumpState {
 	for id, on := range ours.Passed {
 		if on {
 			out.Passed[id] = true
+		}
+	}
+	for _, side := range []*bumpState{disk, ours} {
+		for id, on := range side.HandIn {
+			if on {
+				out.HandIn[id] = true
+			}
+		}
+		if side.HandInDenied {
+			out.HandInDenied = true
+		}
+	}
+	for _, side := range []*bumpState{disk, ours} {
+		for id, files := range side.PassedFiles {
+			if out.PassedFiles == nil {
+				out.PassedFiles = map[string][]string{}
+			}
+			for _, rel := range files {
+				if !slices.Contains(out.PassedFiles[id], rel) {
+					out.PassedFiles[id] = append(out.PassedFiles[id], rel)
+				}
+			}
 		}
 	}
 	seen := map[string]int{}

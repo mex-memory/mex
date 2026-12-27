@@ -16,10 +16,11 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/sqliteuri"
+	"github.com/mex-memory/mex/native/record/place"
 	"modernc.org/sqlite"
 )
 
-const SchemaVersion = 15
+const SchemaVersion = 20
 
 // Node adds record.db columns this reader does not use. Keep this at Node's RECORD_SCHEMA_VERSION.
 const RecordSchemaVersion = 9
@@ -52,6 +53,11 @@ var hookMigrationFiles = [...]string{
 	"0005_probes.sql", "0006_intent.sql", "0007_surfaces.sql", "0008_search_answers.sql",
 	"0009_budget_lanes.sql", "0010_false_send_counts.sql", "0011_ledger_settlements.sql", "0012_ledger_pricing.sql",
 	"0013_ledger_session_metrics.sql", "0014_output_levers.sql", "0015_journal_edits.sql",
+	"0016_stop_evidence.sql",
+	"0017_session_activity.sql",
+	"0018_runner_parts.sql",
+	"0019_rule_use.sql",
+	"0020_activity_projection.sql",
 }
 
 type migration struct {
@@ -91,10 +97,11 @@ func migrate(ctx context.Context, db *sql.DB, migrations []migration) error {
 			return err
 		}
 		err = func() error {
+			defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
 			if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 				return err
 			}
-			defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+
 			var current int
 			if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 				return err
@@ -107,7 +114,23 @@ func migrate(ctx context.Context, db *sql.DB, migrations []migration) error {
 				if step.version != current+1 {
 					return fmt.Errorf("missing hooks.db migration %d", current+1)
 				}
-				if _, err := conn.ExecContext(ctx, step.sql); err != nil {
+				sqlText := step.sql
+				if current == 19 && step.version == 20 {
+					// Early dashboard builds used 19 for activity before rule use landed.
+					// Upgrade either layout without discarding sessions or usage history.
+					var preview bool
+					if err := conn.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='session_profiles') AND NOT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='rule_use_ends')").Scan(&preview); err != nil {
+						return err
+					}
+					if preview {
+						raw, err := schemas.ReadFile("schema/hooks/0019_rule_use.sql")
+						if err != nil {
+							return err
+						}
+						sqlText = string(raw)
+					}
+				}
+				if _, err := conn.ExecContext(ctx, sqlText); err != nil {
 					return err
 				}
 				if _, err := conn.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version=%d", step.version)); err != nil {
@@ -135,10 +158,11 @@ func initializeEmptyHooks(ctx context.Context, db *sql.DB, steps []migration) (b
 		return false, err
 	}
 	defer conn.Close()
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
 	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return false, err
 	}
-	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+
 	var current int
 	if err = conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 		return false, err
@@ -191,16 +215,21 @@ func databaseURI(path string) (url.URL, error) {
 }
 
 func openDatabaseWithBusyTimeout(path string, readOnly bool, busyTimeout int) (*sql.DB, error) {
+	mode := "rwc"
+	if readOnly {
+		mode = "ro"
+	}
+	return openDatabaseMode(path, mode, busyTimeout)
+}
+
+func openDatabaseMode(path, mode string, busyTimeout int) (*sql.DB, error) {
+	readOnly := mode == "ro"
 	uri, err := databaseURI(path)
 	if err != nil {
 		return nil, err
 	}
 	query := url.Values{}
-	if readOnly {
-		query.Set("mode", "ro")
-	} else {
-		query.Set("mode", "rwc")
-	}
+	query.Set("mode", mode)
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout))
 	query.Add("_pragma", "foreign_keys(1)")
 	if readOnly {
@@ -221,12 +250,12 @@ func openDatabaseWithBusyTimeout(path string, readOnly bool, busyTimeout int) (*
 	return db, nil
 }
 
-func openCounterReader(path string) (*sql.DB, error) {
+func openHeaderReader(path string) (*sql.DB, error) {
 	uri, err := databaseURI(path)
 	if err != nil {
 		return nil, err
 	}
-	// This private connection only reads user_version. mode=ro enforces its
+	// This private connection only reads the header. mode=ro enforces its
 	// read-only access; the default zero busy timeout fails immediately.
 	uri.RawQuery = "mode=ro"
 	db, err := sql.Open("sqlite", uri.String())
@@ -297,6 +326,20 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 	if location.Directory == "" {
 		location.Directory = filepath.Dir(location.Hooks)
 	}
+	// A whole, current store needs no recovery, so it opens without the
+	// recovery lock. That lock is held through the header read's busy
+	// retries; with every hook taking it, hooks started together queued on
+	// it and ran out of time ("record-open"). Anything else, a store to
+	// create, migrate or set aside, takes the lock as before.
+	// Busy means the store is live. Anything else, such as a store set
+	// aside a moment ago, is for the locked open below to judge.
+	hooks, err := openCurrentHooks(ctx, location, limits, counterOnly, busyTimeout)
+	if err == nil || lockedDatabase(err) {
+		return hooks, err
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
 	lock, err := lockHooksOpen(ctx, location.Hooks)
 	if err != nil {
 		return nil, err
@@ -308,7 +351,7 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 		return nil, err
 	}
 	if !short {
-		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, false)
 		if !Damaged(err) {
 			return hooks, err
 		}
@@ -316,7 +359,7 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 	if _, err = setAsideHooks(ctx, location.Hooks, time.Now()); err != nil {
 		return nil, err
 	}
-	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, false)
 }
 
 // SQLite can read less than a page as an empty database and write a page
@@ -332,10 +375,78 @@ func shortHooksFile(path string) (bool, error) {
 	return info.Mode().IsRegular() && info.Size() < 512, nil
 }
 
-func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
-	db, err := openDatabaseWithBusyTimeout(location.Hooks, false, busyTimeout)
+// Inspect only metadata outside SQLite. On POSIX, closing a separate file
+// descriptor after reading the header releases the process's SQLite locks,
+// including a transaction held by another goroutine.
+func openCurrentHooks(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
+	info, err := os.Stat(location.Hooks)
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 512 {
+		return nil, errNotCurrent
+	}
+	if _, err := os.Lstat(location.Hooks + "-journal"); !errors.Is(err, os.ErrNotExist) {
+		return nil, errNotCurrent
+	}
+	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, true)
+}
+
+func probeCurrentHeader(ctx context.Context, path string, limits budget, busyTimeout int) (*sql.DB, error) {
+	// Probing in mode=rw can replay a journal by pathname even if the
+	// opened inode has since been archived. A replacement database can
+	// create that journal after a filesystem check. Use SQLite read-only
+	// until the database header confirms the current schema. The actual
+	// opener checks WAL mode and version without creating or converting.
+	probe, err := openHeaderReader(path)
 	if err != nil {
 		return nil, err
+	}
+	var version int
+	read := func() error {
+		var err error
+		version, err = schemaVersion(ctx, probe)
+		return err
+	}
+	if busyTimeout > 1 {
+		err = retryHookHeader(ctx, limits.writerBusy, read)
+	} else {
+		err = read()
+	}
+	if err == nil && version != SchemaVersion {
+		err = errNotCurrent
+	}
+	if err != nil {
+		_ = probe.Close()
+		return nil, err
+	}
+	return probe, nil
+}
+
+// errNotCurrent: the store needs creating or migrating, which only an open
+// holding the recovery lock does.
+var errNotCurrent = errors.New("hooks.db needs migrating")
+
+func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int, currentOnly bool) (*Hooks, error) {
+	var probe *sql.DB
+	if currentOnly {
+		var err error
+		probe, err = probeCurrentHeader(ctx, location.Hooks, limits, busyTimeout)
+		if err != nil {
+			return nil, err
+		}
+		// Keep WAL state open across the handoff to the writer. A counter
+		// writer can retain this reader instead of opening a third connection.
+		defer func() {
+			if probe != nil {
+				_ = probe.Close()
+			}
+		}()
+	}
+	db, version, err := openHookFile(ctx, location.Hooks, limits, busyTimeout, !currentOnly)
+	if err != nil {
+		return nil, err
+	}
+	if currentOnly && version != SchemaVersion {
+		_ = db.Close()
+		return nil, errNotCurrent
 	}
 	var counterReader *sql.DB
 	if counterOnly {
@@ -359,16 +470,8 @@ func openHookDatabaseOnce(ctx context.Context, location Location, limits budget,
 			return nil, err
 		}
 	}
-	version, err := schemaVersion(ctx, db)
-	if err == nil && version > SchemaVersion {
+	if version > SchemaVersion {
 		err = futureSchema("hooks.db", version)
-	}
-	if err == nil {
-		var mode string
-		err = db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode)
-		if err == nil && mode != "wal" {
-			_, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
-		}
 	}
 	if err == nil && version < SchemaVersion {
 		var steps []migration
@@ -390,11 +493,13 @@ func openHookDatabaseOnce(ctx context.Context, location Location, limits budget,
 			}
 		}
 	}
-	if err == nil && counterOnly {
+	if err == nil && counterOnly && probe != nil {
+		counterReader, probe = probe, nil
+	} else if err == nil && counterOnly {
 		// A separate read-only connection only reads the database header. ATTACH
 		// also loads both schemas, work the counter writer does not need.
 		// Close this connection last to retain the WAL without a close checkpoint.
-		counterReader, err = openCounterReader(location.Hooks)
+		counterReader, err = openHeaderReader(location.Hooks)
 		if err == nil {
 			var readerVersion int
 			readerVersion, err = schemaVersion(ctx, counterReader)
@@ -688,13 +793,29 @@ func (hooks *Hooks) write(ctx context.Context, statement string, args ...any) er
 }
 
 func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statement string, args ...any) error {
+	err := retryConn(ctx, conn, hooks.budget.writerBusy, hooks.busyTimeout(), func() error {
+		_, err := conn.ExecContext(ctx, statement, args...)
+		return err
+	})
+	// The driver may report cancellation after SQLite acquired the writer.
+	// The caller's normal rollback defer only runs after a successful BEGIN.
+	if statement == "BEGIN IMMEDIATE" && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+	}
+	return err
+}
+
+// retryConn runs one statement in short busy waits. SQLite's own handler
+// backs off to 50–100ms sleeps, so hooks that start together miss a lock
+// that frees in between. The total wait stays `busy`; it does not restart.
+func retryConn(ctx context.Context, conn *sql.Conn, busy time.Duration, restoreMS int, run func() error) error {
 	var err error
-	until := time.Now().Add(hooks.budget.writerBusy)
+	until := time.Now().Add(busy)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-25*time.Millisecond).Before(until) {
 		until = deadline.Add(-25 * time.Millisecond)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", hooks.busyTimeout()))
+		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", restoreMS))
 	}()
 	for {
 		remaining := time.Until(until).Milliseconds()
@@ -711,7 +832,7 @@ func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statemen
 		if _, err = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", wait)); err != nil {
 			return err
 		}
-		_, err = conn.ExecContext(ctx, statement, args...)
+		err = run()
 		if err == nil {
 			return nil
 		}
@@ -728,6 +849,86 @@ func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statemen
 		case <-time.After(time.Millisecond):
 		}
 	}
+}
+
+// openHookFile opens hooks.db and reads the header. Short busy waits restart
+// SQLite's backoff without opening and configuring a fresh connection on
+// each attempt. Restore the caller's busy timeout before returning it.
+//
+// Only an open holding the recovery lock may create the file or change its
+// journal mode. Without the lock, the file seen a moment ago may have just
+// been set aside, and its replacement may still be half made: writing to
+// either races the recovery.
+func openHookFile(ctx context.Context, path string, limits budget, busyTimeout int, create bool) (*sql.DB, int, error) {
+	const headerSliceMS = 25
+	mode := "rw"
+	if create {
+		mode = "rwc"
+	}
+	db, err := openDatabaseMode(path, mode, min(busyTimeout, headerSliceMS))
+	if err != nil {
+		return nil, 0, err
+	}
+	var version int
+	read := func() error {
+		var err error
+		version, err = readHookHeader(ctx, db, create)
+		return err
+	}
+	if busyTimeout <= headerSliceMS {
+		err = read()
+	} else {
+		err = retryHookHeader(ctx, limits.writerBusy, read)
+		if err == nil {
+			_, err = db.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeout))
+		}
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, 0, err
+	}
+	return db, version, nil
+}
+
+func retryHookHeader(ctx context.Context, wait time.Duration, read func() error) error {
+	until := time.Now().Add(wait)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-25*time.Millisecond).Before(until) {
+		until = deadline.Add(-25 * time.Millisecond)
+	}
+	for {
+		err := read()
+		if !lockedDatabase(err) || time.Until(until) <= time.Millisecond {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Millisecond):
+		}
+		if !time.Now().Before(until) {
+			return err
+		}
+	}
+}
+
+func readHookHeader(ctx context.Context, db *sql.DB, setWAL bool) (int, error) {
+	version, err := schemaVersion(ctx, db)
+	if err != nil {
+		return 0, err
+	}
+	var mode string
+	if err = db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		return 0, err
+	}
+	if mode != "wal" {
+		if !setWAL {
+			return 0, errNotCurrent
+		}
+		if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+			return 0, err
+		}
+	}
+	return version, nil
 }
 
 func (hooks *Hooks) Session(id string) (*Session, error) {
@@ -760,6 +961,7 @@ type Reader struct {
 	db      *sql.DB
 	Version int
 	budget  budget
+	unlock  func()
 }
 type Project struct {
 	ID, RootPath, Kind, CreatedAt string
@@ -771,6 +973,7 @@ func OpenRecord(location Location) (*Reader, error) { return openRecord(location
 
 // evaluationReader is the read budget of a check someone asked for: long
 // enough to open and read the record on a loaded machine.
+// Keep src/record/restore.ts's lockless reader grace period longer than this.
 const evaluationReader = 2 * time.Second
 
 // OpenEvaluationRecord opens the record for an explicit check. Live hooks use
@@ -780,27 +983,38 @@ func OpenEvaluationRecord(location Location) (*Reader, error) {
 }
 
 func openRecord(location Location, limits budget) (*Reader, error) {
-	if _, err := os.Stat(location.Record); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), limits.reader)
+	defer cancel()
+	unlock, err := lockRecordRead(ctx, location.Record)
+	if err != nil {
+		return nil, err
+	}
+	if err := refuseTruncatedRecordWithSidecars(location.Record); err != nil {
+		unlock()
 		return nil, err
 	}
 	db, err := openDatabase(location.Record, true)
 	if err != nil {
+		unlock()
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limits.reader)
-	defer cancel()
 	version, err := schemaVersion(ctx, db)
 	if err == nil && version > RecordSchemaVersion {
 		err = futureSchema("record.db", version, RecordSchemaVersion)
 	}
 	if err != nil {
 		_ = db.Close()
+		unlock()
 		return nil, err
 	}
-	return &Reader{db, version, limits}, nil
+	return &Reader{db, version, limits, unlock}, nil
 }
 
-func (reader *Reader) Close() error { return reader.db.Close() }
+func (reader *Reader) Close() error {
+	err := reader.db.Close()
+	reader.unlock()
+	return err
+}
 
 // CheckoutProjectID is the hook path: native path normalization and one indexed
 // read, never Git. Only an unregistered checkout may need ResolveProject.
@@ -892,4 +1106,32 @@ func (reader *Reader) HasSetting(scope, key string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// LearnedBlocked reads a learned rule's three holds from one snapshot. A
+// refusal applies to every copy, a personal retirement to local copies, and
+// a report only to the revision in the checkout where it was made.
+func (reader *Reader) LearnedBlocked(project, checkout, entry, hash string, local bool) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), reader.budget.reader)
+	defer cancel()
+	var blocked bool
+	err := reader.db.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM settings WHERE scope=? AND key=?) OR
+ (? AND EXISTS(SELECT 1 FROM settings WHERE scope=? AND key=?)) OR
+ (? AND EXISTS(SELECT 1 FROM settings WHERE scope=? AND key=?
+    AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.entryHash')=?))`,
+		project, "learning.deep.refused."+entry, local, project, "knowledge.retired."+entry,
+		hash != "", project, "learning.report."+entry+"."+place.ShortHash(checkout), hash).Scan(&blocked)
+	return blocked, err
+}
+
+// RuleReportPending binds a local hold to one checkout and exact rule.
+func (reader *Reader) RuleReportPending(project, checkout, entry, hash string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), reader.budget.reader)
+	defer cancel()
+	var pending bool
+	err := reader.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM settings
+ WHERE scope=? AND key=? AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.entryHash')=?)`,
+		project, "learning.report."+entry+"."+place.ShortHash(checkout), hash).Scan(&pending)
+	return pending, err
 }

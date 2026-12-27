@@ -209,3 +209,117 @@ func TestOriginalWritesAreOnceAndTransactional(t *testing.T) {
 		t.Fatal("original survived rollback", err)
 	}
 }
+
+// lockFreeFor holds hooks.db's write lock the way a run of other hook writers
+// does, except for one short window: it lets go `after` its return and takes
+// the lock back `window` later. SQLite's own busy wait backs off to 50 and
+// 100 ms sleeps after its first 100 ms and sleeps straight through a window
+// like this; a hook writer must not. The window is timed from the release
+// itself, so a stalled test goroutine can't shrink it.
+func lockFreeFor(t *testing.T, location Location, after, window time.Duration) (wait func()) {
+	t.Helper()
+	db, err := openDatabaseWithBusyTimeout(location.Hooks, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	done := make(chan error, 1)
+	go func() {
+		time.Sleep(time.Until(start.Add(after)))
+		if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
+			done <- err
+			return
+		}
+		time.Sleep(window)
+		// The writer under test may hold the lock now; take it back after it.
+		for {
+			_, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE")
+			if err == nil {
+				break
+			}
+			if !Unavailable(err) || time.Since(start) > 5*time.Second {
+				done <- err
+				return
+			}
+			time.Sleep(time.Millisecond)
+		}
+		// Past the writer's whole budget, so a later check can't slip in.
+		time.Sleep(time.Until(start.Add(WriterOperationTimeout + 50*time.Millisecond)))
+		_, err := conn.ExecContext(context.Background(), "COMMIT")
+		done <- err
+	}()
+	return func() {
+		t.Helper()
+		if err := <-done; err != nil {
+			t.Error(err)
+		}
+		_ = conn.Close()
+		_ = db.Close()
+	}
+}
+
+// hookWriter has the lock wait of a real hook call. Its open is not what is
+// being tested, so it uses the wide budget. Tests that check what gets stored
+// keep a wide deadline too: the work after the lock is taken late in the
+// window would otherwise measure how busy the machine is.
+func hookWriter(t *testing.T, location Location, deadline budget) *Hooks {
+	t.Helper()
+	h, err := openHookDatabaseWithin(context.Background(), location, testBudget, false, WriterBusyTimeoutMS)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.budget = budget{hookBudget.writerBusy, deadline.writer, deadline.reader}
+	t.Cleanup(func() { _ = h.Close() })
+	return h
+}
+
+// Hooks that fire together (parallel tool calls, subagents) used to lose lever
+// updates: SQLite's wait backed off to long sleeps and slept past the moment
+// the lock came free. Three rounds, because the old wait sometimes woke inside
+// the window by luck.
+func TestLeverUpdateTakesTheLockWhenItFreesUp(t *testing.T) {
+	location := testLocation(t)
+	h := hookWriter(t, location, testBudget)
+	for round := 0; round < 3; round++ {
+		value := fmt.Sprint("saved ", round)
+		wait := lockFreeFor(t, location, 150*time.Millisecond, 28*time.Millisecond)
+		err := h.UpdateLeverState("a", "s", "", time.Now(), false, false, func([]byte, *OutlineGuard) ([]byte, error) { return []byte(value), nil })
+		wait()
+		if err != nil {
+			t.Fatalf("round %d: %v", round, err)
+		}
+		if data, err := h.LeverState("a", "s", ""); err != nil || string(data) != value {
+			t.Fatal("lever state not stored", string(data), err)
+		}
+	}
+}
+
+// A lock that never frees up still fails open inside the hook's budget, and
+// writes nothing.
+func TestLeverUpdateFailsOpenWhenTheLockStaysTaken(t *testing.T) {
+	location := testLocation(t)
+	h := hookWriter(t, location, hookBudget)
+	held := WriterOperationTimeout + 100*time.Millisecond
+	wait := lockFreeFor(t, location, held, 0)
+	called := false
+	start := time.Now()
+	err := h.UpdateLeverState("a", "s", "", time.Now(), false, false, func([]byte, *OutlineGuard) ([]byte, error) { called = true; return []byte("saved"), nil })
+	elapsed := time.Since(start)
+	wait()
+	if elapsed > WriterOperationTimeout+100*time.Millisecond {
+		t.Fatalf("blocked update took %s", elapsed)
+	}
+	if !Unavailable(err) || called {
+		t.Fatalf("got %v, callback ran: %t", err, called)
+	}
+	if data, err := h.LeverState("a", "s", ""); err != nil || data != nil {
+		t.Fatal("blocked update stored state", string(data), err)
+	}
+}

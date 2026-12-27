@@ -2,12 +2,10 @@ import { posix } from "node:path";
 import { z } from "zod";
 import type { Proposal } from "../knowledge/gate.js";
 import { tokenCount } from "../model-runner/consent.js";
-import type { RecordWriter } from "../record/index.js";
-import { readFactFile } from "../repo-start/facts.js";
-import type { CodeFactsFile } from "../repo-start/history/job.js";
-import { attributeGenerated, changeTogether, type Commit, hasGeneratedMarker, historyGenerated, HISTORY_LIMITS, isTestPath, PAIR_PARAMS, parseLog } from "../repo-start/history/mine.js";
+import { changeTogether, type Commit, hasGeneratedMarker, isTestPath, PAIR_PARAMS } from "../repo-start/history/mine.js";
 import type { WriterModel } from "./entries.js";
-import { command, historyPrefix, type PinnedTree } from "./git.js";
+import { command, type PinnedTree } from "./git.js";
+import type { HistorySample } from "./history-sample.js";
 import { promptEstimate, type LearningPlan } from "./plan.js";
 import { type PromptParts } from "./prompt-parts.js";
 import { cleanSourceText } from "./source.js";
@@ -63,15 +61,7 @@ export function procedureGroups(commits: Commit[], keep: (path: string) => boole
   return out;
 }
 
-export async function procedureSamples(writer: RecordWriter, project: string, tree: PinnedTree): Promise<ProcedureSample[]> {
-  const log = await historyPrefix(tree.root, ["-c", "core.quotePath=off", "log", "--no-merges", "--no-renames", "--name-only",
-    "--format=%x1e%H%x1f%ct%x1f%s", "-n", String(HISTORY_LIMITS.commits), tree.head], 8 << 20, 10_000);
-  if (!log) return [];
-  const commits = parseLog(log.truncated ? log.text.slice(0, Math.max(0, log.text.lastIndexOf("\x1e"))) : log.text);
-  const facts = readFactFile<CodeFactsFile>(writer.location, project, "code-facts.json");
-  const generated = new Set(facts?.head === tree.head ? facts.generated.map(item => item.path) : []);
-  for (const path of attributeGenerated(await tree.read(".gitattributes") ?? "", [...tree.paths()])) generated.add(path);
-  for (const path of historyGenerated(commits, path => tree.has(path))) generated.add(path);
+export async function procedureSamples(tree: PinnedTree, { commits, generated }: HistorySample): Promise<ProcedureSample[]> {
   const out: ProcedureSample[] = [];
   for (const group of procedureGroups(commits, path => tree.has(path), generated)) {
     const files = await Promise.all(group.paths.map(path => tree.read(path)));

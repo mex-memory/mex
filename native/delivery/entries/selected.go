@@ -129,8 +129,9 @@ func Selected(home, project, checkout string, snap Snapshot, wanted map[string]b
 			it.Scopes = append(it.Scopes, sc)
 		}
 		it.Generated = generatedRE().MatchString(e.OneLine + " " + e.Text)
-		it.Full = Label(e, it.Level) + " " + e.Text
-		it.OneLine = Label(e, it.Level) + " " + e.OneLine
+		label := Label(e, it.Level)
+		it.Full = label + " " + e.Text
+		it.OneLine = label + " " + e.OneLine
 		it.FullTokens = EstimateTokens(it.Full)
 		it.OneLineTokens = EstimateTokens(it.OneLine)
 		out.Items = append(out.Items, it)

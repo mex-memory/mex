@@ -20,7 +20,7 @@ The worst outcome wins: broken, then changed, then unknown, then held.
 | Kind | Reads | Passes when |
 | --- | --- | --- |
 | key | The value at a JSON Pointer in a JSON (comments and trailing commas allowed) or YAML file | The value equals `saw.value` |
-| command | The script at the pointer in a JSON or YAML file, or the target in a Makefile (`/name`) | It exists, as `saw.exists` says |
+| command | The script at the pointer in a JSON or YAML file, or the target in a Makefile (`/name`) | The target exists. Script checks also compare the exact scalar digest. |
 | section | The text under the first Markdown heading named exactly `heading`, up to the next heading of the same or a higher level; fenced code is skipped | Its hash equals `saw.hash` |
 | source | A repository file. URL sources need the network and fall back to the file hashes | Its hash equals `saw.hash` |
 | value | A literal at a dotted path (`defaults.allowMethods`): the first name is a top-level `const`/`let`/`var` (or `NAME =` in Python), the rest are object keys. JSON and YAML files use the path as a pointer | The literal, compared as data, equals `saw.value` |
@@ -45,13 +45,10 @@ string) can't be compared and falls back to the file hashes.
 
 A symbol fingerprint is `t1:<kind>:<32 hex>`: SHA-256 over the definition's
 tokens with comments, layout, quote style, JavaScript semicolons and trailing
-commas dropped, and the symbol's own name left out. When the symbol isn't in
-its file any more, the evaluator re-links it: it fingerprints the
+commas dropped, and the symbol's own name left out. For Deep analysis, a dependency must still resolve by its qualified name in the original file with a current index. Other entries can use relinking. The evaluator fingerprints the
 definitions with the same name in other files (moved), then the other
 definitions of the same kind in the same file (renamed), at most 64, and
-passes if one matches. Nothing is stored per node. If the file index's copy
-of the file is older than the file, the span is used only when its first
-line still carries the name.
+passes if one matches. Nothing is stored per node. For an older index, ordinary non-delivery checks can use the span only if its first line still carries the name.
 
 Pattern counts come from the file index, which counts the literal patterns
 listed in its `patterns.json` and re-counts on refresh. A pattern the index
@@ -69,9 +66,13 @@ including through a link, is unreadable. Files over 4 MiB are unreadable.
 ## The verdict cache and the free stage
 
 Verdicts are cached per checkout in `hooks.db`'s `verdicts` table (Go writes
-it; Node reads it). Each row keeps `inputs_hash`: SHA-256 over the entry
-file's hash, the current hash of every file its checks read, and the file
-index snapshot when a symbol or pattern check reads the index. Reading one
+it and Node reads it). Each row stores a digest of the entry, current
+file inputs and index dependencies. An exact supporting symbol uses the
+original file's complete outline when the index matches its current bytes.
+A supporting literal count reads the file directly. An exact scope backed
+by another check on that file can use indexed membership. Rebuilding an
+identical index preserves these results. Relinks, broad scopes and other
+index-dependent checks still use the snapshot. Reading one
 verdict is a primary-key lookup (about 80 µs through Go's SQL layer on a
 Windows laptop, measured over 1,000 reads).
 
@@ -104,9 +105,9 @@ modified within 2 s of the cache's own write is always read again, since it
 could change without its size or time changing. The cache is local, never
 in git, and rebuilt when it is missing or unreadable.
 
-A command check records only that the script exists. When the script is
-renamed, the recipe that runs it is re-derived from the recipe's own text
-when it is delivered, not here.
+Older command checks can establish script existence. Newly generated
+script checks also compare the parsed command digest. Delivery does
+not promote a failed digest check just because the script still exists.
 
 ## Writing a check
 
@@ -169,3 +170,72 @@ Writers record checks with `{"action":"record", checkout, kind, role, target}`
 on `mex-hook --check-run`'s stdin; it answers `{ok, check}` or `{ok:false,
 error}`.
 
+
+## Automatic maintenance
+
+Setup and Deep analysis request a local check after publishing entries.
+Index refreshes recheck changed inputs, including deleted paths. While the
+dashboard is open, the background process visits one enabled checkout per
+minute in rotation. It skips a project with a running job. The check stage
+can reuse a verdict only when its recorded inputs still match. The dashboard
+reads saved results. **Check now** forces a local evaluation and never queues
+a model call. Its result is bound to the selected entry revision.
+
+**Up to date** means a complete value, command digest or literal count
+check passed. **Limited check** means the available references still match
+but cannot establish the full claim. A matching review link or scope alone
+does not verify behavior. **Code changed** can reflect changed supporting
+evidence. A changed implementation does not by itself repeal a policy.
+
+Deep analysis can record dependencies on named definitions, enclosing
+functions and callers without generating an edit trigger. It observes them
+on the original Git revision. A changed fingerprint is evidence for a
+recheck. It does not prove that the guidance is wrong.
+
+For JavaScript and TypeScript, an operation cited by the claim and the
+review can identify a unique declaration through the syntax tree. A new
+proposal can also use the reviewed change itself when the before and after
+code identifies one declaration on the pinned tree. This requires an exact
+file, an acted-on review and an unambiguous match. Comment and layout edits
+alone do not qualify. Publication drops optional evidence that would
+conflict with an existing held entry.
+
+A review and claim can also identify an operation through shared callers,
+a typed option or an ordered assignment after an awaited call. For Python,
+a cited parameter must resolve to an actual signature in the pinned tree.
+For root JSON and YAML settings, the citation and claim must name the same
+safe key and value. Every targeted file must have the expected value when
+the native evaluator records it. Each of these observations is supporting.
+
+If no definition resolves, the claim and its review may both quote a
+distinctive directive, flag, module specifier or constant. For one exact
+file MEX can record up to three supporting literal counts, including zero.
+The evaluator reads the live file and counts the case-sensitive text,
+including comments. A count change requests a recheck. An unchanged count
+is limited evidence and still qualifies for age review.
+
+For older personal review entries, background maintenance can add missing
+checks from the original completed job. The checkout, source, review row and
+note digest must agree. Entries without sufficient evidence stay limited.
+This pass preserves wording and approval, skips refused or reported rules,
+and never edits shared files. A recent decision can gain supporting checks
+only if the original decision is still active and its unexpired record
+matches the note exactly. Maintenance updates that record and any matching
+trial digest without renewing the expiry or granting approval. Rules with
+only a scope and a review link still qualify for the existing age review.
+
+Each pass considers up to 16 due runs and processes up to 64 eligible
+entries on one pinned revision. It records progress so deferred work gets
+a turn. Repeated failures shrink the batch. Missing revisions back off
+from five minutes to a day. Failed staging can retry after a day and
+entries without a supported target can retry after seven days.
+
+Generated package commands can pin a script body and a workspace package
+name. CI procedures can pin the parsed step, working directory, a separate
+script definition and a directly invoked local file. Setup also recognizes
+Cargo package names, tox commands and specific written instructions.
+MEX stores digests of the observed command values and never runs those
+commands during checks. A digest detects edits to the value, including
+whitespace. It does not test the runtime, environment or every CI condition.
+Older CI entries without step digests can require a recheck after any
+workflow edit.

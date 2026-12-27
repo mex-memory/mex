@@ -41,7 +41,8 @@ func TestCodexShellSharesOneGitRead(t *testing.T) {
 		t.Helper()
 		body, err := json.Marshal(map[string]any{
 			"session_id": "s-shell", "turn_id": "t1", "cwd": root, "hook_event_name": "PostToolUse",
-			"tool_name": "Bash", "tool_input": map[string]string{"command": command}, "tool_response": "",
+			"tool_name": "Bash", "tool_input": map[string]string{"command": command},
+			"tool_response": "Wall time: 60 seconds\nOutput:\n",
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -148,6 +149,7 @@ func TestClaudePostToolAndBatchShareOneGitRead(t *testing.T) {
 			body, err = json.Marshal(map[string]any{
 				"session_id": session, "cwd": root, "hook_event_name": "PostToolUse",
 				"tool_name": "Bash", "tool_use_id": calls[0].id,
+				"duration_ms":   60000,
 				"tool_input":    map[string]string{"command": calls[0].command},
 				"tool_response": map[string]any{"stdout": "ok", "stderr": "", "interrupted": false},
 			})

@@ -10,6 +10,21 @@ import (
 	"time"
 )
 
+// Try acquires the same exclusive lock as Lock, without waiting for another
+// holder. A nil file and nil error means the lock is held elsewhere.
+func Try(path string) (*os.File, error) {
+	file, err := os.OpenFile(path+".recover-lock", os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	locked, err := tryLock(file)
+	if err != nil || !locked {
+		_ = file.Close()
+		return nil, err
+	}
+	return file, nil
+}
+
 // Lock waits until it holds the exclusive lock on path+".recover-lock", or
 // until ctx ends. The caller must Unlock the returned file.
 func Lock(ctx context.Context, path string) (*os.File, error) {

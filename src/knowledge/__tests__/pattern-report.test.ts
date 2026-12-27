@@ -41,6 +41,8 @@ describe("pattern monitoring in mex report", () => {
     team("mx_firedx", { created: "2026-06-01", when: anti("moment(") }, "Use date-fns, because moment is unmaintained.");
     team("mx_younger", { created: "2026-10-01", when: anti("oldApi(") }, "Use newApi, because oldApi is gone.");
     team("mx_nopatt", { created: "2026-06-01" }, "Keep handlers small, because they are hard to test.");
+    // A hand-in marker is not a code pattern, so it is not a silent pattern.
+    team("mx_handin", { created: "2026-06-01", when: [{ type: "hand-in", match: "structural", pattern: "hand-in" }] }, "Start commit messages with a conventional prefix.");
     team("mx_digest", { created: "2026-06-01", when: anti("console.log(") }, "Log through the logger, because logs are shipped.");
     team("mx_oldfire", { created: "2026-01-01", when: anti("var ") }, "Use const, because var hoists.");
     monitor({

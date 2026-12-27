@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { checkoutOn } from "../controls/index.js";
 import { gitMissSentence, runGit as runSharedGit } from "../git-run.js";
 import type { CheckoutRow, ProjectRow, RecordWriter } from "../record/index.js";
 import { withGitCheckout } from "../record/git-checkout.js";
@@ -65,6 +66,9 @@ export function turnOnRepository(writer: RecordWriter, root: string, git: GitRun
     }
   }
   const checkout = writer.checkout(root)!;
+  // Setup in a disabled checkout reports that it is off. It must not
+  // silently enable discovery and capture in a newly created worktree.
+  if (!checkoutOn(checkout)) return { projectId: project.id, checkout, registered, worktrees: 0 };
   let worktrees = 0;
   let listed: string[] = [];
   // Git keeps each linked worktree under <common dir>/worktrees; with none there, skip the git start.

@@ -23,8 +23,8 @@ import { claimHash } from "./state.js";
 export type Verdict = "held" | "changed" | "broken" | "unknown";
 type Level = "team" | "personal" | "hint";
 
-export interface CheckResult { index: number; kind: string; role: string; status: "pass" | "fail" | "gone" | "floor"; reason?: string; now?: unknown; files_changed?: string[]; }
-export interface NativeItem { id: string; level: Level; path: string; kind: string; status: string; verdict: Verdict; entry_hash?: string; rule_evidence?: string[]; rule_evidence_pending?: boolean; label?: "checked by model"; }
+export interface CheckResult { index: number; kind: string; role: string; status: "pass" | "fail" | "gone" | "floor"; reason?: string; missing_direct_call?: boolean; now?: unknown; files_changed?: string[]; }
+export interface NativeItem { conflict?: string; id: string; level: Level; path: string; kind: string; status: string; verdict: Verdict; entry_hash?: string; rule_evidence?: string[]; rule_evidence_pending?: boolean; label?: "checked by model"; }
 export interface NativeReport {
   ok: true; stored: boolean; items: NativeItem[] | null;
   results: Array<{ entry_id: string; verdict: Verdict; checks: CheckResult[]; inputs?: Record<string, string>; evaluation_hash?: string }> | null;
@@ -32,6 +32,7 @@ export interface NativeReport {
 }
 
 export interface CheckedEntry {
+  conflict?: string;
   id: string; level: Level; path: string; kind: string; verdict: Verdict; one_line: string;
   checks: CheckResult[];
 }
@@ -284,7 +285,9 @@ export function runCheck(options: CheckOptions): CheckReport {
   if (binary) {
     const native = runNative(binary, {
       action: "evaluate", checkout: root, project_id: project.projectId, mex_home: project.location.home,
-      record_directory: project.location.directory, store: !diff && homeExists && existsSync(project.location.hooks), team_only: !!diff,
+      record_directory: project.location.directory, team_only: !!diff,
+      // The first local check can precede the first session. Never provision a store for CI or a standalone repo.
+      store: !diff && homeExists && (project.registered || existsSync(project.location.hooks)),
     });
     report.source = "native";
     const checks = new Map((native.results ?? []).map(r => [r.entry_id, r.checks]));
@@ -374,6 +377,7 @@ export function formatCheck(report: CheckReport, root: string): string {
   for (const e of report.entries.filter(e => e.verdict !== "held").sort((a, b) => a.verdict.localeCompare(b.verdict))) {
     // 0.8 notes link symbols as [`name()`](mex://function:<hash>): show the name, not the hash.
     lines.push(`  ${MARK[e.verdict].padEnd(13)} ${e.id} [${e.level}] ${e.one_line.replace(/\[([^\]\n]*)\]\(mex:\/\/[^)\s]*\)/gu, "$1")}`);
+    if (e.conflict) lines.push(`      ${e.conflict}`);
     for (const c of e.checks.filter(c => c.status !== "pass" && c.reason)) lines.push(`      ${c.role} ${c.kind}: ${c.reason}`);
   }
   for (const kind of ["store", "conformance", "diff"] as const) {

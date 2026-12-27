@@ -8,6 +8,7 @@ import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { CheckSchema, validateEntry, type EntryCheck, type KnowledgeEntry } from "../../knowledge/entry.js";
 import { hasSecret } from "../../knowledge/gates.js";
+import type { ProposedCheck } from "../../knowledge/gate.js";
 import { readGitHub, readGitLab } from "./ci.js";
 import { readNode, type Manager } from "./node.js";
 import { readCargo, readGradle, readMake, readPython } from "./other.js";
@@ -23,6 +24,38 @@ export interface Recipe {
   origin: Origin[];
   local: Local;
 }
+
+type RecipeCommand = Extract<ProposedCheck, { kind: "command" }>;
+type RecipeSelector = Omit<Extract<EntryCheck, { kind: "key" }>, "files">;
+
+/** Keep the scan's digest and selected package name through the gate's second
+ * observation. A CI step merged into a recipe is not part of the local command. */
+export function recipeChecks(recipe: Recipe): [RecipeCommand, ...RecipeSelector[]] {
+  const { file, pointer } = recipe.origin[0]!;
+  const target = { run: recipe.command, file, pointer };
+  // A Cargo workspace command selects a member by its package name. The
+  // directory can stay put while the name in Cargo.toml changes.
+  const member = file.endsWith("/Cargo.toml") && pointer === "/package/name"
+    ? /^cargo (?:test|build|clippy) -p (\S+)$/u.exec(recipe.command)?.[1] : undefined;
+  if (member) return [
+    { kind: "command", role: "complete", target, saw: { exists: true } },
+    { kind: "key", role: "supporting", target: { file, pointer }, saw: { value: member } },
+  ];
+  const isScript = (/(?:^|\/)package\.json$/u.test(file) && pointer.startsWith("/scripts/"))
+    || (file === "tox.ini" && /^\/testenv(?::[^/]+)?\/commands$/u.test(pointer));
+  if (!isScript) {
+    return [{ kind: "command", role: "complete", target, saw: { exists: true } }];
+  }
+  const scanned = recipe.entry.mex.checks?.find(check => check.kind === "command" && check.role === "complete"
+    && check.target.checkScript && check.target.run === recipe.command
+    && check.target.file === file && check.target.pointer === pointer);
+  const command: ProposedCheck = { kind: "command", role: "complete", target: { ...target, checkScript: true },
+    ...(scanned?.kind === "command" ? { saw: scanned.saw } : {}) };
+  const name = /^(?:pnpm --filter|bun run --filter|yarn workspace) (\S+) /u.exec(recipe.command)?.[1];
+  if (!name) return [command];
+  return [command, { kind: "key", role: "supporting", target: { file, pointer: "/name" }, saw: { value: name } }];
+}
+
 export interface RecipesFile {
   version: 1;
   scanned_at: string;

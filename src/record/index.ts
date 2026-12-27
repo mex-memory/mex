@@ -1,6 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { createRequire } from "node:module";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { recordLocation, moveProjectData, type LocationOptions, type RecordLocation } from "./location.js";
@@ -8,6 +7,8 @@ import { projectIdentity, realPath, UnresolvedProject, type ProjectIdentity, typ
 import { HOOKS_SCHEMA_VERSION, RECORD_SCHEMA_VERSION, recordMigrations, type Migration } from "./schema.js";
 import { HOOK_CHECKOUTS_DIRECTORY, writeHookCheckouts } from "./hook-checkouts.js";
 import { repairControlMirrors } from "../controls/mirrors.js";
+import { openSqlite } from "./sqlite.js";
+import { lockRecordAccess, refuseTruncatedRecordWithSidecars } from "./access.js";
 
 export { recordLocation, projectDataDirectory } from "./location.js";
 export { projectIdentity, repositoryRoot, UnresolvedProject, unresolvedSentence } from "./project.js";
@@ -18,21 +19,6 @@ export type JobState = typeof JOB_STATES[number];
 export interface ProjectRow { id: string; root_path: string; kind: "git" | "folder"; shared: number; created_at: string; }
 export interface CheckoutRow { project_id: string; path: string; state: "on" | "off" | "off until"; off_until: string | null; provisional: "unborn" | "shallow" | null; }
 export interface SessionRow { session_id: string; agent: string; project_id: string; checkout: string; started_at: string; last_seen_at: string; paused: number; }
-
-const require = createRequire(import.meta.url);
-/** Keep the builtin protocol through bundling and defer SQLite until an actual open. */
-function database(file: string, readOnly = false): DatabaseSync {
-  const original = process.emitWarning;
-  process.emitWarning = ((warning: string | Error, ...args: unknown[]) => {
-    const message = typeof warning === "string" ? warning : warning.message;
-    if (/SQLite is an experimental feature/i.test(message)) return;
-    Reflect.apply(original, process, [warning, ...args]);
-  }) as typeof process.emitWarning;
-  try {
-    const { DatabaseSync } = require("node:sqlite") as typeof import("node:sqlite");
-    return new DatabaseSync(file, { readOnly });
-  } finally { process.emitWarning = original; }
-}
 
 export function schemaVersion(db: DatabaseSync): number {
   return Number(db.prepare("PRAGMA user_version").get()!.user_version);
@@ -73,17 +59,18 @@ function registeredCheckout(directory: string, read: (path: string) => CheckoutR
   }
 }
 
-/** Read-only by construction, including SQL supplied by future consumers. Never immutable: WAL stays visible. */
+/** Read-only by construction, including SQL supplied by future consumers. */
 export class RecordReader {
   readonly version: number;
   readonly diagnostic: string | undefined;
-  constructor(protected readonly db: DatabaseSync, file: string) {
+  constructor(protected readonly db: DatabaseSync, file: string, private readonly unlock?: () => void) {
     db.exec(`PRAGMA busy_timeout=${READER_TIMEOUT_MS}; PRAGMA query_only=ON`);
     this.version = schemaVersion(db);
     const supported = file === "hooks.db" ? HOOKS_SCHEMA_VERSION : RECORD_SCHEMA_VERSION;
     this.diagnostic = this.version > supported ? newer(file, this.version, supported).message : undefined;
   }
   get<T>(sql: string, ...values: SQLInputValue[]): T | undefined { return this.db.prepare(sql).get(...values) as T | undefined; }
+  iterate<T>(sql: string, ...values: SQLInputValue[]): Iterable<T> { return this.db.prepare(sql).iterate(...values) as Iterable<T>; }
   all<T>(sql: string, ...values: SQLInputValue[]): T[] { return this.db.prepare(sql).all(...values) as T[]; }
   project(id: string): ProjectRow | undefined { return this.get<ProjectRow>("SELECT * FROM projects WHERE id=?", id); }
   checkout(directory: string): CheckoutRow | undefined {
@@ -92,11 +79,14 @@ export class RecordReader {
   setting(scope: string, key: string): string | undefined {
     return this.get<{ value: string }>("SELECT value FROM settings WHERE scope=? AND key=?", scope, key)?.value;
   }
-  close(): void { if (this.db.isOpen) this.db.close(); }
+  close(): void {
+    if (this.db.isOpen) this.db.close();
+    this.unlock?.();
+  }
 }
 
 export class RecordWriter {
-  constructor(readonly db: DatabaseSync, readonly location: RecordLocation) {}
+  constructor(readonly db: DatabaseSync, readonly location: RecordLocation, private readonly unlock: () => void) {}
   project(id: string): ProjectRow | undefined { return this.db.prepare("SELECT * FROM projects WHERE id=?").get(id) as unknown as ProjectRow | undefined; }
   setting(scope: string, key: string): string | undefined {
     return this.db.prepare("SELECT value FROM settings WHERE scope=? AND key=?").get(scope, key)?.value as string | undefined;
@@ -124,6 +114,8 @@ export class RecordWriter {
           .run(project.id, project.rootPath, project.kind, new Date().toISOString());
         this.db.prepare("INSERT INTO checkouts(project_id,path,provisional) VALUES(?,?,?)")
           .run(project.id, project.rootPath, project.provisional ?? null);
+        // A repo removed with its data kept comes back when it is registered again.
+        this.db.prepare("DELETE FROM settings WHERE scope=? AND key='repo.removed'").run(project.id);
       }
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }
@@ -184,7 +176,10 @@ export class RecordWriter {
       }
     }
   }
-  close(): void { if (this.db.isOpen) this.db.close(); }
+  close(): void {
+    if (this.db.isOpen) this.db.close();
+    this.unlock();
+  }
 }
 
 /** A command explicitly opens its writable record; existing commands are not changed by this module. */
@@ -196,15 +191,18 @@ export function openRecord(options: LocationOptions & {
   const location = recordLocation(options.existingOnly ? { ...options, create: false } : options);
   // mode=rw closes the gap between detecting an existing record and opening it
   // after another process purges it.
-  const db = database(options.existingOnly ? `${pathToFileURL(location.record).href}?mode=rw` : location.record);
+  const unlock = lockRecordAccess(location.record, "write", timeout);
+  let db: DatabaseSync | undefined;
   try {
+    refuseTruncatedRecordWithSidecars(location.record);
+    db = openSqlite(options.existingOnly ? `${pathToFileURL(location.record).href}?mode=rw` : location.record);
     db.exec(`PRAGMA busy_timeout=${timeout}`);
     if (schemaVersion(db) > RECORD_SCHEMA_VERSION) throw newer("record.db", schemaVersion(db));
     // NORMAL sync in WAL: a crash loses nothing; a power loss can drop the last commits, and a job then redoes one batch.
     // Learning rows may be overwritten or deleted by any record writer.
     db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON");
     migrateRecord(db);
-    const writer = new RecordWriter(db, location);
+    const writer = new RecordWriter(db, location, unlock);
     if (options.projectPath) {
       const stored = writer.checkout(options.projectPath);
       if (!stored || stored.provisional) {
@@ -220,13 +218,19 @@ export function openRecord(options: LocationOptions & {
     if (!existsSync(join(location.directory, HOOK_CHECKOUTS_DIRECTORY))) writer.writeHookCheckouts();
     repairControlMirrors(db, location);
     return writer;
-  } catch (error) { db.close(); throw error; }
+  } catch (error) { db?.close(); unlock(); throw error; }
 }
 
 function readOnly(file: string, name: string): RecordReader | undefined {
-  if (!existsSync(file)) return undefined;
-  const db = database(file, true);
-  try { return new RecordReader(db, name); } catch (error) { db.close(); throw error; }
+  const unlock = name === "record.db" ? lockRecordAccess(file, "shared", READER_TIMEOUT_MS) : undefined;
+  let db: DatabaseSync | undefined;
+  try {
+    if (!existsSync(file)) { unlock?.(); return undefined; }
+    if (name === "record.db") refuseTruncatedRecordWithSidecars(file);
+    db = openSqlite(file, true);
+    return new RecordReader(db, name, unlock);
+  }
+  catch (error) { db?.close(); unlock?.(); throw error; }
 }
 export function openRecordReadOnly(options: LocationOptions = {}): RecordReader | undefined {
   return readOnly(recordLocation({ ...options, create: false }).record, "record.db");
@@ -234,4 +238,56 @@ export function openRecordReadOnly(options: LocationOptions = {}): RecordReader 
 /** There is deliberately no writable hooks opener in Node. */
 export function openHooksReadOnly(options: LocationOptions = {}): RecordReader | undefined {
   return readOnly(recordLocation({ ...options, create: false }).hooks, "hooks.db");
+}
+
+/** Observe a closed WAL database without provisioning WAL or shared-memory
+ * sidecars. A live WAL still uses SQLite's normal transactional reader.
+ * Recheck a closed snapshot before returning anything to the caller. */
+export function readRecordSnapshot<T>(
+  options: LocationOptions, kind: "record" | "hooks", use: (reader: RecordReader | undefined) => T,
+): T {
+  const file = recordLocation({ ...options, create: false })[kind];
+  const name = kind + ".db";
+  const stat = (path: string) => {
+    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (info && !info.isFile()) throw new Error("Unsafe database path.");
+    return info;
+  };
+  const busy = () => Object.assign(new Error("Database changed while reading."), { code: "SQLITE_BUSY" });
+  const hasWalHeader = () => {
+    const fd = openSync(file, "r");
+    try {
+      const header = Buffer.alloc(2);
+      return readSync(fd, header, 0, 2, 18) === 2 && header[0] === 2 && header[1] === 2;
+    } finally { closeSync(fd); }
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const before = stat(file);
+    if (!before) return use(undefined);
+    const wal = stat(file + "-wal"), shm = stat(file + "-shm");
+    const walMode = !wal || !shm ? hasWalHeader() : true;
+    // One sidecar alone is usually another process mid-open or mid-close. If it
+    // is still alone on the second look, a crash or a copy left it: let SQLite recover it.
+    if (walMode && !!wal !== !!shm && attempt === 0) continue;
+    if (wal || shm || !walMode) {
+      const reader = readOnly(file, name);
+      try { return use(reader); } finally { reader?.close(); }
+    }
+
+    const unlock = kind === "record" ? lockRecordAccess(file, "shared", READER_TIMEOUT_MS) : undefined;
+    let db: DatabaseSync | undefined;
+    const unchanged = () => {
+      const after = stat(file);
+      return after?.dev === before.dev && after.ino === before.ino && after.size === before.size &&
+        after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs && !stat(file + "-wal") && !stat(file + "-shm");
+    };
+    try {
+      if (!unchanged()) continue;
+      db = openSqlite(pathToFileURL(file).href + "?immutable=1", true);
+      const data = use(new RecordReader(db, name));
+      if (unchanged()) return data;
+    } catch (error) { if (unchanged()) throw error; }
+    finally { db?.close(); unlock?.(); }
+  }
+  throw busy();
 }

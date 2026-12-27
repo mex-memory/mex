@@ -1,12 +1,12 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkName, ciMatch, firstPurposeLine, linePurpose } from "../ci.js";
 import { conflictingTests, recipeSummary, recordChecks, scanRecipes, type RecipesFile } from "../index.js";
-import { buildOrder, scriptCommand } from "../node.js";
+import { buildOrder, onlyPrints, scriptCommand } from "../node.js";
 import { gradleProjects, makeTargets, toxEnvs } from "../other.js";
 import { parseIni, RepoFiles } from "../source.js";
 
@@ -110,6 +110,11 @@ describe("readers", () => {
     const packages = [{ path: "packages/api", name: "@demo/api", kind: "node" as const }];
     expect(ciMatch("pnpm --filter @demo/api test", packages, "")).toBe("script:packages/api:test");
     expect(ciMatch("npm run build -w packages/api", packages, "")).toBe("script:packages/api:build");
+    expect(ciMatch("pnpm --filter absent run test", packages, "")).toBeUndefined();
+    expect(ciMatch("pnpm -w run test", packages, "packages/api")).toBe("script::test");
+    expect(ciMatch("npm run test -- --filter text", packages, "")).toBe("script::test");
+    expect(ciMatch("yarn workspace absent run test", packages, "")).toBeUndefined();
+    expect(ciMatch("npm run test -w @demo/api -w other", packages, "")).toBeUndefined();
     expect(ciMatch("./gradlew :app:test", packages, "")).toBe("gradle:app:test");
     expect(ciMatch("tox -e lint", packages, "")).toBe("tox:lint");
   });
@@ -179,6 +184,274 @@ describe("edge cases from real repositories", () => {
       "build |  | npm run build | yes | .github/workflows/e2e.yml",
       "test |  | npm run test:e2e | needs services | .github/workflows/e2e.yml",
     ]);
+  });
+});
+
+describe("package scripts that do nothing", () => {
+  const commands = (root: string) => scanRecipes({ root, binary: null }).recipes.map(recipe => recipe.command).sort();
+  const npm = (scripts: Record<string, string>) => commands(repo({ "package.json": json({ name: "app", scripts }) }));
+
+  it.each([
+    "echo 'skip test in the ci'",
+    "echo \"Error: no test specified\" && exit 1",
+    "echo \"$npm_package_name has no tests; nothing to run && done\"",
+    "echo none >&2; exit 0",
+    "true",
+    ": && false",
+  ])("knows %s only prints or exits", body => {
+    expect(onlyPrints(body)).toBe(true);
+  });
+
+  it.each([
+    "vitest run",
+    "echo building && tsc",
+    "echo building; tsc",
+    "echo a\ntsc",
+    "echo a & tsc",
+    "echo export {} > dist/index.js",
+    "echo 1 | node run.js",
+    "echo $(node run.js)",
+    "echo \"`node run.js`\"",
+    "echo 'unclosed",
+    "false || vitest",
+    "! true || vitest",
+    "true && $RUNNER",
+    "if true; then vitest; else echo skip; fi",
+    "if false; then echo a; else vitest; fi",
+    "if node ready.js; then echo a; fi",
+    "if true; then echo a",
+    "for f in a b; do echo $f; done",
+    "CI=1 vitest",
+    "echo-cli run",
+    "[ -e src ] && echo yes",
+    "",
+  ])("treats %j as work, or as something it can't be sure about", body => {
+    expect(onlyPrints(body)).toBe(false);
+  });
+
+  it("recommends none of them, and uses the next script with the same purpose", () => {
+    expect(npm({ test: "echo 'no tests'", lint: "echo \"skip\" && exit 0", build: "echo building && tsc" })).toEqual(["npm run build"]);
+    expect(npm({ typecheck: "echo 'use check-types'", "check-types": "tsc --noEmit" })).toEqual(["npm run check-types"]);
+  });
+
+  it("does not offer a test command that explicitly permits an empty suite as the default check", () => {
+    expect(npm({ test: "vitest run --passWithNoTests" })).toEqual([]);
+    expect(npm({ test: "jest --passWithNoTests=false" })).toEqual(["npm run test"]);
+  });
+
+  it("keeps a script whose pre or post script does the work", () => {
+    expect(npm({ pretest: "vitest run", test: "echo passed" })).toEqual(["npm run test"]);
+    expect(npm({ build: "true", postbuild: "node copy.mjs" })).toEqual(["npm run build"]);
+    expect(npm({ pretest: "echo starting", test: "echo none" })).toEqual([]);
+  });
+
+  const GUARDED = "if [ -e src ]; then npm run unit; else echo 'source not checked out'; fi";
+  const workspace = (files: Record<string, string>, test = GUARDED) => repo({
+    "package.json": json({ name: "root", workspaces: ["packages/*"] }),
+    "packages/a/package.json": json({ name: "a", scripts: { test, unit: "vitest" } }),
+    ...files,
+  });
+  const A = ["npm run test --workspace packages/a"];
+
+  it("drops a script that skips because its package's source isn't checked out, until it is", () => {
+    // A `src` at the root says nothing about the package's own.
+    const root = workspace({ "src/index.ts": "" });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, "packages/a/src"));
+    expect(commands(root)).toEqual(A);
+  });
+
+  it("does not follow a checkout link stored in a file", () => {
+    const root = workspace({ "packages/a/src": "../../.source/a/src" });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, ".source/a/src"), { recursive: true });
+    expect(commands(root)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("never follows a link to optional code", () => {
+    const root = workspace({});
+    symlinkSync("../../.source/a/src", join(root, "packages/a/src"));
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, ".source/a/src"), { recursive: true });
+    expect(commands(root)).toEqual([]);
+  });
+
+  it("keeps a script guarded by a path that comes and goes", () => {
+    for (const path of ["dist", "node_modules", ".env", "src/generated", "../../src", "$DIR"]) {
+      expect(commands(workspace({}, `if [ -e ${path} ]; then vitest; else echo skip; fi`)), path).toEqual(A);
+    }
+  });
+});
+
+describe("Node wrappers that skip without optional sources", () => {
+  const IMPORTS = "import fs from 'node:fs';\nimport path from 'path';\nimport spawn from 'cross-spawn';\nimport { fileURLToPath } from 'url';\n";
+  const HERE = `${IMPORTS}const here = path.dirname(fileURLToPath(import.meta.url));\n`;
+  const RUN = "spawn.sync('tsc', ['-p', 'tsconfig.json']);";
+  /** The usual shape: constants, a class and a runner, then one guarded call. */
+  const WRAPPER = `${IMPORTS}
+const dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT_PATH = path.resolve(dirname);
+const NEW_LINE = '\\n';
+class Logs {
+  constructor() { this.lines = []; this.log = this.log.bind(this); }
+  log(line) { if (line.trim().length) this.lines.push(line); }
+  get joined() { return this.lines.join(NEW_LINE); }
+}
+function run(...args) {
+  const logs = new Logs();
+  return new Promise((resolve, reject) => {
+    const child = spawn('pnpm', args, { cwd: ROOT_PATH, env: process.env });
+    child.stdout.on('data', logs.log);
+    child.on('close', code => code === 0 ? resolve(logs.joined) : reject(logs.joined));
+  });
+}
+const hasSources = fs.existsSync(path.resolve(ROOT_PATH, 'src'));
+if (hasSources) {
+  await run('build:esm');
+}
+`;
+  const BUILD = ["npm run build --workspace packages/a"];
+  const commands = (root: string) => scanRecipes({ root, binary: null }).recipes.map(recipe => recipe.command).sort();
+  const wrapped = (source: string, options: { file?: string; scripts?: Record<string, string>; files?: Record<string, string> } = {}) => {
+    const file = options.file ?? "wrap.mjs";
+    return repo({
+      "package.json": json({ name: "root", workspaces: ["packages/*"] }),
+      "packages/a/package.json": json({ name: "a", scripts: { build: `node ./${file}`, ...options.scripts } }),
+      [`packages/a/${file}`]: source,
+      ...options.files,
+    });
+  };
+
+  it("drops the command until the package's own sources are checked out", () => {
+    const root = wrapped(WRAPPER, { files: { "src/index.ts": "" } });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, "packages/a/src"));
+    expect(commands(root)).toEqual(BUILD);
+  });
+
+  it("reads a wrapper with CRLF line endings the same way", () => {
+    expect(commands(wrapped(WRAPPER.replace(/\n/gu, "\r\n")))).toEqual([]);
+  });
+
+  it("does not take a link stored as a text file for sources", () => {
+    const root = wrapped(WRAPPER, { files: { "packages/a/src": "../../.source/a/src" } });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, ".source/a/src"), { recursive: true });
+    expect(commands(root)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("does not follow a link to sources", () => {
+    const root = wrapped(WRAPPER);
+    symlinkSync("../../.source/a/src", join(root, "packages/a/src"));
+    expect(commands(root)).toEqual([]);
+  });
+
+  it.each<[string, string, string?]>([
+    ["a path from the working folder", `${IMPORTS}if (fs.existsSync('./src')) { ${RUN} }`],
+    ["a named import", `import { existsSync as has } from 'fs';\nimport { join } from 'node:path';\nimport run from 'x';\nif (has(join(process.cwd(), 'src'))) run();`],
+    ["a namespace import", "import * as fs from 'fs';\nimport run from 'x';\nfs.existsSync('src') && run();"],
+    ["a URL", `${IMPORTS}if (fs.existsSync(new URL('./src', import.meta.url))) ${RUN}`],
+    ["a join with a leading slash", `${HERE}if (fs.existsSync(path.join(here, '/src'))) ${RUN}`],
+    ["an early exit", `${HERE}if (!fs.existsSync(path.join(here, 'src'))) {\n  console.log('skipped');\n  process.exit(0);\n}\n${RUN}`],
+    ["an early error", `${HERE}if (!fs.existsSync(path.join(here, 'src'))) throw new Error('no sources');\n${RUN}`],
+    ["a message in the else branch", `${HERE}if (fs.existsSync(path.join(here, 'src'))) { ${RUN} } else { console.log(\`skipped \${here}\`); }`],
+    ["two folders", `${IMPORTS}if (fs.existsSync('src') || fs.existsSync('tests')) ${RUN}`],
+    ["CommonJS", "const { existsSync } = require('fs');\nconst path = require('path');\nconst run = require('x');\nif (!existsSync(path.join(__dirname, 'src'))) return;\nrun();", "wrap.cjs"],
+    ["a script in a subfolder", `${HERE}if (fs.existsSync(path.resolve(here, '..', 'src'))) ${RUN}`, "tools/wrap.mjs"],
+  ])("understands %s", (_name, source, file) => {
+    const root = wrapped(source, { file });
+    expect(commands(root)).toEqual([]);
+    mkdirSync(join(root, "packages/a/src"));
+    expect(commands(root)).toEqual(BUILD);
+  });
+
+  it.each([
+    ["work after the guard", `${WRAPPER}await run('build:types');`],
+    ["work before the guard", `${IMPORTS}${RUN}\nif (fs.existsSync('src')) ${RUN}`],
+    ["work in the else branch", `${IMPORTS}if (fs.existsSync('src')) ${RUN} else spawn.sync('node', ['fetch.mjs']);`],
+    ["work when sources are missing", `${IMPORTS}if (!fs.existsSync('src')) ${RUN}`],
+    ["another condition that can run it", `${IMPORTS}if (fs.existsSync('src') || process.env.FORCE) ${RUN}`],
+    ["an exit that may not happen", `${IMPORTS}const has = fs.existsSync('src');\nprocess.env.SKIP && process.exit(0);\n${RUN}`],
+    ["a guard on build output", `${IMPORTS}if (fs.existsSync('dist')) ${RUN}`],
+    ["a guard on a file inside the sources", `${IMPORTS}if (fs.existsSync('src/generated')) ${RUN}`],
+    ["a guard on another package's sources", `${HERE}if (fs.existsSync(path.resolve(here, '../b/src'))) ${RUN}`],
+    ["a guard on sources outside the package", `${HERE}if (fs.existsSync(path.resolve(here, '../../src'))) ${RUN}`],
+    ["a computed path", `${IMPORTS}if (fs.existsSync(process.env.DIR)) ${RUN}`],
+    ["a guard only in a comment and a string", `${IMPORTS}// if (fs.existsSync('src')) {}\nconst text = "if (fs.existsSync('src')) {}";\n${RUN}`],
+    ["a guard only in a function never called", `${IMPORTS}function unused() { if (fs.existsSync('src')) return; }\n${RUN}`],
+    ["a local function with the same name", `import run from 'x';\nfunction existsSync() { run(); }\nif (existsSync('src')) run();`],
+    ["a local object with the same name", `import run from 'x';\nconst fs = { existsSync: () => run() };\nif (fs.existsSync('src')) run();`],
+    ["a reassigned result", `${IMPORTS}let has = fs.existsSync('src');\nhas = true;\nif (has) ${RUN}`],
+    ["a repository file that may work on load", `${IMPORTS}import './build.mjs';\nif (fs.existsSync('src')) ${RUN}`],
+    ["a re-export that may work on load", `${IMPORTS}if (!fs.existsSync('src')) process.exit(0);\nexport * from './build.mjs';`],
+    ["a class that works while it is defined", `${IMPORTS}class A { static done = spawn.sync('tsc'); }\nif (fs.existsSync('src')) ${RUN}`],
+    ["a file that does not parse", `${IMPORTS}if (fs.existsSync('src')) {`],
+    ["no guard at all", `${IMPORTS}console.log('ready');`],
+  ])("keeps a wrapper with %s", (_name, source) => {
+    expect(commands(wrapped(source))).toEqual(BUILD);
+  });
+
+  it("keeps commands that do more than run the wrapper", () => {
+    for (const build of ["node ./wrap.mjs && tsc", "node ./wrap.mjs --force", "node -r ./setup.cjs wrap.mjs", "node ./absent.mjs", "node ../a/wrap.mjs"]) {
+      expect(commands(wrapped(WRAPPER, { scripts: { build } })), build).toEqual(BUILD);
+    }
+  });
+
+  it("does not count clearing old output as the build, but keeps other pre and post work", () => {
+    for (const prebuild of ["rimraf build", "rm -rf dist && npx rimraf \"lib/**\""]) {
+      expect(commands(wrapped(WRAPPER, { scripts: { prebuild } })), prebuild).toEqual([]);
+    }
+    for (const prebuild of ["rimraf build && tsc", "rimraf build; tsc", "node generate.mjs"]) {
+      expect(commands(wrapped(WRAPPER, { scripts: { prebuild } })), prebuild).toEqual(BUILD);
+    }
+    expect(commands(wrapped(WRAPPER, { scripts: { prebuild: "rimraf build", build: "tsc" } }))).toEqual(BUILD);
+  });
+
+  it("uses the next script with the same purpose", () => {
+    const root = wrapped(WRAPPER, { scripts: { build: "true", typecheck: "node wrap.mjs", "check-types": "tsc --noEmit" } });
+    expect(commands(root)).toEqual(["npm run check-types --workspace packages/a"]);
+  });
+
+  it("never runs the wrapper", () => {
+    const root = wrapped("import fs from 'fs';\nfs.writeFileSync('ran.txt', '');\nfs.writeFileSync(new URL('./ran.txt', import.meta.url), '');\nif (fs.existsSync('src')) fs.writeFileSync('ran.txt', '');", { files: { "packages/a/src/index.ts": "" } });
+    expect(commands(root)).toEqual(BUILD);
+    expect(existsSync(join(root, "packages/a/ran.txt"))).toBe(false);
+  });
+});
+
+describe("mypy's targets", () => {
+  const typecheck = (files: Record<string, string>) => scanRecipes({ root: repo(files), binary: null }).recipes
+    .filter(recipe => recipe.purpose === "typecheck").map(recipe => [recipe.command, `${recipe.origin[0]!.file}#${recipe.origin[0]!.pointer}`]);
+
+  it.each([
+    ["[tool.mypy]\nfiles = [\"src\", \"tests\"]\n", "files"],
+    ["[tool.mypy]\nfiles = \"src, tests\"\n", "files"],
+    ["[tool.mypy]\npackages = [\"demo\"]\n", "packages"],
+    ["[tool.mypy]\nmodules = \"demo.main\"\n", "modules"],
+  ])("leaves them to pyproject.toml: %j", (text, key) => {
+    expect(typecheck({ "pyproject.toml": text })).toEqual([["mypy", `pyproject.toml#/tool/mypy/${key}`]]);
+  });
+
+  it("leaves them to setup.cfg, including a list on its own lines", () => {
+    expect(typecheck({ "setup.cfg": "[mypy]\nfiles =\n    src,\n    tests\n" })).toEqual([["mypy", "setup.cfg#/mypy/files"]]);
+    expect(typecheck({ "setup.cfg": "[mypy]\nstrict = True\n" })).toEqual([["mypy .", "setup.cfg#/mypy"]]);
+  });
+
+  it("names the folder when no targets are declared, since bare mypy would stop with an error", () => {
+    for (const text of ["[tool.mypy]\nstrict = true\n", "[tool.mypy]\nfiles = []\n", "[tool.mypy]\nfiles = \"\"\n", "[tool.mypy]\nexclude = [\"build\"]\n\n[[tool.mypy.overrides]]\nmodule = \"x\"\nfiles = [\"src\"]\n"]) {
+      expect(typecheck({ "pyproject.toml": text }), text).toEqual([["mypy .", "pyproject.toml#/tool/mypy"]]);
+    }
+  });
+
+  it("follows mypy's own config file, which replaces the shared one", () => {
+    const shared = "[tool.mypy]\nfiles = [\"src\"]\n";
+    expect(typecheck({ "pyproject.toml": shared, "mypy.ini": "[mypy]\nstrict = True\n" })).toEqual([["mypy .", "pyproject.toml#/tool/mypy"]]);
+    expect(typecheck({ "pyproject.toml": "[tool.mypy]\nstrict = true\n", ".mypy.ini": "[mypy]\nfiles = lib\n" })).toEqual([["mypy", ".mypy.ini#/mypy/files"]]);
+  });
+
+  it("still prefers a tox environment for type checks", () => {
+    expect(typecheck({ "pyproject.toml": "[tool.mypy]\nfiles = [\"src\"]\n", "tox.ini": "[tox]\nenvlist = typing\n\n[testenv:typing]\ncommands = mypy\n" }))
+      .toEqual([["tox -e typing", "tox.ini#/testenv:typing/commands"]]);
   });
 });
 
@@ -275,15 +548,28 @@ describe.skipIf(!real)("checks recorded through the real evaluator", () => {
     expect(file.checks).toBe("recorded");
     for (const recipe of file.recipes) expect(recipe.entry.mex.checks.length, recipe.command).toBeGreaterThan(0);
     const test = file.recipes.find(recipe => recipe.command === "pnpm --filter @demo/dal run test")!;
-    expect(test.entry.mex.checks.map(check => `${check.kind}:${check.role}`)).toEqual(["key:complete", "command:supporting"]);
-    expect(test.entry.mex.checks[0]).toMatchObject({ saw: { value: "vitest" } });
+    expect(test.entry.mex.checks.map(check => `${check.kind}:${check.role}`)).toEqual(["command:complete", "key:supporting"]);
+    expect(test.entry.mex.checks[0]).toMatchObject({ target: { checkScript: true }, saw: { exists: true, hash: expect.stringMatching(/^sha256:/u) } });
+    expect(test.entry.mex.checks[1]).toMatchObject({ target: { pointer: "/name" }, saw: { value: "@demo/dal" } });
     const tox = file.recipes.find(recipe => recipe.command === "tox -e lint")!;
-    expect(tox.entry.mex.checks[0]).toMatchObject({ kind: "key", saw: { value: "ruff check ." } });
+    expect(tox.entry.mex.checks).toMatchObject([
+      { kind: "command", role: "complete", target: { checkScript: true }, saw: { exists: true, hash: expect.stringMatching(/^sha256:/u) } },
+    ]);
+    expect(JSON.stringify(tox.entry)).not.toContain("ruff check .");
 
     // Remove the script: the same targets can no longer be recorded, so the stored checks no longer hold.
     writeFileSync(join(root, "packages/dal/package.json"), json({ name: "@demo/dal", scripts: { build: "tsc -b" } }));
     writeFileSync(join(root, "tox.ini"), "[tox]\nenvlist = py311\n\n[testenv]\ncommands = pytest\n");
     const again = recordChecks(hook, root, [...test.entry.mex.checks, ...tox.entry.mex.checks].map(check => ({ kind: check.kind as "key", role: check.role, target: check.target as never })));
-    expect(again).toEqual([undefined, undefined, undefined, undefined]);
+    expect(again).toEqual([undefined, expect.objectContaining({ saw: { value: "@demo/dal" } }), undefined]);
+  });
+
+  it("records bare mypy against the setting it needs", () => {
+    const root = repo({ "pyproject.toml": "[tool.mypy]\nfiles = [\"src\"]\n" });
+    const mypy = scanRecipes({ root, binary: hook }).recipes.find(recipe => recipe.command === "mypy")!;
+    expect(mypy.entry.mex.checks).toMatchObject([{ kind: "command", target: { pointer: "/tool/mypy/files" }, saw: { exists: true } }]);
+    writeFileSync(join(root, "pyproject.toml"), "[tool.mypy]\nstrict = true\n");
+    const planned = mypy.entry.mex.checks.map(check => ({ kind: check.kind as "command", role: check.role, target: check.target as never }));
+    expect(recordChecks(hook, root, planned)).toEqual([undefined]);
   });
 });

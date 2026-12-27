@@ -45,7 +45,13 @@ func newFixture(t *testing.T) *fixture {
 // production deadline/fail-open behavior separately.
 func uninitializedFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{t: t, root: slash(t.TempDir()), home: t.TempDir(), dir: t.TempDir(), project: "project", session: "s1", agent: "claude-code", now: time.Now(), verdicts: map[string]string{}}
+	// The hook hands delivery a checkout with links resolved. Do the same, or
+	// on macOS the root stays under /var while files resolve to /private/var.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, root: slash(root), home: t.TempDir(), dir: t.TempDir(), project: "project", session: "s1", agent: "claude-code", now: time.Now(), verdicts: map[string]string{}}
 	return f
 }
 
@@ -58,7 +64,9 @@ type spec struct {
 	level                                    string // team (default), personal, hint
 	source                                   string // source type, default person
 	ref                                      string
-	producer, label, fix                     string
+	otherScopes                              []string
+	sourceQuote                              string
+	producer, label, fix, practice           string
 }
 
 func (f *fixture) entry(s spec) {
@@ -79,9 +87,15 @@ func (f *fixture) entry(s spec) {
 		s.text = s.oneLine + " Because the team agreed."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "---\nmex:\n  id: %s\n  kind: %s\n  scope:\n    - %q\n  source:\n    type: %s\n    ref: %q\n", s.id, s.kind, s.scope, s.source, s.ref)
+	fmt.Fprintf(&b, "---\nmex:\n  id: %s\n  kind: %s\n  scope:\n    - %q\n", s.id, s.kind, s.scope)
+	for _, extra := range s.otherScopes {
+		fmt.Fprintf(&b, "    - %q\n", extra)
+	}
+	fmt.Fprintf(&b, "  source:\n    type: %s\n    ref: %q\n", s.source, s.ref)
 	if s.source == "person" {
 		fmt.Fprintf(&b, "    quote: %q\n", s.oneLine)
+	} else if s.sourceQuote != "" {
+		fmt.Fprintf(&b, "    quote: %q\n", s.sourceQuote)
 	}
 	if s.producer != "" {
 		fmt.Fprintf(&b, "    producer: %q\n", s.producer)
@@ -122,6 +136,12 @@ func (f *fixture) entry(s spec) {
 		b.WriteString("  companions:\n")
 		for _, c := range s.companions {
 			fmt.Fprintf(&b, "    - %s\n", c)
+		}
+	}
+	if s.practice != "" {
+		b.WriteString(s.practice)
+		if !strings.HasSuffix(s.practice, "\n") {
+			b.WriteString("\n")
 		}
 	}
 	fmt.Fprintf(&b, "  status: active\n  created: 2026-11-03\n---\n%s\n", s.text)
@@ -700,6 +720,54 @@ func TestHintNeedsMirror(t *testing.T) {
 	mustBeEmpty(t, f.send(fail))
 	f.agent, f.session = "codex", "s2"
 	mustHave(t, f.send(f.event(contract.PostToolFailure, shell("pnpm e2e", "upload timed out after 30s", false))), "retry the flaky upload")
+}
+
+func TestHintRetentionChangesWithoutRefreshingTheMirror(t *testing.T) {
+	f := newFixture(t)
+	const id = "mx_hint01"
+	seen := time.Date(2026, time.January, 31, 12, 0, 0, 0, time.UTC)
+	mirror := HintMirrorPath(f.dir, f.project)
+	if err := os.MkdirAll(filepath.Dir(mirror), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mirror, []byte(`{"version":1,"agents":{"codex":[{"id":"mx_hint01","expires":"2026-07-31T12:00:00Z"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "record.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE settings(scope,key,value,PRIMARY KEY(scope,key))"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO settings VALUES(?,?,?)", f.project, "knowledge.hint."+id,
+		fmt.Sprintf(`{"id":%q,"lastSeen":%d,"confirmed":false}`, id, seen.UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	allowed := func(at time.Time) bool {
+		policy := hintPolicy{directory: f.dir}
+		defer policy.close()
+		return hintGate(&policy, f.project, "codex", at)(&entries.Item{Entry: &entries.Entry{ID: id}})
+	}
+	setMonths := func(months string) {
+		t.Helper()
+		if _, err := db.Exec("INSERT OR REPLACE INTO settings VALUES('global',?,?)", hintExpiryKey, months); err != nil {
+			t.Fatal(err)
+		}
+	}
+	monthEnd := time.Date(2026, time.February, 28, 12, 0, 0, 0, time.UTC)
+	if !allowed(monthEnd) {
+		t.Fatal("the default lifetime comes from the mirror")
+	}
+	setMonths("1")
+	if !allowed(monthEnd.Add(-time.Millisecond)) || allowed(monthEnd) {
+		t.Fatal("a shorter lifetime clamps to the end of February")
+	}
+	setMonths("12")
+	if !allowed(time.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatal("a longer lifetime extends beyond the mirror's old expiry")
+	}
 }
 
 func TestNoWarningsOrClockTimesInText(t *testing.T) {

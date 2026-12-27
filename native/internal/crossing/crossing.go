@@ -138,7 +138,9 @@ func Open(recordDir, checkout string) *Set {
 // in the working tree. False means the ordinary verdict stands: the rule was
 // not crossed, the edit was reverted, the file is gone, or the change is in
 // HEAD. An unreadable commit keeps the exception; it is not treated as released.
-func (s *Set) Keeps(id string) bool {
+// If required paths are supplied, each must itself have been crossed,
+// still differ from its own baseline and remain uncommitted.
+func (s *Set) Keeps(id string, required ...string) bool {
 	if s == nil {
 		return false
 	}
@@ -148,6 +150,13 @@ func (s *Set) Keeps(id string) bool {
 		return false
 	}
 	dirty := false
+	var matched map[string]bool
+	if len(required) > 0 {
+		matched = make(map[string]bool, len(required))
+		for _, rel := range required {
+			matched[rel] = false
+		}
+	}
 	for _, file := range rule.Files {
 		now := s.snapshot(file.Rel).Content
 		if now == "absent" {
@@ -157,9 +166,20 @@ func (s *Set) Keeps(id string) bool {
 			continue
 		}
 		dirty = true
+		if _, required := matched[file.Rel]; required {
+			if now == "large" || now == "unreadable" || file.Content == "large" || file.Content == "unreadable" {
+				return false
+			}
+			matched[file.Rel] = true
+		}
 	}
 	if !dirty {
 		return false // back to the bytes from before the cross
+	}
+	for _, found := range matched {
+		if !found {
+			return false
+		}
 	}
 	head, ok := s.headCommit()
 	if !ok || head == rule.Head {
@@ -167,7 +187,19 @@ func (s *Set) Keeps(id string) bool {
 		// of the edit: ask again on a later hook.
 		return true
 	}
-	return s.committedPast(head, rule) != commitPast
+	if len(required) == 0 {
+		return s.committedPast(head, rule) != commitPast
+	}
+	blobs, ok := s.blobsAt(head, rule)
+	if !ok {
+		return true
+	}
+	for _, file := range rule.Files {
+		if matched[file.Rel] && verdict(blobs, ruleSnap{Files: []fileSnap{file}}) == commitPast {
+			return false
+		}
+	}
+	return true
 }
 
 // Note records that id was deliberately crossed in rel, using the bytes on
@@ -460,18 +492,26 @@ func (s *Set) dirs() (gitDir, objectDir string, ok bool) {
 // from the commit while it is still in the worktree, keeps the exception.
 // Unknown keeps it too, and is not stored: the next hook asks again.
 func (s *Set) committedPast(head string, rule ruleSnap) commitState {
-	if blobs, ok := s.handBlobs(head, rule); ok {
-		return verdict(blobs, rule)
-	}
-	if blobs, ok := cachedBlobs(rule, head); ok {
-		return verdict(blobs, rule)
-	}
-	blobs, ok := s.askTree(head, rule)
+	blobs, ok := s.blobsAt(head, rule)
 	if !ok {
 		return commitUnknown
 	}
-	s.rememberTree(head, rule.ID, blobs)
 	return verdict(blobs, rule)
+}
+
+func (s *Set) blobsAt(head string, rule ruleSnap) (map[string]string, bool) {
+	if blobs, ok := s.handBlobs(head, rule); ok {
+		return blobs, true
+	}
+	if blobs, ok := cachedBlobs(rule, head); ok {
+		return blobs, true
+	}
+	blobs, ok := s.askTree(head, rule)
+	if !ok {
+		return nil, false
+	}
+	s.rememberTree(head, rule.ID, blobs)
+	return blobs, true
 }
 
 func cachedBlobs(rule ruleSnap, head string) (map[string]string, bool) {

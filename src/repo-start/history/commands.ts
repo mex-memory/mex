@@ -28,7 +28,12 @@ export function normalizeCiLine(line: string): string {
 
 /** The command CI should record when `line` is a full check this repo defines and a package script does not already name it. */
 export function ciCheckCommand(files: RepoFiles, line: string, directory = ""): string | undefined {
-  return classify(files, line, "ci", directory)?.command;
+  return ciCheckHit(files, line, directory)?.command;
+}
+
+/** A directly executed script is evidence alongside the workflow that invokes it. */
+export function ciCheckHit(files: RepoFiles, line: string, directory: string): Hit | undefined {
+  return classify(files, line, "ci", directory);
 }
 
 /** Where a finish-line command is defined, when it is not a package script or Makefile target. */
@@ -97,9 +102,8 @@ function commandHit(budget: Budget, files: RepoFiles, words: string[], mode: Mod
   if (!file) return undefined;
   const rel = joinDir(directory, file);
   if (!budget.exists(rel)) return undefined;
-  if (mode === "finish") return { command: bare.join(" "), file: rel, pointer: "/" };
-  if (UMBRELLA.has(stem(file)) || stem(file) === "test" || stem(file) === "tests" || fileRunsTests(budget, rel, depth, seen)) {
-    return { command: bare.join(" ") };
+  if (mode === "finish" || UMBRELLA.has(stem(file)) || stem(file) === "test" || stem(file) === "tests" || fileRunsTests(budget, rel, depth, seen)) {
+    return { command: bare.join(" "), file: rel, pointer: "/" };
   }
   return undefined;
 }
@@ -318,6 +322,24 @@ export function checkSpan(command: string): CheckSpan {
 export interface CiKnown {
   env: Record<string, string>;
   matrix: Record<string, string[]>;
+}
+
+/**
+ * The folder a workflow step runs in, from the root: the step's `working-directory`, else the
+ * job's default. "" is the root. Undefined when a person could not type it (an expression, a
+ * space, a parent folder).
+ */
+export function ciStepFolder(job: Record<string, unknown>, step: Record<string, unknown>): string | undefined {
+  const raw = step["working-directory"] ?? record(record(job.defaults)?.run)?.["working-directory"];
+  if (typeof raw !== "string") return "";
+  const folder = raw.trim().replace(/^\.(?:\/+|$)/u, "").replace(/\/+$/u, "");
+  if (!folder) return "";
+  return /^[A-Za-z0-9_.@+-]+(?:\/[A-Za-z0-9_.@+-]+)*$/u.test(folder) && !folder.split("/").includes("..") ? folder : undefined;
+}
+
+/** A command that runs in a folder, written the way a person runs it from the root. */
+export function inCiFolder(folder: string, command: string): string {
+  return folder ? `cd ${folder} && ${command}` : command;
 }
 
 /** Env and matrix literals a step can fill into a command. A key with several values is left out. */
@@ -616,7 +638,8 @@ function absorbEnv(env: Record<string, string>, source: unknown, matrix: Record<
 function expandActions(line: string, known: CiKnown): string {
   return line.replace(/\$\{\{\s*([^}]+?)\s*\}\}/gu, (_all, expr: string) => {
     const value = evalExpr(expr.trim(), known);
-    return value === undefined ? " " : value;
+    // Keep an unknown operand in its own slot until normalize checks selectors.
+    return value || "\0";
   });
 }
 
@@ -976,12 +999,37 @@ function stripEnv(command: string): string {
   return stripped || command;
 }
 
+// An unresolved selector is not an optional extra flag. Dropping it could
+// turn a later positional argument into the environment or test filter.
+function missingSelector(segment: string): boolean {
+  let words = commandWords(segment);
+  if (pythonTool(toolName(words[0] ?? "")) && words[1] === "-m") words = words.slice(2);
+  const tool = toolName(words[0] ?? "");
+  const selector = tool === "tox" ? /^(?:-e|--env|--envlist)$/u
+    : tool === "nox" ? /^(?:-s|--session|--sessions|-k)$/u
+    : tool === "pytest" || tool === "py.test" ? /^(?:-k|-m)$/u : undefined;
+  if (!selector) return false;
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--") break;
+    // Short flags may take an attached operand, as in `tox -epy311`.
+    if (selector.test(word.slice(0, 2)) && word.includes("\0")) return true;
+    const [flag, value] = word.split("=", 2);
+    if (!selector.test(flag!)) continue;
+    const operand = value ?? words[++i];
+    if (!operand?.trim() || operand.startsWith("-") || operand.includes("\0") || unresolvedShell(operand)) return true;
+  }
+  return false;
+}
+
 function normalize(line: string): string {
-  const typed = line
+  const marked = line
     .replace(/\$\{\{\s*env\.CARGO\s*\}\}/gu, "cargo")
-    .replace(/\$\{\{[^}]+\}\}/gu, " ")
+    .replace(/\$\{\{[^}]+\}\}/gu, "\0")
     // A command substitution cannot sit inside the entry's own backticks.
-    .replace(/`[^`]*`/gu, " ")
+    .replace(/`[^`]*`/gu, "\0");
+  if (/(?:tox|nox|py\.?test)\b/iu.test(marked) && segments(marked).some(missingSelector)) return "";
+  const typed = marked.replaceAll("\0", " ")
     .replace(/\s+/gu, " ")
     .trim();
   // `-C ${{ matrix.build_type }}` leaves a flag with no value. Drop only those.
@@ -1014,7 +1062,7 @@ function commandWords(segment: string): string[] {
   while (i < words.length && /^[A-Za-z_][A-Za-z0-9_]*=/u.test(words[i]!)) i++;
   return unwrap(words.slice(i));
 }
-function splitWords(segment: string): string[] {
+export function splitWords(segment: string): string[] {
   const out: string[] = [];
   let cur = "";
   let quote = "";

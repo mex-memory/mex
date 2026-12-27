@@ -11,10 +11,9 @@ function locate(path: string): { writer: RecordWriter; projectId: string; checko
   return { writer, projectId: row.project_id, checkout: row.path };
 }
 
-/** Queue a build or refresh of this checkout's index for the background process. */
-/** Queue a build or refresh; returns the job, or the one already open for the project. */
-export function queueIndexBuild(writer: RecordWriter, projectId: string, checkout: string, full = false): string {
-  return queueJob(writer, { kind: "file-index", projectId, params: { checkout, ...(full ? { full } : {}) } satisfies IndexJobParams }).job.id;
+/** Queue a requested index build or refresh, or return the one already open for the project. */
+export function queueIndexBuild(writer: RecordWriter, projectId: string, checkout: string, full = false, queue = queueJob, setup?: IndexJobParams["setup"], clearSkips = false): string {
+  return queue(writer, { kind: "file-index", projectId, manual: true, params: { checkout, ...(full ? { full } : {}), ...(setup ? { setup } : {}), ...(clearSkips ? { clearSkips } : {}) } satisfies IndexJobParams }).job.id;
 }
 
 /** `mex index`: build or refresh now, in this terminal. */
@@ -44,7 +43,12 @@ export async function runIndexOutline(file: string, options: { json?: boolean })
   writer.close();
   const { openIndex } = await import("./read.js");
   const index = openIndex({ recordDirectory: directory, projectId, checkout });
-  if (!index) { console.log("This checkout has no index yet. Run `mex index` to build it."); process.exitCode = 1; return; }
+  if (!index) {
+    if (options.json) console.log(JSON.stringify({ path: file, not_indexed: "not in the index" }));
+    else console.log("This checkout has no index yet. Run `mex index` to build it.");
+    process.exitCode = 1;
+    return;
+  }
   try {
     const answer = index.outline(file);
     if (options.json) { console.log(JSON.stringify(answer, null, 2)); return; }

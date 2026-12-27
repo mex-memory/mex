@@ -11,6 +11,7 @@ import { openRecord, type RecordWriter } from "../../record/index.js";
 import { learningRunPrefix } from "../../record/learning-rows.js";
 import { ZERO } from "../../record/usage.js";
 import { ForgeClient } from "../forge.js";
+import * as scans from "../gate-evidence.js";
 import { PinnedTree } from "../git.js";
 import * as harvest from "../harvest/index.js";
 import { createLearnKind } from "../job.js";
@@ -22,7 +23,7 @@ import { savedReviewChange } from "../review-read.js";
 import { REUSED_READ, REVIEW_FILL_PROGRESS } from "../screen-read.js";
 import { WEEKLY_KIND } from "../weekly-schedule.js";
 import { accept, advance, claim, commit, doc, docReply, due, git, jobRow, mockGithub, notes, only, path, rawRows, reply, repo, state, useLearningFixture } from "./fixtures/learning.js";
-import { isGatePrompt } from "./fixtures/gate.js";
+import { isGatePrompt, isNormPrompt } from "./fixtures/gate.js";
 import { promptObservations } from "./fixtures/observations.js";
 
 useLearningFixture();
@@ -37,7 +38,7 @@ const phase = (row: JobRow) => state(row).v2?.phase ?? "harvest";
 const callStage = ({ prompt, role }: Request) => {
   if (role === "cheap") return "triage";
   if (isGatePrompt(prompt)) return "gate";
-  if (prompt.startsWith("You turn observations")) return "norm";
+  if (isNormPrompt(prompt)) return "norm";
   if (prompt.startsWith("Find a code pattern")) {
     return JSON.parse(prompt.split("\n").at(-1)!)[0].previous ? "repair" : "pattern";
   }
@@ -127,25 +128,23 @@ it.each([
     now += age;
     vi.stubEnv("MEX_BACKGROUND", "1");
     expect(await runBackground({ isNetwork: () => false, memory: () => Infinity, clock: () => now })).toBe("memory");
-    const progress = paid === "none" ? "Continuing the saved source read" : "Finishing after interrupted learning was cleared";
-    expect(jobRow(writer)).toMatchObject({ state: "queued", owner: null, batch: at.batch, progress });
-    expect(rawRows(writer, job)).toEqual([]);
+    expect(jobRow(writer)).toMatchObject({ state: "queued", owner: null, batch: at.batch, progress: "Resuming from the last finished batch" });
+    expect(rawRows(writer, job).length).toBeGreaterThan(0);
     recoverModelBatches(writer, now, () => false);
     const harvestAgain = vi.spyOn(harvest, "harvestBatch");
     const done = await advance(writer, job);
-    if (paid === "none") {
-      finish(writer, job, done, 1);
-      expect(harvestAgain).toHaveBeenCalled();
-      expect(stages(model)).toEqual(["writing", "gate"]);
-    } else {
+    expect(harvestAgain).not.toHaveBeenCalled();
+    if (paid === "admitted") {
+      // A charged call with no saved reply is never silently repurchased.
       finish(writer, job, done, 0, "done with gaps");
-      expect(harvestAgain).not.toHaveBeenCalled();
-      expect(stages(model)).toEqual(paid === "answered" ? ["writing"] : []);
-      const states = writer.db.prepare("SELECT state FROM model_batches WHERE job_id=?").all(job.id);
-      expect(states).toEqual([{ state: paid === "admitted" ? "interrupted" : "done" }]);
-      expect(status(writer, job)).toContain("Learning stopped after an interruption.");
-      expect(status(writer, job)).toContain("Run mex learn to start a new run.");
+      expect(stages(model)).toEqual([]);
+      expect(state(done).gaps).toContain("A paid model reply could not be recovered after an interruption.");
+    } else {
+      finish(writer, job, done, 1);
+      expect(stages(model)).toEqual(["writing", "gate"]);
     }
+    const states = writer.db.prepare("SELECT state FROM model_batches WHERE job_id=?").all(job.id);
+    expect(states).toEqual([{ state: paid === "admitted" ? "interrupted" : "done" }]);
     expect(recordedModelSpend(writer, job.id)).toBe(13);
   } finally { writer.close(); }
 }, 60_000);
@@ -345,11 +344,16 @@ it.each(["harvest", "triage", "writing", "proof", "repair", "gate", "publishing"
       if (stage === "harvest") vi.spyOn(harvest, "harvestBatch").mockRejectedValueOnce(new Error(interrupted));
       if (stage === "proof") vi.spyOn(proof, "proveEntry").mockRejectedValueOnce(new Error(interrupted));
       const publish = vi.spyOn(gate, "propose");
+      const scansForGate = vi.spyOn(scans, "collectGateEvidence");
       if (stage === "publishing") publish.mockRejectedValueOnce(new Error(interrupted));
       await runOneBatch(writer, ownerId("foreground"), only(job));
       expect(jobRow(writer)).toMatchObject({ state: "queued", batch: at.batch, reason: interrupted, failures: 1, owner: null, results: 0 });
       expect(status(writer, job)).toContain("queued (last try: " + interrupted + ")");
       expect(await screen(job)).toContain(interrupted);
+      if (stage === "publishing") {
+        expect(scansForGate).toHaveBeenCalledOnce();
+        scansForGate.mockRejectedValue(new Error("a repeated search could change the paid prompt"));
+      }
       fail = false;
       finish(writer, job, await advance(writer, job), 2);
       expect(reviewRows(writer, job.project_id!, job.id)).toContainEqual(expect.objectContaining({ claim: rule, proven: true }));

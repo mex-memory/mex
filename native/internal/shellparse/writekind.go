@@ -6,6 +6,13 @@ import "strings"
 // or changes the shell's own state. A later check can skip git: the command
 // cannot have written a repo file. Anything we cannot prove is not read-only.
 func ProvenReadOnly(command string) bool {
+	// The splitter sees a bounded prefix. A later stage may be missing.
+	if len(command) >= maxCommand {
+		return false
+	}
+	if strings.Contains(command, "|") && readSliceOnly(command) {
+		return true
+	}
 	segs := Segments(command)
 	if len(segs) == 0 {
 		return true
@@ -16,6 +23,21 @@ func ProvenReadOnly(command string) bool {
 		}
 	}
 	return true
+}
+
+// Select-Object with arbitrary arguments can run expressions.
+// Trust only the entire two-stage command with a single literal path,
+// numeric bounds and a read that the range parser itself recognizes.
+func readSliceOnly(command string) bool {
+	if strings.Count(command, "|") != 1 || strings.ContainsAny(command, "$`;<>\r\n{}()&@#") {
+		return false
+	}
+	command = strings.TrimSpace(command)
+	if !psSelectSlice().MatchString(command) && !psSingleSlice().MatchString(command) {
+		return false
+	}
+	reads, ok := powershellReads(command, "")
+	return ok && len(reads) == 1 && (reads[0].Limit > 0 || reads[0].Tail > 0)
 }
 
 // TreeMove reports a git command that replaces the worktree from a commit

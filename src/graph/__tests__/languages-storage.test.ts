@@ -23,7 +23,7 @@ beforeAll(() => {
   vi.stubEnv("MEX_GRAPH_ENGINE_LANGUAGES", undefined);
 });
 afterAll(() => vi.unstubAllEnvs());
-afterAll(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterAll(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
 
 const FILES: Record<string, [string, string]> = {
   "src/a.ts": ["typescript", "export function alpha(): number {\n  return beta();\n}\n\nexport function beta(): number {\n  return 1;\n}\n"],

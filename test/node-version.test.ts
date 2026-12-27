@@ -32,7 +32,7 @@ describe("Node.js version check (#275)", () => {
     try {
       // Report an old Node.js to the CLI; setup would otherwise create .mex/ here.
       const fakeOldNode = 'data:text/javascript,Object.defineProperty(process.versions,"node",{value:"20.18.0"})';
-      const result = spawnSync(process.execPath, ["--import", fakeOldNode, cliPath, "setup", "--yes", "--tool", "none"], {
+      const result = spawnSync(process.execPath, ["--import", fakeOldNode, cliPath, "setup", "--terminal"], {
         cwd,
         encoding: "utf8",
         timeout: 10_000,

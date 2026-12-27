@@ -1,19 +1,26 @@
 import { clearObservations } from "../learn-deeper/observations.js";
-import { clearReviewRead } from "../record/learning-rows.js";
-import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { checkpointLearningRows, clearReviewRead, clearUnparsedReplies } from "../record/learning-rows.js";
+import { execFile, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual, promisify } from "node:util";
 import { mexHomeDir } from "../global-config.js";
 import { AGENT_SUPPORT_LATER, detectAgents, earlyAgentsEnabled, releaseAgent } from "../model-runner/agents.js";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../record/index.js";
 import { recordLocation, type LocationOptions } from "../record/location.js";
+import { waitForRecordWriter } from "../record/writer-wait.js";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { binaryFileName, findNativeBinary, selfTestBinary, type SelfTestResult } from "../hooks/shim/binary.js";
 import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
-import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
-import { agentSettings, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, parseSettings, removeHandlers, type Agent, type HookCommand } from "./settings.js";
+import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installationTracking, installHome, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
+import { inspectAgentHooks } from "./hook-diagnosis.js";
+import { purgeHome, purgeOnExit } from "./purge-home.js";
+import { agentSettings, agentSettingsPath, AGENT_COMMANDS, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, ownedHookGroups, parseSettings, removeHandlers, undoSettings, type Agent, type HookCommand } from "./settings.js";
+import { editSettingsDocument } from "./settings-document.js";
+import { replaceHookSettings } from "./settings-write.js";
 import { decodeRecorded, restoreSettings } from "./recovery.js";
 import { opencodePlugin, OPENCODE_PLUGIN_MARKER } from "./opencode-plugin.js";
 import { journaledExcludeFiles, restoreExcludeBlocks } from "../repo-start/exclude.js";
@@ -27,6 +34,7 @@ import { previewDirectories, recordCreatedParent, restoreCreatedParents } from "
 
 const PREFIX = "file-v1:";
 const MAX_CHANGES = 512;
+const MAX_RECOVERY_BYTES = 8 << 20;
 export interface InstallRow { id: number; agent: string; path: string; key: string; old_value: string; new_value: string; ts: string; }
 export interface InstallChange { path: string; agent: string; kind: "settings" | "runtime"; before: Snapshot; after: Snapshot; }
 export interface InstallOptions {
@@ -40,6 +48,8 @@ export interface InstallOptions {
   nativeBinary?: string | null;
   fallbackFile?: string;
   dryRun?: boolean;
+  /** Repair one existing agent integration, keeping the installed runtime and other configs untouched. */
+  repair?: { agent: Agent | PluginAgent; expected?: RepairRevision; cache?: string; isNetwork?: LocationOptions["isNetwork"] };
   selfTest?: (path: string) => SelfTestResult;
   available?: (agent: Agent | PluginAgent) => boolean;
   /** Runs the exact registered command once, for agents where a failing hook blocks the agent. */
@@ -55,6 +65,7 @@ export interface InstallResult {
   runner?: "native" | "node";
   /** Why the native hook was not used. A timeout is a slow first start, not a broken install. */
   runnerProblem?: "timeout" | "failed";
+  repair?: RepairRevision;
 }
 
 export function activeRows(writer: RecordWriter): InstallRow[] {
@@ -65,21 +76,25 @@ export function activeRows(writer: RecordWriter): InstallRow[] {
 
 export function recoveryFile(home: string): string { return join(home, "install-recovery.json"); }
 
-function writeRecovery(writer: RecordWriter): void {
+function writeRecovery(writer: RecordWriter, trackingChecked = false): void {
   // The shim's surviving Node fallback can undo settings if npm has removed
   // the CLI. It never opens or writes either database.
-  const rows = activeRows(writer).filter(row => row.key === `${PREFIX}settings` && row.agent !== "legacy");
+  const rows = trackingChecked
+    ? writer.db.prepare("SELECT * FROM installs WHERE key=? AND agent!='legacy' ORDER BY id DESC").all(PREFIX + "settings") as unknown as InstallRow[]
+    : activeRows(writer).filter(row => row.key === `${PREFIX}settings` && row.agent !== "legacy");
   const data = Buffer.from(`${JSON.stringify({ version: 1, home: writer.location.home, rows })}\n`);
-  if (data.length > 8 << 20) throw new Error("Installation recovery data exceeds its bound.");
+  if (data.length > MAX_RECOVERY_BYTES) throw new Error("Installation recovery data exceeds its bound.");
   const path = recoveryFile(writer.location.home);
-  assertUntracked(path);
-  const before = readSnapshot(path);
+  if (!trackingChecked) assertUntracked(path);
+  const before = readSnapshot(path, trackingChecked ? MAX_RECOVERY_BYTES : MAX_RUNTIME_BYTES);
   replaceFile(path, before, { data: data.toString("base64"), mode: 0o600 });
 }
 
-function recordChange(writer: RecordWriter, change: InstallChange, options: InstallOptions): void {
+function recordChange(writer: RecordWriter, change: InstallChange, options: InstallOptions, trackingChecked = false): void {
   if (equalSnapshot(change.before, change.after)) return;
-  if (activeRows(writer).length >= MAX_CHANGES) throw new Error("Installation history is full; uninstall before reinstalling.");
+  const count = trackingChecked ? Number(writer.db.prepare("SELECT count(*) n FROM installs WHERE key LIKE 'file-v1:%'").get()?.n)
+    : activeRows(writer).length;
+  if (count >= MAX_CHANGES) throw new Error("Installation history is full; uninstall before reinstalling.");
   const runtime = change.kind === "runtime";
   // Settings belong to the person and keep their bytes. A runtime file MEX
   // created, or one MEX wrote earlier, is recorded by hash only.
@@ -87,17 +102,18 @@ function recordChange(writer: RecordWriter, change: InstallChange, options: Inst
   const intent = writer.db.prepare("INSERT INTO installs(agent,path,key,old_value,new_value,ts) VALUES(?,?,?,?,?,?)")
     .run(change.agent, change.path, `${PREFIX}${change.kind}`, JSON.stringify(before), JSON.stringify(runtime ? digest(change.after) : change.after), new Date().toISOString());
   // Commit the record and its recovery mirror before touching settings.
-  writeRecovery(writer);
+  writeRecovery(writer, trackingChecked);
   options.beforeWrite?.(change);
   try {
     if (change.after.data !== null) recordCreatedParent(writer, change.path);
-    replaceFile(change.path, change.before, change.after);
+    if (runtime) replaceFile(change.path, change.before, change.after);
+    else replaceHookSettings(writer.location.home, change.path, change.before, change.after);
   } catch (error) {
     // A checked replacement that failed did not apply this delta. Retain its
     // audit bytes, but don't let a later undo treat a concurrent user edit as
     // an installation we actually published.
     writer.db.prepare("UPDATE installs SET key=? WHERE id=?").run(`cancelled:${PREFIX}${change.kind}`, intent.lastInsertRowid);
-    try { writeRecovery(writer); } catch { /* Preserve the original failure. */ }
+    try { writeRecovery(writer, trackingChecked); } catch { /* Preserve the original failure. */ }
     throw error;
   }
 }
@@ -172,6 +188,50 @@ export function opencodePluginPath(user: string, env: NodeJS.ProcessEnv): string
   return join(xdg || join(user, ".config"), "opencode", "plugin", "mex.js");
 }
 
+/**
+ * Whether the agent's command is on PATH. Read from the PATH directories
+ * directly: a `where.exe` child under a 1.5 s timeout missed Claude Code on
+ * a busy Windows machine, so its hooks were silently not installed.
+ */
+export function executablesOnPath(name: string, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, limit: number): string[] {
+  const found: string[] = [];
+  const key = Object.keys(env).find(k => k.toUpperCase() === "PATH");
+  const dirs = (key ? env[key] ?? "" : "").split(platform === "win32" ? ";" : ":").map(d => d.trim().replace(/^"(.*)"$/u, "$1")).filter(Boolean);
+  const extKey = Object.keys(env).find(k => k.toUpperCase() === "PATHEXT");
+  const exts = platform === "win32" ? ["", ...((extKey ? env[extKey] : undefined) ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
+  for (const dir of dirs) {
+    for (const ext of exts) {
+      try {
+        const path = join(dir, name + ext);
+        const stat = statSync(path);
+        if (stat.isFile() && (platform === "win32" || (stat.mode & 0o111) !== 0)) {
+          found.push(path);
+          if (found.length >= limit) return found;
+        }
+      } catch { /* not in this folder */ }
+    }
+  }
+  return found;
+}
+
+/** Agents with desktop apps and editor extensions that run the same hooks without a command on PATH. */
+const APP_AGENTS: ReadonlySet<Agent> = new Set(["claude-code", "codex"]);
+
+/** Whether the agent's user settings folder (~/.claude, ~/.codex or its override) exists. */
+function configured(settingsFile: string): boolean {
+  try { return statSync(dirname(settingsFile)).isDirectory(); } catch { return false; }
+}
+
+export function agentConfigPath(agent: Agent | PluginAgent, user: string, env: NodeJS.ProcessEnv): string {
+  return agent === "opencode" ? opencodePluginPath(user, env) : agentSettingsPath(agent, user, env);
+}
+
+export function agentDetected(agent: Agent | PluginAgent, platform: NodeJS.Platform, env: NodeJS.ProcessEnv, settingsFile?: string): boolean {
+  const name = agent === "opencode" ? "opencode" : AGENT_COMMANDS[agent];
+  return executablesOnPath(name, platform, env, 1).length > 0
+    || (agent !== "opencode" && APP_AGENTS.has(agent) && settingsFile !== undefined && configured(settingsFile));
+}
+
 /** npx runs a package from npm's temporary cache; hooks pointing there break when npm clears it. */
 export function fromNpxCache(entry: string | undefined): boolean {
   return !!entry && /[\\/]_npx[\\/]/u.test(entry);
@@ -209,6 +269,7 @@ export function testCommand(command: HookCommand, env: NodeJS.ProcessEnv, fallba
 
 /** Global installation only. Project registration and the first screen belong to setup. */
 export async function installAgents(options: InstallOptions = {}): Promise<InstallResult> {
+  if (options.repair) return repairAgent(options, options.repair);
   if (!options.entry && fromNpxCache(cliEntryPath())) {
     throw new Error("MEX is running through npx, from npm's temporary cache; hooks installed from there stop working when npm clears it. Install MEX once with `npm i -g mex-agent`, then run `mex install`.");
   }
@@ -315,16 +376,41 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
       }
       // The plugin is a runtime file: uninstall deletes it only while it is unchanged.
       if (pluginPath) put(pluginPath, Buffer.from(opencodePlugin(command)), "opencode", "runtime", 0o644);
-      if (agents.includes("codex")) result.notices.push(CODEX_TRUST_NOTICE);
+      if (writer && agents.includes("codex")) {
+        // Reinstalling or setting up another repo does not invalidate existing approvals.
+        const { diagnosis } = inspectAgentHooks("codex", { home: mexHome, userHome: user, env, platform, entry, powershell: () => undefined });
+        if (diagnosis.cause?.code === "codex-approval-required") result.notices.push(CODEX_TRUST_NOTICE);
+      }
       cleanLegacyProjectSettings(options.cwd ?? process.cwd(), result, writer, options);
       return result;
   };
   if (options.dryRun) return planAndApply();
   const writer = openRecord(location);
   try {
-    return await withContainedArtifactLock(writer.location.home, "install", ".install.lock", () => {
+    return await withContainedArtifactLock(writer.location.home, "install", ".install.lock", async () => {
       try { compactInstallJournal(writer); } catch { /* Old copies only cost disk space. */ }
       const installed = planAndApply(writer);
+      if (installed.agents.includes("claude-code") || installed.agents.includes("codex")) {
+        // Older builds wrote learned rules into local rule files, which the
+        // agent reads before any check. Learned rules now come from hooks:
+        // rebuild those files once during upgrade, before another start.
+        const pending = writer.db.prepare(`SELECT c.path FROM checkouts c
+          WHERE NOT EXISTS (SELECT 1 FROM settings p WHERE p.scope='checkout:'||c.path AND p.key='native.hook-learned.v1')
+          ORDER BY c.path`).all();
+        if (pending.length) {
+          const { rebuildNative } = await import("../knowledge/native.js");
+          for (const row of pending) {
+            const projectPath = String(row.path);
+            if (!existsSync(projectPath)) continue;
+            try {
+              const rebuilt = rebuildNative({ projectPath, home: writer.location.home, env }, { force: true, localOnly: true });
+              if (rebuilt.kept?.length) installed.notices.push(`Review old MEX rule files in ${projectPath}. MEX kept files it could not replace.`);
+            } catch {
+              installed.notices.push(`MEX could not update old local rule files in ${projectPath}. Run mex rules --write --now there.`);
+            }
+          }
+        }
+      }
       if (installed.agents.length) writer.db.prepare("DELETE FROM settings WHERE scope='background' AND key='uninstalled'").run();
       return installed;
     });
@@ -362,7 +448,10 @@ function retireEarlyHooks(copilot: string, plugin: string | undefined, home: str
         }
         if (!equalSnapshot(before, after)) {
           assertUntracked(target);
-          if (writer) replaceFile(target, before, after);
+          if (writer) {
+            if (kind === "settings") replaceHookSettings(home, target, before, after);
+            else replaceFile(target, before, after);
+          }
           result.changes.push({ path: target, agent, kind, before, after });
         }
         // The retired settings must not be restored by a later uninstall.
@@ -376,6 +465,164 @@ function retireEarlyHooks(copilot: string, plugin: string | undefined, home: str
     }
   }
   if (writer && retired) writeRecovery(writer);
+}
+
+export interface RepairRevision { path: string; revision: string; planRevision: string }
+export class InstallRevisionConflict extends Error {}
+
+export function installHookCommands(home: string, platform: NodeJS.Platform): [HookCommand, HookCommand] {
+  if (platform === process.platform) home = installHome(home);
+  return [
+    { path: join(home, "bin", binaryFileName(platform)), args: [] },
+    { path: "node", args: [join(home, "bin", "mex-hook.cjs")] },
+  ];
+}
+
+function executableFile(path: string, platform: NodeJS.Platform): boolean {
+  try {
+    const stat = statSync(path);
+    return stat.isFile() && (platform === "win32" || (stat.mode & 0o111) !== 0);
+  } catch { return false; }
+}
+
+/** A browser repair may use only an existing native shim with its intact launcher. */
+export function existingRepairCommand(home: string, platform: NodeJS.Platform, entry?: string): HookCommand | undefined {
+  if (entry !== undefined && !entry.endsWith(".js")) return undefined;
+  try {
+    const launcher = snapshotBytes(readSnapshot(launcherFile(home), 4096));
+    const value = JSON.parse(launcher?.toString("utf8") ?? "null") as { version?: unknown; entry?: unknown; node?: unknown } | null;
+    const [command] = installHookCommands(home, platform);
+    const shim = lstatSync(command.path);
+    if (!shim.isFile() || shim.isSymbolicLink() || shim.nlink !== 1 || !samePath(installPath(command.path), command.path)
+      || !executableFile(command.path, platform) || !value || value.version !== 1
+      || typeof value.entry !== "string" || !isAbsolute(value.entry) || !value.entry.endsWith(".js") || fromNpxCache(value.entry)
+      || (entry !== undefined && !samePath(value.entry, entry)) || !statSync(value.entry).isFile()
+      || typeof value.node !== "string" || !isAbsolute(value.node) || !executableFile(value.node, platform)) return undefined;
+    return command;
+  } catch { return undefined; }
+}
+
+const runFile = promisify(execFile);
+async function repairSelfTest(path: string): Promise<boolean> {
+  const { stdout } = await runFile(path, ["--self-test"], {
+    timeout: 3_000, maxBuffer: 16 << 10, windowsHide: true, env: { ...process.env, MEX_BACKGROUND: "1" },
+  });
+  return JSON.parse(stdout)?.ok === true;
+}
+
+/** A repair of a recorded install must leave that original undo valid. */
+function repairJournalSnapshot(writer: RecordWriter | undefined, location: LocationOptions, change: InstallChange, owned: readonly HookCommand[]): Snapshot | undefined {
+  const sql = `SELECT CASE WHEN length(old_value)+length(new_value)<=? THEN old_value END old_value,
+    CASE WHEN length(old_value)+length(new_value)<=? THEN new_value END new_value
+    FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT 1`;
+  const params = [3 << 20, 3 << 20, change.path, PREFIX + change.kind] as const;
+  const reader = writer ? undefined : openRecordReadOnly(location);
+  try {
+    if (reader?.diagnostic) throw new Error(reader.diagnostic);
+    const row = writer ? writer.db.prepare(sql).get(...params) : reader?.get<{ old_value: string; new_value: string }>(sql, ...params);
+    if (!row) return undefined;
+    const journaled = decodeRecorded(String(row.new_value));
+    if (change.kind === "runtime" && matchesRecorded(change.after, journaled)) return change.after;
+    const original = decodeRecorded(String(row.old_value));
+    const before = isDigest(original) ? null : snapshotBytes(original);
+    const after = isDigest(journaled) ? null : snapshotBytes(journaled);
+    const repaired = snapshotBytes(change.after)!;
+    if (change.kind === "settings" && after) {
+      const saved = parseSettings(after), planned = parseSettings(repaired);
+      const normalize = (settings: ReturnType<typeof parseSettings>) => JSON.parse(JSON.stringify(ownedHookGroups(settings, owned)));
+      if (isDeepStrictEqual(normalize(saved), normalize(planned))) {
+        // Ensure the original install can still be reversed around user's other settings.
+        undoSettings(repaired, before, after);
+        // Reuse the installed bytes when only the recorded hook was lost so
+        // uninstall can still restore the exact original bytes and order.
+        return !isDigest(journaled) && journaled.mode === change.after.mode && isDeepStrictEqual(saved, planned) ? journaled : change.after;
+      }
+    }
+    throw new Error("The original install record needs to be reviewed before changing this file.");
+  } finally { reader?.close(); }
+}
+
+async function checkRepairRecovery(home: string, location: LocationOptions, change: InstallChange) {
+  const path = recoveryFile(home);
+  if (await installationTracking(path) === "tracked") throw new Error("Git tracks the installation recovery file.");
+  readSnapshot(path, MAX_RECOVERY_BYTES);
+  const reader = openRecordReadOnly(location);
+  try {
+    if (reader?.diagnostic) throw new Error(reader.diagnostic);
+    const existing = reader?.get<{ n: number; bytes: number }>(`SELECT count(*) n,
+      coalesce(sum(CASE WHEN key='file-v1:settings' AND agent!='legacy' THEN
+        length(CAST(old_value AS BLOB))+length(CAST(new_value AS BLOB)) + length(CAST(path AS BLOB)) + 256 ELSE 0 END),0) bytes
+      FROM installs WHERE key LIKE 'file-v1:%'`);
+    const extra = change.kind === "settings" ? (change.before.data?.length ?? 0) + (change.after.data?.length ?? 0) + Buffer.byteLength(change.path) + 256 : 0;
+    if (existing && (existing.n >= MAX_CHANGES || existing.bytes + extra > MAX_RECOVERY_BYTES)) {
+      throw new Error("The install record is too large to repair here.");
+    }
+  } finally { reader?.close(); }
+}
+
+async function repairAgent(options: InstallOptions, repair: NonNullable<InstallOptions["repair"]>): Promise<InstallResult> {
+  const { agent, expected } = repair;
+  if (!releaseAgent(agent, options.env)) throw new Error(AGENT_SUPPORT_LATER);
+  const platform = options.platform ?? process.platform;
+  const location = { home: options.home, cache: repair.cache, isNetwork: repair.isNetwork };
+  const { home } = recordLocation({ ...location, create: false });
+  const path = installPath(agentConfigPath(agent, options.userHome ?? homedir(), options.env ?? process.env));
+  if (!options.dryRun && !expected) throw new Error("Repair requires a reviewed configuration.");
+  if (expected && !samePath(path, expected.path)) throw new InstallRevisionConflict("The configuration path changed.");
+  const plan = async (writer?: RecordWriter): Promise<InstallResult> => {
+    if (await installationTracking(path) === "tracked") throw new Error("This configuration is tracked by Git.");
+    const command = options.entry && existingRepairCommand(home, platform, options.entry);
+    if (!command || !(options.selfTest ? options.selfTest(command.path).ok : await repairSelfTest(command.path))) {
+      throw new Error("The installed MEX hook or launcher could not be verified.");
+    }
+    const before = readSnapshot(path, MAX_SETTINGS_BYTES);
+    const bytes = snapshotBytes(before);
+    const revision = createHash("sha256").update(bytes ?? Buffer.alloc(0)).digest("hex");
+    if (expected && revision !== expected.revision) throw new InstallRevisionConflict("The configuration changed.");
+    const owned = installHookCommands(home, platform);
+    let next: Buffer;
+    if (agent === "opencode") {
+      if (bytes && !owned.some(candidate => bytes.equals(Buffer.from(opencodePlugin(candidate))))) {
+        throw new Error("The existing plugin needs to be reviewed in the terminal.");
+      }
+      next = Buffer.from(opencodePlugin(command));
+    } else {
+      if (agent === "copilot" && bytes && parseSettings(bytes).version !== 1) {
+        throw new Error("The Copilot hook file needs its format checked.");
+      }
+      next = installSettings(bytes, agent, command, platform, owned);
+    }
+    if (next.length > MAX_SETTINGS_BYTES) throw new Error("The repaired configuration would exceed its bound.");
+    const change: InstallChange = { path, agent, kind: agent === "opencode" ? "runtime" : "settings", before,
+      after: { data: next.toString("base64"), mode: agent === "opencode" && !bytes ? 0o644 : before.mode } };
+    const different = !equalSnapshot(before, change.after);
+    const journaled = different ? repairJournalSnapshot(writer, location, change, owned) : undefined;
+    if (journaled) change.after = journaled;
+    const planRevision = createHash("sha256").update(JSON.stringify([path, before, change.after])).digest("hex");
+    if (expected && planRevision !== expected.planRevision) throw new InstallRevisionConflict("The repair plan changed.");
+    if (different) {
+      if (!journaled) await checkRepairRecovery(home, location, change);
+      try {
+        if (writer && journaled) {
+          if (change.kind === "settings") replaceHookSettings(home, path, before, change.after);
+          else replaceFile(path, before, change.after);
+        }
+        else if (writer) recordChange(writer, change, options, true);
+      }
+      catch (error) {
+        if (error instanceof Error && /^File changed (?:before|during) installation/u.test(error.message)) {
+          throw new InstallRevisionConflict("The configuration changed.");
+        }
+        throw error;
+      }
+    }
+    return { agents: [agent], changes: different ? [change] : [], notices: [], legacyTracked: [], runner: "native", repair: { path, revision, planRevision } };
+  };
+  if (options.dryRun) return plan();
+  const writer = await waitForRecordWriter(location);
+  try {
+    return await withContainedArtifactLock(home, "install", ".install.lock", () => plan(writer));
+  } finally { writer.close(); }
 }
 
 function cleanLegacyProjectSettings(cwd: string, result: InstallResult, writer: RecordWriter | undefined, options: InstallOptions): void {
@@ -397,7 +644,7 @@ function cleanLegacyProjectSettings(cwd: string, result: InstallResult, writer: 
       }
       throw error;
     }
-    const change: InstallChange = { path, agent: "legacy", kind: "settings", before, after: { data: Buffer.from(`${JSON.stringify(settings, null, 2)}\n`).toString("base64"), mode: before.mode } };
+    const change: InstallChange = { path, agent: "legacy", kind: "settings", before, after: { data: editSettingsDocument(snapshotBytes(before), settings).toString("base64"), mode: before.mode } };
     if (writer) recordChange(writer, change, options); result.changes.push(change);
   }
 }
@@ -458,8 +705,8 @@ function installationRunner(options: LocationOptions): string | undefined {
 
 export interface UninstallResult { restored: string[]; conflicts: string[]; notes: string[]; purged: boolean; }
 
-export function restoreChange(row: InstallRow): void {
-  if (row.key === `${PREFIX}settings`) { assertUntracked(row.path); restoreSettings(row); return; }
+export function restoreChange(row: InstallRow, home: string): void {
+  if (row.key === `${PREFIX}settings`) { assertUntracked(row.path); restoreSettings(home, row); return; }
   restoreRuntime([row]);
 }
 
@@ -482,7 +729,7 @@ function restoreRuntime(rows: InstallRow[]): void {
   replaceFile(path, current, original);
 }
 
-export async function uninstallAgents(options: LocationOptions & { purge?: boolean; backgroundProcess?: BackgroundProcess } = {}): Promise<UninstallResult> {
+export async function uninstallAgents(options: LocationOptions & { purge?: boolean; purgeOnExit?: boolean; backgroundProcess?: BackgroundProcess } = {}): Promise<UninstallResult> {
   const location = recordLocation({ ...options, create: false });
   const result: UninstallResult = { restored: [], conflicts: [], notes: [], purged: false };
   if (!existsSync(location.record)) return result;
@@ -510,7 +757,7 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
       for (const row of settings) {
         if (blockedPaths.has(row.path)) continue;
         try {
-          restoreChange(row);
+          restoreChange(row, location.home);
           writer.db.prepare("UPDATE installs SET key=? WHERE id=?").run(`restored:${row.key}`, row.id);
           result.restored.push(row.path);
         } catch { blockedPaths.add(row.path); result.conflicts.push(row.path); }
@@ -532,6 +779,8 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
       if (!result.conflicts.length) {
         clearObservations(writer.db);
         clearReviewRead(writer.db);
+        clearUnparsedReplies(writer.db);
+        checkpointLearningRows(writer.db);
       }
       writeRecovery(writer);
       if (options.purge && !result.conflicts.length) {
@@ -545,21 +794,10 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
     });
   } finally { writer.close(); }
   if (options.purge && !result.conflicts.length) {
-    for (const path of new Set([location.directory, location.home])) assertPurgeSafe(path);
-    for (const path of new Set([location.directory, location.home])) rmSync(path, { recursive: true, force: true });
+    // The background process serving this page still has the record open: it deletes the data as it exits.
+    if (options.purgeOnExit) purgeOnExit(location);
+    else purgeHome(location);
     result.purged = true;
   }
   return result;
-}
-
-function assertPurgeSafe(path: string): void {
-  if (!samePath(installPath(join(path, "placeholder")), join(path, "placeholder")) || samePath(path, homedir()) || dirname(path) === path) throw new Error("Refusing to purge a redirected or root directory.");
-  let count = 0;
-  const visit = (entry: string) => {
-    if (++count > 100_000) throw new Error("Purge inspection exceeds its bound; data was kept.");
-    const stat = lstatSync(entry);
-    if (stat.isSymbolicLink()) throw new Error("Purge found a link or junction; data was kept.");
-    if (stat.isDirectory()) for (const name of readdirSync(entry)) visit(join(entry, name));
-  };
-  if (existsSync(path)) visit(path);
 }

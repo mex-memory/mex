@@ -399,7 +399,8 @@ describe("personal rules stay exact paths", () => {
     mkdirSync(join(root, "zzz-other"));
     writeFileSync(join(root, "zzz-other/AGENTS.md"), "# Other\n");
     expect(ignoredBy(root, "zzz-kept/AGENTS.md")).toBeUndefined();
-    healPersonalRulesIn(root);
+    // The hook's 2 s search budget is about speed; this test is about finding the file under load.
+    healPersonalRulesIn(root, { searchBudgetMs: 60_000 });
     const hit = ignoredBy(root, "zzz-kept/AGENTS.md");
     expect(hit).toContain(".git/info/exclude");
     expect(hit).toContain("zzz-kept/AGENTS.md");

@@ -88,7 +88,15 @@ function runSelfTest(path: string, timeoutMs: number): SelfTestResult {
 export function selfTestBinary(path: string, timeoutMs = SELF_TEST_TIMEOUT_MS, run: (path: string, timeoutMs: number) => SelfTestResult = runSelfTest): SelfTestResult {
   let fresh = false;
   if (timeoutMs === SELF_TEST_TIMEOUT_MS) {
-    try { fresh = Date.now() - statSync(path).mtimeMs < FRESH_FOR_MS; } catch { fresh = false; }
+    try {
+      const stat = statSync(path);
+      // Windows can preserve both modification and change timestamps on
+      // copy. A creation time newer than the change time identifies that
+      // case without treating a recent access or chmod as a new install.
+      const copied = process.platform === "win32" && stat.birthtimeMs > stat.ctimeMs;
+      const installed = copied ? Math.max(stat.mtimeMs, stat.birthtimeMs) : stat.mtimeMs;
+      fresh = Date.now() - installed < FRESH_FOR_MS;
+    } catch { fresh = false; }
   }
   const attempts = fresh ? [FRESH_TIMEOUT_MS, FRESH_TIMEOUT_MS] : [timeoutMs];
   let last: SelfTestResult = { ok: false, error: "not run" };

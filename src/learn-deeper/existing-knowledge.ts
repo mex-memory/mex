@@ -29,8 +29,16 @@ function orderedWords(text: string): string[] {
     .toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
-function normalized(text: string): string {
-  return text.normalize("NFKC").replace(/`/gu, "").replace(/\s+/gu, " ").trim().toLowerCase().replace(/[.!?]$/u, "");
+function normalized(text: string, preserveCase = false): string {
+  const value = text.normalize("NFKC").replace(/`/gu, "").replace(/\s+/gu, " ").trim().replace(/[.!?]$/u, "");
+  return preserveCase ? value : value.toLowerCase();
+}
+
+// A common file path and topic can outweigh an entirely new API or limit.
+// Require the same explicit references in the matching passage itself.
+function references(claim: string): string[] {
+  return [...new Set([...claim.matchAll(/`([^`]+)`|\b(?:[a-z]+[A-Z]\w*|\w+_\w+|\d+)\b/gu)]
+    .map(match => match[1] ?? match[0]))];
 }
 
 interface Phrases {
@@ -100,18 +108,18 @@ function* passages(raw: string): Iterable<string> {
 }
 
 /** Local lexical deduplication. Existing knowledge never enters a model prompt or receipt. */
-export function duplicateMatcher(documents: readonly string[]): (text: string, oneLine: string) => boolean {
-  const corpus: { terms: Phrases; numeric: string[] }[] = [];
+export function duplicateMatcher(documents: readonly string[], protectReferences = false): (text: string, oneLine: string) => boolean {
+  const corpus: { terms: Phrases; numeric: string[]; passage: string }[] = [];
   const exact = new Set<string>();
   const frequency = new Map<string, number>();
   for (const document of documents) {
     for (const passage of passages(document)) {
-      const key = normalized(passage);
+      const key = normalized(passage, protectReferences);
       if (!key || exact.has(key)) continue;
       const terms = phrases(passage);
       if (terms.words.size > MAX_WORDS) continue;
       exact.add(key);
-      corpus.push({ terms, numeric: numbers(passage) });
+      corpus.push({ terms, numeric: numbers(passage), passage: key });
       for (const word of terms.words) frequency.set(word, (frequency.get(word) ?? 0) + 1);
       if (corpus.length >= MAX_PASSAGES) break;
     }
@@ -123,14 +131,16 @@ export function duplicateMatcher(documents: readonly string[]): (text: string, o
   const weighted = corpus.map(item => ({ ...item, size: total(item.terms.words) }));
 
   return (text, oneLine) => {
-    if (exact.has(normalized(text))) return true;
+    if (exact.has(normalized(text, protectReferences))) return true;
     const claim = phrases(text), headline = phrases(oneLine);
     if (claim.words.size < 5 || !headline.words.size) return false;
     const claimSize = total(claim.words), headlineSize = total(headline.words);
     const anchors = new Set([...claim.pairs, ...headline.pairs]);
     const nearby = new Set([...claim.neighbors, ...headline.neighbors]);
     const numeric = numbers(text + " " + oneLine);
-    for (const { terms, size, numeric: knownNumbers } of weighted) {
+    const required = protectReferences ? references(oneLine) : [];
+    for (const { terms, size, numeric: knownNumbers, passage } of weighted) {
+      if (required.some(value => !passage.includes(value))) continue;
       const overlap = [...claim.words].filter(word => terms.words.has(word));
       if (overlap.length < 5 || numeric.some(value => !knownNumbers.includes(value))) continue;
       const ordered = intersection(anchors, terms.pairs);
@@ -149,7 +159,7 @@ export function duplicateMatcher(documents: readonly string[]): (text: string, o
   };
 }
 
-export async function existingKnowledge(tree: PinnedTree): Promise<ReturnType<typeof duplicateMatcher>> {
+export async function existingKnowledge(tree: PinnedTree, mode: "exact" | "recent" | "legacy" = "exact"): Promise<ReturnType<typeof duplicateMatcher>> {
   const paths = tree.knowledgePaths().slice(0, MAX_FILES);
   const documents: string[] = [];
   let bytes = 0;
@@ -171,5 +181,18 @@ export async function existingKnowledge(tree: PinnedTree): Promise<ReturnType<ty
       bytes += Buffer.byteLength(raw);
     }
   }
-  return duplicateMatcher(documents);
+  // A similar paragraph may impose a different limit, condition or direction.
+  // Only a complete repeat can discard a newly proved instruction.
+  if (mode === "exact") {
+    const exact = new Set<string>();
+    for (const doc of documents) {
+      for (const passage of passages(doc)) {
+        exact.add(normalized(passage, true));
+        if (exact.size >= MAX_PASSAGES) break;
+      }
+      if (exact.size >= MAX_PASSAGES) break;
+    }
+    return text => exact.has(normalized(text, true));
+  }
+  return duplicateMatcher(documents, mode === "recent");
 }

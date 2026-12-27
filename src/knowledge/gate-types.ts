@@ -29,17 +29,20 @@ export interface Proposal {
   replaces?: string;
   /**
    * Learn deeper only: "proposed" writes a lesson that waits for a person's tick (one PR, one strong signal).
-   * A later proposal can promote it to active; nothing demotes an active entry.
+   * The producer sets this only for a new entry. Review owns status changes.
    */
   status?: "active" | "proposed";
+  /** Learn deeper only: whether recent merged pull requests follow a process rule. */
+  practice?: Entry["practice"];
   /** Learn deeper's proven route. Only rejected triggers retained by the gate can pair. */
   decisionPairing?: DecisionPairingRole;
   lasts?: unknown;
 }
 
 export type DropReason = "invalid" | "inactive-producer" | "secret" | "undefined-command" | "no-anchor"
-  | "quote-not-found" | "forgotten" | "duplicate-entry" | "duplicate-rule-line" | "check-fails" | "checks-unavailable" | "quota";
-export type Dropped = { status: "dropped"; reason: DropReason; detail?: string };
+  | "quote-not-found" | "forgotten" | "duplicate-entry" | "duplicate-rule-line" | "check-fails" | "checks-unavailable" | "quota"
+  | "unknown-name";
+export type Dropped = { status: "dropped"; reason: DropReason; detail?: string; names?: readonly string[] };
 export type Accepted = { status: "accepted"; entryId: string; change: "new" | "updated" | "unchanged";
   sanitized?: Array<"text" | "oneLine" | "checks" | "quote"> };
 export type Conflict = { status: "review"; reason: "contradiction"; conflictsWith: string[]; reviewId: string };
@@ -50,6 +53,8 @@ export interface Sweep {
   producer: ProducerId;
   /** Omit to sweep the entire producer. Omitted proposals are protected if the scan was incomplete. */
   includes?: (entry: KnowledgeEntry) => boolean;
+  reason?: (entry: KnowledgeEntry) => string;
+  onRetired?: (writer: RecordWriter, id: string, before: string, after: string) => void;
   /** A verified team retirement also suppresses resurrection of that claim. */
   tombstone?: { reason: string; by: string };
 }
@@ -68,6 +73,7 @@ export interface GateContext extends KnowledgeOptions {
   sweep?: Sweep;
   validate?: (writer: RecordWriter) => void;
   onAccepted?: (writer: RecordWriter, accepted: AcceptedEntry[], results: readonly GateResult[]) => void;
+  onPublication?: (writer: RecordWriter, key: string, value: string) => void;
   observeChecks?: ObserveChecks;
   observeVerdicts?: (checkout: string) => ReadonlyMap<string, Verdict>;
   /** Called with the number of malformed team and hint files left out of the comparison. */

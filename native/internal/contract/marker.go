@@ -27,6 +27,16 @@ func IsMarked(text string) bool {
 	return markerLine().MatchString(strings.TrimRight(first, "\r"))
 }
 
+// MarkAs marks text with its own block id unless it already starts with a
+// marker. A block that names itself never reaches EnsureMarked's fallback,
+// which a person would read as "[mex unmarked]".
+func MarkAs(id, text string) string {
+	if text == "" || IsMarked(text) {
+		return text
+	}
+	return Mark(id, text)
+}
+
 // EnsureMarked marks unmarked context. Profiles call it on every context
 // block they render, so nothing MEX says goes out without a marker.
 func EnsureMarked(text string) string {

@@ -114,6 +114,14 @@ function decode(value: string): string | null {
   return Buffer.from(data, "base64").toString("latin1");
 }
 
+/** The journal contains the whole file for exact undo. Project only the named block. */
+export function recordedExcludeBlock(value: string, key: string): string | null {
+  const text = decode(value);
+  if (text === null) return null;
+  const found = findBlock(text, key.slice(EXCLUDE_JOURNAL_PREFIX.length));
+  return found ? text.slice(found.start, found.end).trimEnd() : null;
+}
+
 export interface EnsureBlockResult { file: string; changed: boolean; }
 
 /**
@@ -158,10 +166,12 @@ export interface RestoreResult { restored: string[]; conflicts: string[]; }
  * what MEX wrote gets its earlier bytes back; a file the person edited since
  * loses only MEX's block. A file with no block left is already restored.
  */
-export function restoreExcludeBlocks(writer: RecordWriter): RestoreResult {
+export function restoreExcludeBlocks(writer: RecordWriter, within?: (path: string) => boolean): RestoreResult {
   const result: RestoreResult = { restored: [], conflicts: [] };
   const blocked = new Set<string>();
   for (const row of activeJournal(writer.db as never)) {
+    // Removing one repo restores only the files inside its checkouts.
+    if (within && !within(row.path)) continue;
     if (blocked.has(row.path)) continue;
     const name = row.key.slice(EXCLUDE_JOURNAL_PREFIX.length);
     try {

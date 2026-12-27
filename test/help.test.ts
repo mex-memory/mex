@@ -20,12 +20,27 @@ it("keeps compatibility commands runnable but out of top-level help", () => {
   expect(sync.options.find(option => option.long === "--deep")?.hidden).toBe(true);
   const setup = program.commands.find(command => command.name() === "setup")!;
   expect(setup.description()).toBe("Turn MEX on for this repo (the same as `mex`)");
-  for (const flag of ["--legacy", "--cli", "--browser", "--mode", "--dry-run", "--port", "--no-open", "--tool", "--yes", "--force"]) expect(setup.options.find(option => option.long === flag)?.hidden).toBe(true);
+  for (const flag of ["--legacy", "--cli", "--browser", "--mode", "--dry-run", "--port", "--no-open", "--tool", "--yes", "--force"]) expect(setup.options.find(option => option.long === flag)).toBeUndefined();
+  expect(setup.options.map(option => option.long)).toEqual(["--folder", "--no-wait", "--terminal"]);
+  expect(program.description()).toBe("Project memory for your agents. To set up MEX in a repo or open it, run mex; an agent runs it the same way");
+  // --terminal is described as a person's choice, never as the way to set up a repo.
+  for (const command of [program, setup]) {
+    expect(command.options.find(option => option.long === "--terminal")?.description)
+      .toBe("Set up in the terminal instead of the browser (for a person who wants that; to set up MEX, run mex)");
+  }
+  expect(program.description()).not.toContain("--terminal");
+  expect(help).not.toMatch(/mex hub|mex status/u);
 });
 
 it("lists the project learning trials in config set help", () => {
   const config = program.commands.find(command => command.name() === "config")!;
-  expect(config.commands.find(command => command.name() === "set")!.helpInformation()).toMatchSnapshot();
+  const set = config.commands.find(command => command.name() === "set")!;
+  let help = "";
+  const output = { ...set.configureOutput() };
+  try {
+    set.configureOutput({ getOutHelpWidth: () => 80, writeOut: text => { help += text; } }).outputHelp();
+  } finally { set.configureOutput(output); }
+  expect(help).toMatchSnapshot();
 });
 
 it("explains the learning review list, refresh, preview and project trials", () => {
@@ -71,7 +86,17 @@ it("answers help and an unknown command in one line", async () => {
   }
 });
 
+it("keeps personal review actions discoverable without publishing commands", () => {
+  const review = program.commands.find(command => command.name() === "review")!;
+  const names = review.createHelp().visibleCommands(review).map(command => command.name());
+  expect(names).toEqual(expect.arrayContaining(["keep", "edit", "use", "restore", "verify"]));
+  expect(names).not.toContain("share");
+  expect(PUBLIC_COMMAND_ORDER).not.toContain("share");
+});
+
 it("names a replacement for each removed command", () => {
-  for (const message of Object.values(REMOVED_COMMANDS)) expect(message).toMatch(/;.*(?:mex |no replacement in 0\.9)/u);
-  expect(REMOVED_COMMANDS.tui).toContain("mex status");
+  for (const message of Object.values(REMOVED_COMMANDS)) expect(message).toMatch(/[;.] .*(?:mex |no replacement in 0\.9)/u);
+  expect(REMOVED_COMMANDS.tui).toContain("run mex to open the dashboard");
+  expect(REMOVED_COMMANDS.status).toContain("mex doctor");
+  for (const message of Object.values(REMOVED_COMMANDS)) expect(message).not.toMatch(/(?:see|use) mex status/u);
 });

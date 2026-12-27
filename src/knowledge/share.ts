@@ -5,20 +5,24 @@
  * never pushes, except when you ask for a pull request with --pr.
  */
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { runGit } from "../git-run.js";
+import { localDateStamp } from "../shared/local-date.js";
 import { MANIFEST_BYTES, MANIFEST_PATH, parseManifest, type SharedCoverage } from "../learn-deeper/coverage.js";
 import { openRecordReadOnly } from "../record/index.js";
 import { absolutePath } from "../record/project.js";
+import { indexDirectory } from "../file-index/store.js";
 import { networkProofKey, readNetworkGroups } from "../learn-deeper/network-proof.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { KnowledgeError } from "./contract.js";
 import { isLearnedEntry, serializeEntry } from "./entry.js";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { currentVerdicts, registerLiterals } from "./check.js";
-import { rebuildNative } from "./native.js";
+import { rebuildNative, type RebuildOptions } from "./native.js";
 import { scanRuleFiles } from "./rule-files.js";
 import { splitClockedRevision } from "./edit-revision.js";
 import { git, prepareShare, requireGitIdentity, type SharePlan } from "./share-plan.js";
@@ -31,6 +35,10 @@ export interface ShareRun {
   pr?: boolean;
   now?: Date;
   skip?: string[];
+  /** The dashboard reviews the exact staged tree before committing it. */
+  expectedTree?: string;
+  /** The dashboard can continue even if Git had not made the worktree yet. */
+  resumeStarted?: boolean;
   /** Tests only: stop as if killed after this step. */
   stopAfter?: ShareStep;
 }
@@ -90,10 +98,10 @@ function writeSources(worktree: string, approved: SharedCoverage[], network: Ret
 }
 
 /** Shared metadata and native files, also used by upgrade's reviewed worktree. */
-export function writeSharedKnowledgeFiles(options: KnowledgeOptions, approved: SharedCoverage[] = [], scratch = false): string[] {
+export function writeSharedKnowledgeFiles(options: KnowledgeOptions, approved: SharedCoverage[] = [], scratch = false, evaluation?: RebuildOptions["evaluation"]): string[] {
   writeConfig(options.projectPath);
   writeSources(options.projectPath, approved, sharedNetwork(options, approved));
-  const native = rebuildNative(options, { sharedOnly: true, force: true, scratch });
+  const native = rebuildNative(options, { sharedOnly: true, force: true, scratch, evaluation });
   return [".mex/config.json", ".mex/sources.json", ...(existsSync(join(options.projectPath, ".mex/native.json")) ? [".mex/native.json"] : []), ...native.written ?? [], ...native.removed ?? [], ...native.unchanged ?? []];
 }
 
@@ -109,15 +117,23 @@ function writeMetadata(path: string, value: unknown): void {
 
 const digest = (text: string | Buffer) => createHash("sha256").update(text).digest("hex");
 
-function writeShare(worktree: string, plan: SharePlan, originalOptions: KnowledgeOptions): Record<string, string | null> {
+function writeShare(worktree: string, plan: SharePlan, originalOptions: KnowledgeOptions, indexHome?: string): Record<string, string | null> {
   const options = { ...originalOptions, projectPath: worktree };
+  const checkOptions = indexHome ? { ...options, home: indexHome, cache: undefined, isNetwork: () => false } : options;
+  let evaluation: RebuildOptions["evaluation"];
   if (plan.entries.some(c => c.entry.mex.checks.length)) {
-    const project = knowledgeProject(options);
+    const project = knowledgeProject(checkOptions);
+    if (indexHome) {
+      evaluation = { options: checkOptions, project };
+      const notes = join(project.location.home, "projects", project.projectId, "notes");
+      mkdirSync(notes, { recursive: true, mode: 0o700 });
+      for (const { entry } of plan.entries) writeFileSync(join(notes, `${entry.mex.id}.md`), serializeEntry(entry), { mode: 0o600 });
+    }
     const held = () => {
-      const verdicts = currentVerdicts(options, project);
+      const verdicts = currentVerdicts(checkOptions, project);
       return plan.entries.every(c => !c.entry.mex.checks.length || verdicts?.get(`personal/${c.entry.mex.id}`) === "held");
     };
-    if (!held() && (!prepareShareIndex(worktree, plan, project) || !held())) {
+    if (!held() && (!prepareShareIndex(worktree, plan, project, indexHome !== undefined) || !held())) {
       throw new KnowledgeError("SHARE_CHECKS", "A note's checks do not hold on the default branch; update the note or the default branch before sharing.");
     }
   }
@@ -132,12 +148,12 @@ function writeShare(worktree: string, plan: SharePlan, originalOptions: Knowledg
     paths.add(preview.path);
   }
   // The share worktree is removed after its commit: nothing for uninstall to restore.
-  for (const path of writeSharedKnowledgeFiles(options, plan.coverage, true)) paths.add(path);
+  for (const path of writeSharedKnowledgeFiles(options, plan.coverage, true, evaluation)) paths.add(path);
   return Object.fromEntries([...paths].map(path => [path, existsSync(join(worktree, path)) ? digest(readFileSync(join(worktree, path))) : null]));
 }
 
 /** The temporary share worktree has a different index key from the editor checkout. */
-function prepareShareIndex(worktree: string, plan: SharePlan, project: ReturnType<typeof knowledgeProject>): boolean {
+function prepareShareIndex(worktree: string, plan: SharePlan, project: ReturnType<typeof knowledgeProject>, scratch = false): boolean {
   const checks = plan.entries.flatMap(c => isLearnedEntry(c.entry.mex) ? c.entry.mex.checks : []);
   if (!checks.some(c => c.kind === "scope" || c.kind === "pattern" || c.kind === "symbol")) return false;
   const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
@@ -145,7 +161,10 @@ function prepareShareIndex(worktree: string, plan: SharePlan, project: ReturnTyp
   try {
     if (git(worktree, "rev-parse", "HEAD") !== plan.base || git(worktree, "status", "--porcelain", "--untracked-files=all")) return false;
     const literals = checks.flatMap(c => c.kind === "pattern" && (c.target.match ?? "literal") === "literal" ? [c.target.pattern] : []);
-    if (literals.length) registerLiterals(project.location.directory, project.projectId, literals);
+    if (literals.length) {
+      if (scratch) mkdirSync(indexDirectory(project.location.directory, project.projectId), { recursive: true, mode: 0o700 });
+      registerLiterals(project.location.directory, project.projectId, literals);
+    }
     execFileSync(process.execPath, [cli, "index", "--json", "--workers", "0"], {
       cwd: worktree, env: { ...process.env, MEX_HOME: dirname(project.location.home), MEX_BACKGROUND: "1" },
       stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true,
@@ -154,7 +173,7 @@ function prepareShareIndex(worktree: string, plan: SharePlan, project: ReturnTyp
   } catch { return false; }
 }
 
-function commit(worktree: string, count: number, files: ShareState["files"]): string {
+function stage(worktree: string, files: ShareState["files"]): void {
   if (!files || !Object.keys(files).length) throw new KnowledgeError("SHARE_LOST", "The share has no recorded output; discard it and preview again.");
   for (const [path, expected] of Object.entries(files)) {
     if (!ownedPath(path)) throw new KnowledgeError("SHARE_CHANGED", "The share's recorded paths changed.");
@@ -164,13 +183,47 @@ function commit(worktree: string, count: number, files: ShareState["files"]): st
     // explicitly, even when solo setup hides .mex or a generated AGENTS.md.
     git(worktree, "add", "--force", "--", path);
   }
-  git(worktree, "commit", "-q", "-m", `Share team knowledge: ${count} ${count === 1 ? "entry" : "entries"}`);
-  return git(worktree, "rev-parse", "HEAD");
+}
+
+const noHooks = (worktree: string) => ["-c", `core.hooksPath=${join(worktree, ".git", "mex-disabled-hooks")}`];
+
+export interface ShareFileDiff { path: string; patch: string }
+
+/** A private Git checkout with the same base objects, without registering a
+ * worktree, changing refs, running checkout hooks or contacting a remote. */
+export function renderShare(options: KnowledgeOptions, plan: SharePlan, scratch: string): { tree: string; files: ShareFileDiff[] } {
+  mkdirSync(scratch, { mode: 0o700 });
+  try {
+    const worktree = join(scratch, "repo");
+    git(plan.root, "clone", "--local", "--shared", "--no-checkout", "--", plan.root, worktree);
+    git(worktree, ...noHooks(worktree), "checkout", "--quiet", "--detach", plan.base);
+    // Keep the preview's indexes and registrations apart from the real ones.
+    const files = writeShare(worktree, plan, options, join(scratch, "home", ".mex"));
+    stage(worktree, files);
+    const args = ["diff", "--cached", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames"];
+    const paths = git(worktree, ...args, "--name-only", "-z").split("\0").filter(Boolean);
+    let bytes = 0;
+    const output = paths.map(path => {
+      const patch = git(worktree, ...args, "--", path);
+      bytes += Buffer.byteLength(patch);
+      if (bytes > 512 << 10) throw new KnowledgeError("SHARE_PREVIEW_LIMIT", "These changes are too large to review together. Choose fewer notes.");
+      return { path, patch };
+    });
+    return { tree: git(worktree, "write-tree"), files: output };
+  } finally { rmSync(scratch, { recursive: true, force: true }); }
+}
+
+export function cleanShareScratch(scratch: string): Promise<void> {
+  return rm(scratch, { recursive: true, force: true });
+}
+
+function openShareWorktree(root: string, state: ShareState, dashboard: boolean): void {
+  git(root, ...(dashboard ? noHooks(state.worktree) : []), "worktree", "add", "-q", "-b", state.branch, state.worktree, state.base);
 }
 
 function step(dir: string, state: ShareState, next: ShareStep, stopAfter?: ShareStep): void {
   state.step = next;
-  saveShareState(dir, state);
+  saveShareState(dir, { ...state, pid: process.pid });
   if (stopAfter === next) throw new KnowledgeError("SHARE_STOPPED", `Stopped after ${next}.`);
 }
 
@@ -200,19 +253,22 @@ export function runShare(options: KnowledgeOptions, expected: string, run: Share
   requireGitIdentity(plan.root);
   const state: ShareState = {
     version: 1, branch: plan.branch, base: plan.base, step: "started", ids: plan.entries.map(e => e.entry.mex.id),
-    worktree: join(dir, `share-${randomBytes(4).toString("hex")}`), started: now.toISOString().slice(0, 10),
-    baseName: plan.baseName, entryHashes: Object.fromEntries(plan.entries.map(e => [e.entry.mex.id, digest(serializeEntry(e.entry))])),
+    worktree: join(dir, `share-${randomBytes(4).toString("hex")}`), started: localDateStamp(now),
+    baseName: plan.baseName, expectedTree: run.expectedTree, entryHashes: Object.fromEntries(plan.entries.map(e => [e.entry.mex.id, digest(serializeEntry(e.entry))])),
     coverageHash: digest(JSON.stringify(plan.coverage)),
   };
-  saveShareState(dir, state);
-  if (run.stopAfter === "started") throw new KnowledgeError("SHARE_STOPPED", "Stopped after started.");
-  git(plan.root, "worktree", "add", "-q", "-b", plan.branch, state.worktree, plan.base);
-  step(dir, state, "worktree", run.stopAfter);
-  return complete(dir, plan.root, state, plan, run, options);
+  saveShareState(dir, { ...state, pid: process.pid }, true);
+  return ownShare(dir, state, () => {
+    if (run.stopAfter === "started") throw new KnowledgeError("SHARE_STOPPED", "Stopped after started.");
+    openShareWorktree(plan.root, state, run.expectedTree !== undefined);
+    step(dir, state, "worktree", run.stopAfter);
+    return complete(dir, plan.root, state, plan, run, options);
+  });
 }
 
 function complete(dir: string, root: string, state: ShareState, plan: SharePlan | undefined, run: ShareRun, options: KnowledgeOptions): ShareResult {
   validateWorktree(dir, root, state);
+  const expectedTree = state.expectedTree;
   let sha = git(root, "rev-parse", `refs/heads/${state.branch}`);
   if (state.step === "written" && sha !== state.base) {
     // A kill can land after git commit but before saving the committed step.
@@ -230,7 +286,18 @@ function complete(dir: string, root: string, state: ShareState, plan: SharePlan 
     step(dir, state, "written", run.stopAfter);
   }
   if (ORDER.indexOf(state.step) < ORDER.indexOf("committed")) {
-    sha = commit(state.worktree, state.ids.length, state.files);
+    stage(state.worktree, state.files);
+    if (expectedTree !== undefined && git(state.worktree, "write-tree") !== expectedTree) {
+      undoOwnWrites(state.worktree, state.files!);
+      removeWorktree(root, state.worktree);
+      git(root, "branch", "-d", state.branch);
+      clearShareState(dir);
+      throw new KnowledgeError("STALE_PREVIEW", "What would be shared changed.");
+    }
+    const count = state.ids.length;
+    git(state.worktree, ...(expectedTree !== undefined ? noHooks(state.worktree) : []),
+      "commit", "-q", "-m", `Share team knowledge: ${count} ${count === 1 ? "entry" : "entries"}`);
+    sha = git(state.worktree, "rev-parse", "HEAD");
     step(dir, state, "committed", run.stopAfter);
   }
   const files = git(root, "diff", "--name-only", state.base, sha).split("\n").filter(Boolean);
@@ -247,7 +314,9 @@ export function finishShare(options: KnowledgeOptions, run: ShareRun = {}): Shar
   const state = readShareState(dir);
   if (!state) throw new KnowledgeError("SHARE_NONE", "No unfinished share.");
   validateState(dir, state);
-  if (state.step === "started" && !existsSync(state.worktree)) {
+  requireStopped(state);
+  const needsWorktree = state.step === "started" && !existsSync(state.worktree);
+  if (needsWorktree && !run.resumeStarted) {
     clearShareState(dir);
     throw new KnowledgeError("SHARE_NONE", "That share had created nothing yet; run mex share again.");
   }
@@ -262,7 +331,14 @@ export function finishShare(options: KnowledgeOptions, run: ShareRun = {}): Shar
       || state.coverageHash && state.coverageHash !== digest(JSON.stringify(plan.coverage))
       || plan.entries.some(e => state.entryHashes![e.entry.mex.id] !== digest(serializeEntry(e.entry)))) plan = undefined;
   }
-  return complete(dir, root, state, plan, run, options);
+  return ownShare(dir, state, () => {
+    if (needsWorktree) {
+      if (!plan) throw new KnowledgeError("SHARE_LOST", "The share’s notes changed. Discard it and check them again.");
+      openShareWorktree(root, state, true);
+      step(dir, state, "worktree");
+    }
+    return complete(dir, root, state, plan, run, options);
+  });
 }
 
 /** Files a share writes; nothing else in its worktree is ever deleted. */
@@ -275,6 +351,7 @@ function ownedPath(path: string): boolean {
 function validateState(dir: string, state: ShareState): void {
   if (!/^mex\/share-\d{4}-\d{2}-\d{2}(?:-\d+)?$/u.test(state.branch) || !/^[a-f0-9]{40,64}$/u.test(state.base)
     || !Array.isArray(state.ids) || state.ids.length > 10_000 || !state.ids.every(id => /^mx_[a-z0-9]{6,64}$/u.test(id))
+    || (state.expectedTree !== undefined && !/^[a-f0-9]{40,64}$/u.test(state.expectedTree))
     || !ORDER.includes(state.step) || dirname(resolve(state.worktree)) !== resolve(dir) || !/^share-[a-f0-9]{8}$/u.test(basename(state.worktree))) {
     throw new KnowledgeError("SHARE_CHANGED", "The recorded share does not name an owned temporary worktree; it was kept for review.");
   }
@@ -316,6 +393,7 @@ export function discardShare(options: KnowledgeOptions): { branch: string; branc
   const state = readShareState(dir);
   if (!state) throw new KnowledgeError("SHARE_NONE", "No unfinished share.");
   validateState(dir, state);
+  requireStopped(state);
   if (existsSync(state.worktree)) {
     validateWorktree(dir, root, state);
     // A kill during writing has no complete ownership record. Keep any
@@ -337,5 +415,121 @@ export function discardShare(options: KnowledgeOptions): { branch: string; branc
 export function pendingShare(options: KnowledgeOptions): ShareState | undefined {
   const project = knowledgeProject(options);
   if (!existsSync(project.location.home)) return undefined;
-  return readShareState(join(project.location.home, "projects", project.projectId));
+  const directory = containedDirectory(project.location.home, ["projects", project.projectId]);
+  return directory ? readShareState(directory) : undefined;
+}
+
+export function shareRunning(state: ShareState): boolean {
+  if (!Number.isSafeInteger(state.pid) || state.pid! <= 0) return false;
+  try { process.kill(state.pid!, 0); return true; }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== "ESRCH"; }
+}
+
+function requireStopped(state: ShareState): void {
+  if (shareRunning(state)) throw new KnowledgeError("SHARE_RUNNING", "A share is still running. Wait for it to finish.");
+}
+
+function ownShare<T>(dir: string, state: ShareState, action: () => T): T {
+  saveShareState(dir, { ...state, pid: process.pid });
+  try { return action(); }
+  finally {
+    const current = readShareState(dir);
+    if (current?.pid === process.pid && current.worktree === state.worktree) {
+      delete current.pid;
+      saveShareState(dir, current);
+    }
+  }
+}
+
+export interface ShareDestination {
+  /** Hash both URLs. The push destination can differ from the fetch URL. */
+  revision: string;
+  present: boolean;
+  github?: string;
+  push?: string;
+  separatePush?: boolean;
+}
+
+export function shareDestination(root: string): ShareDestination {
+  if (!git(root, "remote").split("\n").includes("origin")) return { revision: digest(""), present: false };
+  const fetch = git(root, "remote", "get-url", "origin");
+  const push = git(root, "remote", "get-url", "--push", "--all", "origin");
+  const slug = /^(?:https:\/\/github\.com\/|git@github\.com:)([\w.-]+\/[\w.-]+?)(?:\.git)?$/u.exec(fetch)?.[1];
+  return {
+    revision: digest(JSON.stringify([fetch, push])), present: true,
+    github: push === fetch && slug ? `https://github.com/${slug}` : undefined,
+    push: push.includes("\n") ? undefined : push,
+    separatePush: push !== fetch,
+  };
+}
+
+export interface PublishedShare {
+  status: "opened" | "pushRejected" | "pushed";
+  detail?: string;
+  url?: string;
+  command?: string;
+}
+
+/** Dashboard-only follow-up with the exact commit and destination it approved. */
+export function publishShareBranch(root: string, approved: {
+  branch: string; commit: string; base: string; baseName: string; count: number; destination: string;
+}): PublishedShare {
+  const { branch, commit, base, baseName, count } = approved;
+  if (!/^mex\/share-\d{4}-\d{2}-\d{2}(?:-\d+)?$/u.test(branch) || !/^[a-f0-9]{40,64}$/u.test(commit)) {
+    throw new KnowledgeError("SHARE_CHANGED", "The share branch changed.");
+  }
+  const branchTip = runGit({ args: ["-C", root, "rev-parse", "--verify", "--quiet", `refs/heads/${branch}`] });
+  const destination = shareDestination(root);
+  if (branchTip.kind !== "ok" || branchTip.stdout.trim() !== commit
+    || git(root, "rev-list", "--parents", "-n", "1", commit) !== `${commit} ${base}`
+    || destination.revision !== approved.destination) {
+    throw new KnowledgeError("SHARE_CHANGED", "The share branch or its remote changed. Review it in Git before pushing.");
+  }
+  if (!destination.push) throw new KnowledgeError("SHARE_REMOTE", "This repo needs one push address for origin. Check its Git remotes.");
+  const baseRef = baseName.replace(/^origin\//u, "");
+  const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GH_PROMPT_DISABLED: "1" };
+  // The immutable source SHA ensures a concurrent branch edit cannot ship
+  // unreviewed changes. Publish exactly one ref and never force it.
+  const push = runGit({ args: ["-C", root, "push", "--no-follow-tags", "--",
+    destination.push, `${commit}:refs/heads/${branch}`], mode: "once", timeoutMs: 45_000, env, maxBuffer: 128 << 10 });
+  if (push.kind !== "ok") {
+    const detail = /protected|GH006|GH013/iu.test(push.stderr)
+      ? "The remote protects that branch or refused the update."
+      : /permission|denied|access rights|403|authentication|not authorized/iu.test(push.stderr)
+        ? "Git couldn’t push with your current permissions."
+        : /non-fast-forward|fetch first|already exists/iu.test(push.stderr)
+          ? "The remote branch already has different changes."
+          : /pre-receive hook declined|remote rejected/iu.test(push.stderr)
+            ? "The remote refused the update."
+            : "Git couldn’t push the branch. Run the push command to see what Git reports.";
+    return { status: "pushRejected", detail };
+  }
+  const prArgs = ["pr", "create", "--base", baseRef, "--head", branch, "--title", "Share team knowledge",
+    "--body", `${count} ${count === 1 ? "entry" : "entries"} from MEX, with the agents’ rule files.`];
+  if (destination.github) prArgs.push("--repo", destination.github);
+  const recovery = {
+    status: "pushed" as const,
+    detail: "The branch was pushed. Open the pull request yourself, or sign in to GitHub CLI and try again.",
+    ...(destination.github && baseRef !== "HEAD" ? {
+      url: `${destination.github}/compare/${encodeURIComponent(baseRef)}...${encodeURIComponent(branch)}?expand=1`,
+    } : { command: `gh pr create --head ${branch}` }),
+  };
+  // An origin we cannot identify must not let gh guess another repository.
+  // A local origin can still give the person the manual command after a push.
+  if (!destination.github || baseRef === "HEAD") return recovery;
+  try {
+    const result = execFileSync("gh", prArgs, { cwd: root, env, encoding: "utf8", timeout: 20_000,
+      maxBuffer: 64 << 10, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).trim();
+    const prefix = `${destination.github}/pull/`;
+    if (result.startsWith(prefix) && /^\d+$/u.test(result.slice(prefix.length))) return { status: "opened", url: result };
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { stderr?: string };
+    if (failure.code === "ENOENT") {
+      return { ...recovery, detail: "The branch was pushed. GitHub CLI isn’t installed. Open the pull request on GitHub." };
+    }
+    if (/auth login|authentication|not logged|sign in|not authenticated/iu.test(failure.stderr ?? "")) {
+      return { ...recovery, detail: "The branch was pushed. Sign in with gh auth login, or open the pull request on GitHub." };
+    }
+  }
+  return recovery;
 }

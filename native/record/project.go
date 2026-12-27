@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/gitpath"
@@ -47,7 +48,7 @@ func runGit(directory string, args ...string) (string, error) {
 	return strings.TrimSpace(opened.Rewrite(string(output))), err
 }
 
-var rootHash = regexp.MustCompile(`^[0-9a-f]{40,64}$`)
+var rootHash = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[0-9a-f]{40,64}$`) })
 
 // ResolveProject uses git (bounded calls) only for identity, never a repo build command.
 // Only unregistered folders need this fallback; hooks use Reader.CheckoutProjectID.
@@ -185,7 +186,7 @@ func resolveProject(directory string, git GitRunner) (ProjectIdentity, error) {
 	}
 	roots := []string{}
 	for _, hash := range strings.Fields(output) {
-		if rootHash.MatchString(hash) {
+		if rootHash().MatchString(hash) {
 			roots = append(roots, hash)
 		}
 	}

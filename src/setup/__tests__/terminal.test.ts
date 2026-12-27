@@ -99,7 +99,7 @@ describe("terminal setup outcomes", () => {
         expect(out).toContain("Population prompt (paste it into your agent):");
         expect(out).not.toContain("You are the population agent");
       } else {
-        expect(out).toContain("You are the population agent. Run `mex setup next --start` in this session");
+        expect(out).toContain("You are the population agent. Run `mex` in this session");
         expect(out).toContain("Do not commit until setup reports complete.");
         expect(out).toContain("Existing authored files are preserved.");
         expect(out).not.toMatch(/paste|your agent's chat|run `mex setup` again to finalize/i);
@@ -120,7 +120,7 @@ describe("terminal setup outcomes", () => {
       expect(await runSetup({ mode: "code-repo", tools, yes: true })).toMatchObject({ exitCode: 2 });
       expect(run).toHaveBeenLastCalledWith(expect.objectContaining({ mode: "code-repo", tools, confirmPopulation: true }));
       expect(lines.join("\n")).toContain(tty ? "Population prompt (paste it into your agent):"
-        : "You are the population agent. Run `mex setup next --start` in this session");
+        : "You are the population agent. Run `mex` in this session");
     }
     expect(launch).not.toHaveBeenCalled();
   });
