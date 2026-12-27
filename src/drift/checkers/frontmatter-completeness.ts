@@ -1,41 +1,37 @@
-import { relative } from "node:path";
 import type { DriftIssue, ScaffoldFrontmatter } from "../../types.js";
-import { toPosixPath } from "../../path-utils.js";
-import { parseFrontmatter } from "../frontmatter.js";
 
-const REQUIRED_FIELDS = ["name", "description", "last_updated"] as const;
+const RECOMMENDED_FIELDS = ["name", "description", "last_updated"] as const;
 
-/** Warn when context/pattern scaffold files are missing required frontmatter. */
+const IN_SCOPE = /(^|\/)(context|patterns)\/([^/]+\.md)$/;
+
+/** Navigational files under `patterns/`, not patterns themselves — shipped
+ *  without frontmatter by the templates, and excluded from index-sync and
+ *  stale-pattern for the same reason. Deliberately scoped to `patterns/`:
+ *  every `context/*.md` is in scope, same-named files included. */
+const EXEMPT_PATTERN_FILES = new Set(["INDEX.md", "README.md"]);
+
+/** Flag context/ and patterns/ scaffold files missing recommended frontmatter fields */
 export function checkFrontmatterCompleteness(
-  filePath: string,
-  projectRoot: string,
-  scaffoldRoot: string
+  frontmatter: ScaffoldFrontmatter | null,
+  source: string
 ): DriftIssue[] {
-  const logicalPath = toPosixPath(relative(scaffoldRoot, filePath));
-  if (!isRequiredFrontmatterFile(logicalPath)) return [];
+  const scope = IN_SCOPE.exec(source);
+  if (!scope) return [];
+  const [, , dir, filename] = scope;
+  if (dir === "patterns" && EXEMPT_PATTERN_FILES.has(filename)) return [];
 
-  const source = toPosixPath(relative(projectRoot, filePath));
-  const frontmatter = parseFrontmatter(filePath);
-  const missingFields = missingRequiredFields(frontmatter);
-
-  return missingFields.map((field) => ({
-    code: "FRONTMATTER_MISSING_FIELD",
-    severity: "warning",
-    file: source,
-    line: 1,
-    message: `Required frontmatter field is missing or blank: ${field}`,
-  }));
-}
-
-function missingRequiredFields(
-  frontmatter: ScaffoldFrontmatter | null
-): string[] {
-  return REQUIRED_FIELDS.filter((field) => {
-    const value = frontmatter?.[field];
-    return typeof value !== "string" || value.trim().length === 0;
-  });
-}
-
-function isRequiredFrontmatterFile(path: string): boolean {
-  return /^(context|patterns)\/[^/]+\.md$/i.test(path);
+  const fm = frontmatter ?? {};
+  const issues: DriftIssue[] = [];
+  for (const field of RECOMMENDED_FIELDS) {
+    if (!fm[field]) {
+      issues.push({
+        code: "MISSING_FRONTMATTER_FIELD",
+        severity: "warning",
+        file: source,
+        line: null,
+        message: `Missing recommended frontmatter field: \`${field}\``,
+      });
+    }
+  }
+  return issues;
 }

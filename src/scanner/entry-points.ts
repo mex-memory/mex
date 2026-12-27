@@ -1,6 +1,6 @@
 import { globSync } from "glob";
+import { toPosix } from "../paths.js";
 import type { EntryPoint } from "../types.js";
-import { toPosixPath } from "../path-utils.js";
 
 const MAIN_PATTERNS = [
   "src/index.{ts,js,tsx,jsx}",
@@ -46,7 +46,7 @@ export function scanEntryPoints(projectRoot: string): EntryPoint[] {
         ignore: ["node_modules/**", "dist/**", "build/**", ".git/**"],
       });
       for (const match of matches) {
-        const path = toPosixPath(match);
+        const path = toPosix(match);
         if (seen.has(path)) continue;
         seen.add(path);
         entries.push({ path, type });

@@ -1,275 +1,137 @@
-# mex v0.3
+# MEX 0.9.0
 
-This release turns mex from a drift-aware scaffold CLI into a small operational memory layer for agents.
+Install from npm with `npm i -g mex-agent` and run `mex` in your repo. The published packages need Node.js 22.17 or newer.
 
-The original goal of mex is still the same: keep agent context useful, navigable, and honest without dumping an entire project into the prompt. v0.3 keeps the stable v0.2 scaffold architecture, then adds the pieces that make mex work better for persistent agents, homelabs, OpenClaw-style operational workspaces, and long-running project memory.
+This release supports Claude Code and Codex.
 
-npm package: `mex-agent@0.3.5`
+## What's in 0.9.0
 
-Package rename: the npm package is now `mex-agent`. The binary command remains `mex`.
+- Deep analysis is optional. `mex learn --dry-run` shows source counts for what it would read and makes no model calls. A run uses your Claude Code or Codex agent plan only after you approve it. The offer shows those source counts and which agent it uses. `mex cancel` asks before stopping live jobs in this repo. `mex jobs cancel <n>` stops one job. `mex learn --review` lists the rules it learned so you can keep or drop them.
+- Run `mex` to open the dashboard on this computer. It covers Home, Knowledge, Activity, Setup, and Settings, including the Deep analysis offer.
+- Setup still reads the repo for free. It finds repo commands, rule files, code facts, and a code map. It asks a few questions when it needs your help.
+- Stop checks can send your agent back once for a missed CI step, an untested change, or a missing required file such as a changeset.
+- MEX adds a small set of agent defaults about keeping changes focused and following the repo's conventions. Run `mex config set agent.defaults off` to remove them.
 
-## Highlights
+## Deep analysis consent
 
-- **Agent memory mode** for persistent agents and operational workspaces.
-- **Heartbeat checks** for scheduled agent health review.
-- **Event log and timeline** for decisions, risks, todos, and notes.
-- **Interactive TUI dashboard** included in the release.
-- **Better check/doctor output** for humans and scripts.
-- **Tunable config** for staleness, heartbeat, and watch intervals.
-- **Shell completions** for bash, zsh, and fish.
+Deep analysis stays off until you start it. The first screen shows the source counts and the agent. Enter on the confirm screen starts the run on that agent's plan. Skip leaves it for later. `mex learn` starts it any time.
 
-## Agent Memory Layer
+## Dashboard
 
-v0.3 adds a first-class agent-memory setup mode:
+Bare `mex` opens the local dashboard by default. Use `mex --terminal` when you want setup in the terminal. The dashboard is served on this computer.
 
-```bash
-npx mex-agent setup --mode agent-memory
-```
+## Privacy, sharing and telemetry
 
-This is for projects where the "codebase" is not necessarily the main thing being remembered. Examples:
+Personal notes are stored on this machine in the MEX home folder. MEX has no hosted service and needs no MEX account or API key.
 
-- a persistent local agent
-- a homelab or server environment
-- OpenClaw-style operational workspaces
-- Kubernetes/Docker/Ansible/Terraform runbooks
-- long-running personal or team automation contexts
+`mex share` is unavailable in 0.9. Team sharing uses files already tracked in the repository. Existing shared files and branches stay as they are. Use `mex note` for personal notes. MEX still reads repository notes already tracked in `.mex/learned/` and committed rule files.
 
-Agent-memory mode creates templates that treat mex as structured memory:
+When MEX delivers notes or rules, the agent sees the relevant context for that work.
 
-- `AGENTS.md` gives the agent a compact operating contract.
-- `ROUTER.md` routes tasks to the right memory files.
-- `HEARTBEAT.md` defines scheduled health checks.
-- `context/` stores durable current-state memory.
-- `patterns/` stores repeatable runbooks.
-- `.mex/events/decisions.jsonl` stores append-only decisions and notes.
+Setup is free and local. Deep analysis uses your Claude Code or Codex agent plan after you approve a run.
 
-The GROW loop was updated for this use case:
+Some automatic background work uses that installed agent plan by default. After a session starts, or after edits sit idle, MEX can check whether a note is still current. It can also prepare checks for a saved note that has none yet. These calls run when MEX is on in this repo, background work is on, the agent command is available, and the usage cap still has room. Preparing checks for a saved note also needs capture on. Learning from what you type stays off until you run `mex config set learning.statements on`.
 
-- **Ground** what changed.
-- **Record** the current truth in scaffold files.
-- **Orient** by adding or refining patterns.
-- **Write** `last_updated` and log rationale with `mex log` when it matters.
+Run `mex config set background.enabled off` to hold automatic background work on this computer. Work you start yourself can run. The dashboard can stay open.
 
-## Heartbeat and Scheduled Checks
+Telemetry is on by default and sends usage counts. After an upgrade from 0.8, MEX shows the telemetry notice once. A pre-existing opt-out stays in force. Reports use a random installation ID, which is pseudonymous. Reports leave out code, file paths, prompts, and repo names. Turn it off with `mex telemetry off` or `DO_NOT_TRACK=1`. `mex telemetry inspect` shows what is sent. Details are in [TELEMETRY.md](https://github.com/mex-memory/mex/blob/v0.9.0/TELEMETRY.md).
 
-New command:
+## Maintenance
 
-```bash
-mex heartbeat
-```
+`mex check` and **Check now** re-check notes against the code locally, without a model. `mex sync` runs the knowledge judge. `mex doctor` lists recorded problems and a fix for each. After a deep analysis run, weekly refresh can look for new reviews and docs when idle, within the usage cap. Run `mex learn --no-weekly` for a one-time run. Pause those refreshes with `mex config set learning.weekly off --project`. `mex jobs` lists background work.
 
-Heartbeat is intentionally lighter than `mex check`. It is meant for persistent-agent setups where an agent may be woken up on a schedule and asked, "Is anything stale or due for review?"
+## Upgrading from MEX 0.8
 
-It checks:
+The 0.9 workflow uses checked notes. Wiki commands and the Inbox and Relay skills are removed. Retired `mex timeline` and `mex logging` can report skipped to old agents. Automation should check that skipped result. History is still in the existing event logs.
 
-- optional `last_updated` frontmatter in scaffold files
-- stale context files
-- memory cleanup due dates
-- old daily memory files in agent-memory workspaces
+After updating the CLI, follow these steps in the existing repository.
 
-Clean output:
+1. Save unrelated edits.
+2. Run `mex` in the old repo, then `mex upgrade` to preview the import and cleanup. Use `mex upgrade --diff` to see the tracked changes. Review any skipped items and the personal notes the preview lists.
+3. Use `mex upgrade --apply --expect <revision>` to apply the exact revision printed by the preview.
+4. Review tracked changes on the local branch, and review the imported personal notes on this machine.
 
-```bash
-HEARTBEAT_OK
-```
+When the preview has tracked changes, applying commits them to a local review branch and pushes nothing. Only `--pr` requests a push and a pull request. Local-only file changes commit nothing. `mex upgrade --discard` drops pending tracked output. It does not reverse already applied local changes.
 
-JSON output:
+Eligible decision rows from the 0.8.5 timeline import as personal notes on this machine, including rows from a tracked log. Other event kinds remain in the original files. Agents cannot assume shared access to those personal notes. Everyone working in the repo needs MEX 0.9 before a tracked upgrade branch merges.
 
-```bash
-mex heartbeat --json
-```
+Upgrade leaves some 0.8 history files in the repo, including older inbox, relay, and router files, for you to keep or remove. The preview lists files left unchanged. Full steps are in the [README](https://github.com/mex-memory/mex/blob/v0.9.0/README.md#upgrading-from-mex-08) and [COMPATIBILITY.md](https://github.com/mex-memory/mex/blob/v0.9.0/COMPATIBILITY.md).
 
-Scheduled foreground loop:
+## Unsigned binaries and fallback
 
-```bash
-mex watch --interval
-mex watch --interval 15
-```
+The native hook and graph binaries in this release are unsigned.
 
-This runs heartbeat repeatedly instead of installing a post-commit hook. The existing `mex watch` hook behavior still works.
+If the native hook binary is missing or fails its self-test, install uses a Node fallback that fails open and delivers nothing. To switch to the native hook, reinstall with the platform package and run `mex install`.
 
-## Event Log and Timeline
+If the native graph binary is unavailable, the code map uses the WASI fallback shipped with the package.
 
-v0.3 adds a tiny append-only event layer:
+## Notices
 
-```bash
-mex log "rotated API keys after provider incident"
-mex log --type decision "keep OpenClaw ingress behind Cloudflare tunnel"
-mex log --type risk --file .mex/context/setup.md "backup restore path is not tested yet"
-```
+The `mex-agent` package includes `LICENSE` and `THIRD_PARTY_NOTICES.md`. Each native hook and graph package includes `THIRD-PARTY-NOTICES.txt` beside the binary.
 
-Events are stored at:
+## Enable hooks in Codex
 
-```text
-.mex/events/decisions.jsonl
-```
+In Codex, review and trust MEX's hooks once with `/hooks` in the Codex CLI, or **Review hooks** beside the message box in the Codex app. Until then Codex skips them.
 
-Read them back with:
+## Known limits
 
-```bash
-mex timeline
-mex timeline --limit 20
-mex timeline --json
-```
+- Learned rules mostly reach the agent as text. In some cases a rule can pause an edit.
+- Reviewed guidance can be wrong when repo docs conflict with the code.
+- Deep analysis needs a GitHub or GitLab remote and the Claude Code or Codex command-line tool. GitHub reviews also need `gh` signed in. This version leaves GitLab merge requests unread. Other projects can still use local docs and history.
+- A second deep analysis run can return a different set of rules. Extra verification can increase token use on your Claude Code or Codex plan. Token use also varies with the repo, the sources, and the agent.
 
-This gives agents a lightweight way to preserve rationale without changing the scaffold schema or requiring a full event-sourcing architecture.
+## Going back to 0.8.5
 
-## TUI Dashboard
+Run `mex uninstall` before replacing the CLI, so the current version can remove the hooks that point to it. Then run `npm i -g mex-agent@0.8.5`. Uninstall restores the settings MEX recorded and keeps your notes. An applied 0.8 upgrade stays in place after that CLI replacement.
 
-Bare `mex` now opens an interactive terminal dashboard:
+## Earlier 0.9 betas
 
-```bash
-mex
-mex tui
-```
+- [0.9.0-beta.2.1](https://github.com/mex-memory/mex/releases/tag/v0.9.0-beta.2.1)
+- [0.9.0-beta.2](https://github.com/mex-memory/mex/releases/tag/v0.9.0-beta.2)
+- [0.9.0-beta.1.1](https://github.com/mex-memory/mex/releases/tag/v0.9.0-beta.1.1)
+- [0.9.0-beta.1](https://github.com/mex-memory/mex/releases/tag/v0.9.0-beta.1)
 
-The TUI shows:
+# MEX 0.9.0-beta.2.1
 
-- current scaffold path
-- drift score
-- error/warning counts
-- files checked
-- heartbeat status
-- stale file count
-- recent event activity
-- latest timeline signal
+A fix release for 0.9.0-beta.2. Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.17 or newer.
 
-Available actions:
+## Fixed in beta.2.1
 
-- refresh dashboard
-- run check summary
-- run heartbeat
-- run doctor summary
-- view timeline
-- log event
-- exit
+- A slow or busy git no longer turns into a wrong answer. Setup, install and uninstall wait a little longer for git, and if it still doesn't answer they change nothing and tell you. When git refuses, MEX quotes git's own message.
+- On Windows, a checkout whose path is 260 characters or longer works with Git for Windows 2.45. A newer git refuses such a folder outright, so MEX says why and asks you to move the checkout to a shorter path, instead of calling it "not a git repo".
+- `mex uninstall` right after `mex setup` restores everything. Before, it could stop halfway.
+- Reads and edits your agent makes through shell commands count like its own file tools, so rules for a file reach the agent and the edit check sees the change.
+- Your repo's own check command (`npm run check`, `make ci`, `./gradlew check` and others) is recognised. Stop checks stop asking for tests that command already ran, including when the agent edits and runs the check in one shell command.
+- The next session hears only about unfinished work from the last one: its request, its uncommitted files, and a failed test or build until one like it passes. A finished session hands on nothing.
+- A rule your agent knowingly crossed stays in force until that edit is committed, and MEX tells you which rule it was.
+- The background helper stops when its remaining work is waiting on you (a sign-in, background agents off, automatic work off), and `mex jobs` says what is waiting and why.
+- Windows on Arm gets the native code map engine.
+- Team notes on Windows checkouts with `core.autocrlf=true` are no longer all labelled "not on default branch".
+- The rule-file review flags far fewer lines that aren't really out of date.
+- Uninstall removes the empty folders MEX created, and personal rules stay out of Git after you rename or move their folder.
+- Clearer setup and status text for languages the code map doesn't cover yet, the background helper, and upgrading a team from 0.8.
 
-This is additive. All existing CLI commands still work the same and remain script-friendly.
+## What's new in 0.9
 
-## Better Health and Check Output
+- Setup reads your repo for free. It finds repo commands and code facts, builds a code map, and asks a few questions when it needs your help.
+- Optional deep analysis learns rules from pull request reviews, past fixes, and contributor docs. It uses your Claude Code or Codex plan only after you approve it. Use `mex learn --review` to see the rules.
+- Stop checks can send your agent back once for a missed CI step, an untested change, a hand-edited generated file, or the wrong lockfile.
+- MEX adds a small set of agent defaults about keeping changes focused and following the repo's conventions. Run `mex config set agent.defaults off` to remove them.
+- A new code map engine reads code structure and helps MEX point agents to relevant definitions and callers.
 
-`mex check` now has clearer grouped output and script support:
+## Upgrading from MEX 0.8
 
-```bash
-mex check
-mex check --quiet
-mex check --json
-```
+The 0.9 workflow uses checked notes in place of the wiki. It drops the Hub, wiki commands, and the Inbox and Relay skills. Your existing human-written docs stay available.
 
-Issues are easier to scan by severity, and remediation hints are clearer.
+Update the CLI and run `mex` in the old repo. Run `mex upgrade` to preview the import and cleanup, then use the exact apply command it prints. Review and merge the local upgrade branch when your team is ready. Applying pushes nothing. Everyone working in the repo needs MEX 0.9 before that branch merges. See the [README](README.md#upgrading-from-mex-08) for the full steps.
 
-New doctor command:
+## Known limits
 
-```bash
-mex doctor
-```
+- Learned rules mostly reach the agent as text. In some cases a rule can pause an edit.
+- This release supports Claude Code and Codex. Full support for other agents comes in MEX 0.9.0.
 
-`doctor` gives a friendly health summary across drift, heartbeat, config, and events.
+## Going back to 0.8.5
 
-## Tunable Config
+Run `mex uninstall` before replacing the CLI, so the current version can remove the hooks that point to it. Then run `npm i -g mex-agent@0.8.5`.
 
-Optional settings live in `.mex/config.json`.
-
-Example:
-
-```json
-{
-  "staleness": {
-    "warnDays": 30,
-    "errorDays": 90,
-    "warnCommits": 50,
-    "errorCommits": 200
-  },
-  "watch": {
-    "intervalMinutes": 30
-  },
-  "heartbeat": {
-    "staleDays": 7,
-    "memoryCleanupDays": 7,
-    "dailyMemoryRetentionDays": 14
-  }
-}
-```
-
-Missing values use defaults, so existing scaffolds do not need a migration.
-
-## Shell Completions
-
-Generate completions with:
-
-```bash
-mex completion bash
-mex completion zsh
-mex completion fish
-```
-
-## OpenClaw / Persistent Agent Use Case
-
-The release is heavily informed by OpenClaw-style usage: an agent operating over a homelab-like environment with Kubernetes, Docker, Ansible, Terraform, networking, monitoring, and long-lived operational state.
-
-For that workflow, mex v0.3 is useful because it separates three kinds of memory:
-
-- **State memory:** current truth in `ROUTER.md` and `context/`.
-- **Procedural memory:** repeatable runbooks in `patterns/`.
-- **Event memory:** decisions, risks, and notes in `.mex/events/decisions.jsonl`.
-
-A persistent agent can now:
-
-1. Start by reading `ROUTER.md`.
-2. Load only the memory files relevant to the task.
-3. Run the right playbook from `patterns/`.
-4. Log decisions with `mex log`.
-5. Run `mex heartbeat` on a schedule to catch stale memory.
-
-This expands mex beyond code repositories while keeping the original scaffold model intact.
-
-## Compatibility
-
-No scaffold migration is required.
-
-v0.3 deliberately avoids the shelved routing/schema architecture work. Existing v0.2 scaffolds continue to work, and new features are additive:
-
-- `last_updated` is optional.
-- `.mex/config.json` is optional.
-- `.mex/events/` is created when events are logged.
-- TUI is additive and does not replace CLI commands.
-
-## Not Included
-
-The following remain intentionally deferred:
-
-- context routing command
-- full schema migration with ids/requires fields
-- federation / hierarchical scaffolds
-- bidirectional state-event references
-- dynamic domain nodes via Tree-sitter
-
-Those need a bigger architecture story and are not part of this stable v0.3 release.
-
-## Upgrade
-
-Install or update:
-
-```bash
-npm install -g mex-agent@latest
-```
-
-Or use directly:
-
-```bash
-npx mex-agent@latest setup
-```
-
-For an existing project, no scaffold reset is needed. Update the package, then run:
-
-```bash
-mex doctor
-mex check
-```
-
-For an agent-memory workspace:
-
-```bash
-npx mex-agent@latest setup --mode agent-memory
-mex heartbeat
-```
+Going back to beta.2 doesn't work: beta.2.1 adds a column to MEX's local record, and beta.2 refuses a record that beta.2.1 has used.
