@@ -31,6 +31,10 @@ describe("reference context", () => {
     expect(missing("Published `.d.ts`; same name plus `.test.ts` or `.test.tsx`. Use `READNE.md` and `src/typo.ts`."))
       .toEqual(["READNE.md", "src/typo.ts"]);
   });
+  it("does not treat a dotted member reference as a missing source file", () => {
+    expect(missing("Calls `src/auth/login.validateToken`; keep `src/auth/login.ts` and `src/typo.ts` checked."))
+      .toEqual(["src/auth/login.ts", "src/typo.ts"]);
+  });
   it("requires sibling receiver notation or an explicit method signature", () => {
     expect(missing("Response methods (`c.text`, `c.json`, `c.html`, `c.res`).\n\n`Context#html()` (`c.html`) resolves callbacks."))
       .toEqual([]);
