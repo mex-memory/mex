@@ -1,3 +1,4 @@
+import { currentGraphPath } from "../storage.js";
 // ============================================================================
 // mex code-graph — end-to-end engine test
 // ============================================================================
@@ -11,16 +12,18 @@
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createGraphEngine } from "../index.js";
 import type { GraphEngine } from "../engine.js";
 import { openSqlite } from "../db/sqlite.js";
 import { DB_SCHEMA_VERSION, readSchemaVersion } from "../db/database.js";
+import { FingerprintStore } from "../fingerprint-store.js";
 
 let root: string;
 let engine: GraphEngine;
 
 beforeAll(async () => {
+  vi.stubEnv("MEX_GRAPH_STORAGE", "v4");
   root = mkdtempSync(join(tmpdir(), "mex-graph-"));
   writeFileSync(
     join(root, "util.ts"),
@@ -42,6 +45,7 @@ beforeAll(async () => {
     join(root, "semantic-error.ts"),
     `export const semanticallyInvalid: number = "not a number";\n`,
   );
+  writeFileSync(join(root, "properties.ts"), "export class Context { _basePath = '/'; #req = undefined; }\n");
   writeFileSync(join(root, "package.json"), JSON.stringify({ dependencies: { express: "^5.0.0" } }));
   writeFileSync(join(root, "handlers.ts"), "export function importedHandler(): void {}\n");
   const bridgeLines = Array.from({ length: 110 }, (_, index) => `  // source bridge filler ${index + 1}`);
@@ -60,6 +64,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  vi.unstubAllEnvs();
   engine.close();
   rmSync(root, { recursive: true, force: true });
 });
@@ -88,7 +93,7 @@ describe("GraphEngine build + reads", () => {
   });
 
   it("keeps the external-content FTS index consistent after duplicate node ids", () => {
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       const nodes = db.prepare("SELECT COUNT(*) AS count FROM nodes").get() as { count: number };
       const indexed = db.prepare("SELECT COUNT(*) AS count FROM nodes_fts_docsize").get() as { count: number };
@@ -118,6 +123,19 @@ describe("GraphEngine build + reads", () => {
     expect(helper!.bodyHash).toBeTruthy();
   });
 
+  it("retains grounding fingerprints and body hashes for public and private properties", () => {
+    const db = openSqlite(currentGraphPath(root));
+    try {
+      const fingerprints = new FingerprintStore(db);
+      for (const name of ["_basePath", "#req"]) {
+        const property = engine.getNode(findId(name))!;
+        expect(property.kind).toBe("property");
+        expect(property.bodyHash).toMatch(/^[0-9a-f]{64}$/u);
+        expect(fingerprints.get(property.id)).toEqual(expect.objectContaining({ tokenCount: expect.any(Number) }));
+      }
+    } finally { db.close(); }
+  });
+
   it("getNode returns null for an unknown id (Tier-1 miss)", () => {
     expect(engine.getNode("function:deadbeef")).toBeNull();
   });
@@ -136,7 +154,7 @@ describe("GraphEngine build + reads", () => {
   });
 
   it("writes a schema_versions row (migration safety)", () => {
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       expect(readSchemaVersion(db)).toBe(DB_SCHEMA_VERSION);
     } finally {
@@ -154,18 +172,18 @@ describe("GraphEngine build + reads", () => {
     const route = engine.searchNodes("health").find((node) => node.kind === "route");
     const handlerId = findId("healthHandler");
     expect(route).toBeDefined();
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       expect(db.prepare("SELECT kind, provenance FROM edges WHERE source = ? AND target = ?")
         .get(route!.id, handlerId)).toMatchObject({ kind: "references", provenance: "framework" });
     } finally { db.close(); }
   });
 
-  it("uses an explicit compiler import binding for an Express route handler", () => {
+  it("uses an explicit import binding for an Express route handler", () => {
     const route = engine.searchNodes("POST /imported").find((node) => node.kind === "route");
     const handlerId = findId("importedHandler");
     expect(route).toBeDefined();
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       expect(db.prepare(
         "SELECT kind, provenance, confidence, resolution_method FROM edges WHERE source = ? AND target = ?",

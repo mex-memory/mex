@@ -1,6 +1,6 @@
-import { readFileSync, existsSync } from "node:fs";
+import { RepositoryInventory } from "../repository.js";
+import { openSync, readSync, closeSync, fstatSync, constants } from "node:fs";
 import { resolve } from "node:path";
-import { globSync } from "glob";
 import type { Claim, DriftIssue } from "../../types.js";
 
 /** Runtimes, platforms, databases, protocols, and architectural terms that appear in stack docs but aren't installable packages */
@@ -81,10 +81,11 @@ function isConceptAcronym(value: string): boolean {
 /** Check that claimed dependencies exist in manifests */
 export function checkDependencies(
   claims: Claim[],
-  projectRoot: string
+  projectRoot: string,
+  repository = new RepositoryInventory(projectRoot),
 ): DriftIssue[] {
   const issues: DriftIssue[] = [];
-  const deps = loadAllDependencies(projectRoot);
+  const deps = loadAllDependencies(projectRoot, repository);
   if (!deps) return issues;
 
   const depClaims = claims.filter(
@@ -158,57 +159,75 @@ interface DepEntry {
 function findDependency(deps: DepEntry[], claimed: string): DepEntry | undefined {
   const exact = deps.find((d) => d.name.toLowerCase() === claimed);
   if (exact) return exact;
+  const displayNames: Record<string, string[]> = {
+    nestjs: ["@nestjs/core", "@nestjs/common"], clickhouse: ["@clickhouse/client"], biome: ["@biomejs/biome"],
+  };
+  const display = deps.find((d) => displayNames[claimed]?.includes(d.name.toLowerCase()));
+  if (display) return display;
   const normalized = normalizeName(claimed);
   return deps.find((d) => d.normalizes && normalizeName(d.name) === normalized);
 }
 
-function loadAllDependencies(projectRoot: string): DepEntry[] | null {
+// Manifest reads preserve the existing per-file and aggregate byte budgets.
+const MAX_MANIFEST_BYTES = 1_048_576;
+const MAX_TOTAL_MANIFEST_BYTES = 8_388_608;
+
+function readManifest(path: string, remaining: number): string | null {
+  const descriptor = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+  try {
+    if (!fstatSync(descriptor).isFile()) return null;
+    const limit = Math.min(MAX_MANIFEST_BYTES, remaining);
+    const bytes = Buffer.alloc(limit + 1);
+    let count = 0;
+    while (count < bytes.length) {
+      const read = readSync(descriptor, bytes, count, bytes.length - count, null);
+      if (!read) break;
+      count += read;
+    }
+    return count > limit ? null : bytes.subarray(0, count).toString("utf-8");
+  } finally { closeSync(descriptor); }
+}
+
+function loadAllDependencies(projectRoot: string, repository: RepositoryInventory): DepEntry[] | null {
   const entries: DepEntry[] = [];
 
-  // package.json
-  const pkgPath = resolve(projectRoot, "package.json");
-  if (existsSync(pkgPath)) {
+  // Repositories can contain independent applications in nested directories.
+  // Discover dependency manifests recursively, while ignoring dependency
+  // directories and Git metadata so we only inspect manifests belonging to
+  // the repository itself.
+  const manifests = repository.files && repository.manifests && [
+      ...repository.manifests.map((pkg) => resolve(projectRoot, pkg.path)),
+      ...repository.files.filter((file) => /(^|\/)pyproject\.toml$/.test(file) && repository.safeFile(file)).map((file) => resolve(projectRoot, file)),
+    ].sort((a, b) => {
+      const rank = (file: string) => file === resolve(projectRoot, "package.json") ? 0 : file === resolve(projectRoot, "pyproject.toml") ? 1 : 2;
+      return rank(a) - rank(b) || a.localeCompare(b);
+    });
+  if (!manifests || manifests.length > 1024) return null;
+  let remaining = MAX_TOTAL_MANIFEST_BYTES;
+
+  for (const manifest of manifests) {
     try {
-      const pkg = JSON.parse(readFileSync(pkgPath, "utf-8"));
-      for (const [name, version] of Object.entries(pkg.dependencies ?? {})) {
-        entries.push({ name, version: String(version) });
-      }
-      for (const [name, version] of Object.entries(pkg.devDependencies ?? {})) {
-        entries.push({ name, version: String(version) });
+      const content = readManifest(manifest, remaining);
+      if (content === null) return null;
+      remaining -= Buffer.byteLength(content, "utf-8");
+      if (manifest.endsWith("package.json")) {
+        const pkg = JSON.parse(content);
+
+        for (const [name, version] of Object.entries(pkg.dependencies ?? {})) {
+          entries.push({ name, version: String(version) });
+        }
+
+        for (const [name, version] of Object.entries({ ...pkg.peerDependencies, ...pkg.optionalDependencies, ...pkg.devDependencies })) {
+          entries.push({ name, version: String(version) });
+        }
+      } else {
+        entries.push(
+          ...parsePyprojectDependencies(content)
+        );
       }
     } catch {
-      // skip
-    }
-  }
-
-  // pyproject.toml (#3): [project] dependencies and optional-dependencies,
-  // plus [tool.poetry.dependencies]. Python claims ("FastAPI", "Celery") were
-  // reported missing whenever the project declared them here instead of a
-  // package.json. Version specifiers are kept verbatim — the version-claims
-  // checker treats them as substrings, and PEP 508 names are the identity.
-  const pyprojectPath = resolve(projectRoot, "pyproject.toml");
-  if (existsSync(pyprojectPath)) {
-    entries.push(...parsePyprojectDependencies(readFileSync(pyprojectPath, "utf-8")));
-  }
-
-  // A repository often keeps a second application in a subdirectory without
-  // declaring workspaces, and that application's packages are declared in its
-  // own manifest. Reading only the root one reported every dependency the
-  // subproject documents as missing.
-  for (const nested of globSync("*/package.json", {
-    cwd: projectRoot,
-    ignore: ["node_modules/**"],
-  })) {
-    try {
-      const pkg = JSON.parse(readFileSync(resolve(projectRoot, nested), "utf-8"));
-      for (const [name, version] of Object.entries(pkg.dependencies ?? {})) {
-        entries.push({ name, version: String(version) });
-      }
-      for (const [name, version] of Object.entries(pkg.devDependencies ?? {})) {
-        entries.push({ name, version: String(version) });
-      }
-    } catch {
-      // skip
+      // An unreadable or malformed manifest makes the corpus incomplete.
+      return null;
     }
   }
 
@@ -217,7 +236,7 @@ function loadAllDependencies(projectRoot: string): DepEntry[] | null {
   // that returns a few entries out of many is therefore worse than one that
   // returns none: it switches the checker on and measures claims against a
   // list it knows is incomplete. Parse a shape fully or leave it out.
-  return entries.length ? entries : null;
+  return entries.length || repository?.manifests?.length ? entries : null;
 }
 
 /** A dependency table whose keys are package names, not extra/group names. */

@@ -1,9 +1,11 @@
 import crossSpawn from "cross-spawn";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, watch, writeFileSync, type FSWatcher } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildAgentCommand, HEADLESS_CLAUDE_ALLOWED_TOOLS } from "../../agent-command.js";
+import { MODEL_SYSTEM_PROMPT } from "../../model-runner/command.js";
 import {
   HeadlessPopulationError,
   launchHeadlessSetupPopulation,
@@ -14,8 +16,11 @@ import {
 
 const roots: string[] = [];
 const children: number[] = [];
+const watchers: FSWatcher[] = [];
+const codexFlags = ["exec", "--json", "--ephemeral", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false", "--sandbox", "workspace-write", "--model", "gpt-6.2-sol", "-c", 'model_reasoning_effort="medium"'];
 
 afterEach(() => {
+  for (const watcher of watchers.splice(0)) watcher.close();
   for (const pid of children.splice(0)) {
     try { process.kill(pid, "SIGKILL"); } catch { /* already closed */ }
   }
@@ -25,10 +30,12 @@ afterEach(() => {
 describe("headless population process", () => {
   it.each(["claude", "codex"] as const)("runs %s without a terminal and retains its complete private prompt until close", async (tool) => {
     const fixture = agentFixture(`
-      setTimeout(() => {
+      const waiting = setInterval(() => {
+        if (!fs.existsSync('release-initial.txt')) return;
+        clearInterval(waiting);
         fs.writeFileSync('still-readable.txt', fs.readFileSync(pointer, 'utf8'));
-      }, 80);
-      setTimeout(emitSuccess, 180);
+        emitSuccess();
+      }, 10);
     `);
     const prompt = `private prompt: ${"x".repeat(32 * 1024)}`;
     let heartbeat = 0;
@@ -36,18 +43,20 @@ describe("headless population process", () => {
     const run = launchHeadlessSetupPopulation({ ...fixture.options, selectedTools: [tool], prompt });
     void run.catch(() => {});
     try {
-      const observed = await fixture.observation();
+      const observed = await Promise.race([fixture.observation(), run.then(() => { throw new Error("Fixture closed before its prompt was inspected."); })]);
       expect(observed.cwd).toBe(fixture.root);
       expect(observed.prompt).toBe(prompt);
       expect(existsSync(join(fixture.root, observed.pointer))).toBe(true);
       expect(observed.args.join(" ")).not.toContain(prompt);
       expect(observed.args).toContainEqual(expect.stringMatching(/^Read the full setup population prompt from/));
-      if (tool === "codex") expect(observed.args.slice(0, -1)).toEqual(["exec", "--json", "--sandbox", "workspace-write"]);
+      if (tool === "codex") expect(observed.args.slice(0, -1)).toEqual(codexFlags);
       else expect(observed.args).toEqual([
-        "-p", expect.any(String), "--permission-mode", "acceptEdits",
+        "-p", expect.any(String), "--safe-mode", "--no-session-persistence", "--model", "opus", "--effort", "medium",
+        "--system-prompt", MODEL_SYSTEM_PROMPT, "--permission-mode", "acceptEdits",
         "--allowedTools", HEADLESS_CLAUDE_ALLOWED_TOOLS.join(","),
         "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       ]);
+      writeFileSync(join(fixture.root, "release-initial.txt"), "continue");
       await expect(run).resolves.toEqual({ tool, completed: true });
       expect(heartbeat).toBeGreaterThan(0);
       expect(readFileSync(join(fixture.root, "still-readable.txt"), "utf8")).toBe(prompt);
@@ -56,26 +65,32 @@ describe("headless population process", () => {
         detached: process.platform !== "win32",
       }));
       expect(fixture.remainingPrompts()).toEqual([]);
-    } finally { clearInterval(timer); await run.catch(() => {}); }
+    } finally {
+      writeFileSync(join(fixture.root, "release-initial.txt"), "continue");
+      clearInterval(timer);
+      await run.catch(() => {});
+    }
   });
 
   it("retains interactive commands and conditionally supports Codex outside Git", () => {
     expect(buildAgentCommand("codex", "prompt", "interactive")).toEqual({ command: "codex", args: ["prompt"] });
     expect(buildAgentCommand("claude", "prompt", "interactive")).toEqual({ command: "claude", args: ["prompt"] });
     expect(buildAgentCommand("opencode", "prompt", "interactive")).toEqual({ command: "opencode", args: ["run", "prompt"] });
-    expect(buildAgentCommand("cursor", "prompt", "headless")).toBeNull();
+    expect(buildAgentCommand("windsurf", "prompt", "headless")).toBeNull();
+    expect(buildAgentCommand("cursor", "prompt", "interactive")).toBeNull();
     expect(buildAgentCommand("codex", "prompt", "headless", { allowNonGit: true })?.args)
-      .toEqual(["exec", "--json", "--sandbox", "workspace-write", "--skip-git-repo-check", "prompt"]);
+      .toEqual([...codexFlags, "--skip-git-repo-check", "prompt"]);
   });
 
-  it("pre-approves only the read-only mex commands headless Claude population needs", () => {
+  it("pre-approves only the mex commands headless Claude population needs", () => {
     for (const shell of ["Bash", "PowerShell"]) {
-      for (const command of ["mex graph scope", "mex graph get", "mex graph query", "mex impact", "mex logging", "mex log"]) {
+      for (const command of ["mex graph scope", "mex graph get", "mex graph query", "mex wiki query", "mex wiki apply", "mex wiki validate", "mex wiki --help", "mex --help", "mex impact", "mex logging"]) {
         expect(HEADLESS_CLAUDE_ALLOWED_TOOLS).toContain(`${shell}(${command}:*)`);
       }
     }
     for (const rule of HEADLESS_CLAUDE_ALLOWED_TOOLS) {
-      expect(rule).toMatch(/^(Bash|PowerShell)\(mex [a-z]+( [a-z]+)?:\*\)$/);
+      expect(rule).toMatch(/^(Bash|PowerShell)\(mex (--help|[a-z]+( [a-z-]+)?):\*\)$/);
+      expect(rule).not.toContain("link-sections");
       expect(rule).not.toMatch(/refresh|rebuild|setup|sync|member|relay|inbox|git/);
     }
   });
@@ -282,7 +297,8 @@ describe("headless population process", () => {
       selectedTools: ["cursor", "claude", "codex", "opencode"],
       __internal: { ...fixture.options.__internal, isAvailable: available },
     })).resolves.toEqual({ tool: "codex", completed: true });
-    expect(available.mock.calls).toEqual([["claude"], ["codex"]]);
+    // Cursor's documented command is `agent`; every selected background agent is tried in order.
+    expect(available.mock.calls).toEqual([["agent"], ["claude"], ["codex"]]);
     expect(fixture.spawn).toHaveBeenCalledTimes(1);
   });
 
@@ -319,8 +335,10 @@ describe("headless population process", () => {
   it("reports a launch failure instead of manual population", async () => {
     const fixture = agentFixture("");
     const onActivity = vi.fn();
+    // Node's own spawn fails before the child starts on every platform. On
+    // Windows cross-spawn runs a missing file through cmd.exe, which starts.
     const missingSpawn = ((_command: string, args: string[], options: object) =>
-      crossSpawn(join(fixture.root, "does-not-exist"), args, options)) as unknown as typeof crossSpawn;
+      spawn(join(fixture.root, "does-not-exist"), args, options)) as unknown as typeof crossSpawn;
     await expect(launchHeadlessSetupPopulation({
       ...fixture.options,
       onActivity,
@@ -413,6 +431,60 @@ describe("headless population process", () => {
     expect(String(error)).not.toContain(fixture.root);
     expect(fixture.spawn).not.toHaveBeenCalled();
   });
+
+  it.each([
+    ["claude", { type: "result", subtype: "error_during_execution", is_error: true, result: "Claude AI usage limit reached|1760000000" }],
+    ["codex", { type: "error", message: "You've hit your usage limit. Try again later." }],
+  ] as const)("reports a %s usage limit as its own category, not as a failed run", async (tool, event) => {
+    const fixture = agentFixture(`
+      process.stdout.write('{"type":"system","subtype":"init"}\\n' + 'reading rate limit middleware code '.repeat(10) + '\\n');
+      process.stdout.write(${JSON.stringify(JSON.stringify(event) + "\n")});
+      process.exitCode = 1;
+    `);
+    const error = await launchHeadlessSetupPopulation({ ...fixture.options, selectedTools: [tool] }).catch((error: unknown) => error);
+    expect(error).toMatchObject({ category: "usage_limit", message: expect.stringContaining("usage limit") });
+  });
+
+  it("does not take agent text that mentions limits for a usage limit", async () => {
+    const fixture = agentFixture(`
+      process.stdout.write(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: 'the rate limit middleware has a usage limit option' } }) + '\\n');
+      process.exitCode = 2;
+    `);
+    const error = await launchHeadlessSetupPopulation(fixture.options).catch((error: unknown) => error);
+    expect(error).toMatchObject({ category: "failed" });
+  });
+
+  it("reports the token usage the agent recorded, once, when it closes", async () => {
+    const fixture = agentFixture(`
+      process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1200, cached_input_tokens: 800, output_tokens: 90 } }) + '\\n');
+    `);
+    const usage = vi.fn();
+    await expect(launchHeadlessSetupPopulation({ ...fixture.options, onUsage: usage })).resolves.toEqual({ tool: "codex", completed: true });
+    expect(usage).toHaveBeenCalledExactlyOnceWith({ inputTokens: 1200, cachedInputTokens: 800, outputTokens: 90 });
+  });
+});
+
+describe("usage limits across process streams", () => {
+  it.each(["assistant", "stderr"])("pauses on %s when the session did not finish cleanly", async (stream) => {
+    const event = { type: "assistant", error: "rate_limit", message: { content: [{ type: "text", text: "You've hit your limit ? resets 5:30pm (Asia/Kolkata)" }] } };
+    const body = stream === "assistant"
+      ? `emitSuccess(); process.stdout.write(${JSON.stringify(JSON.stringify(event))});`
+      : `process.stderr.write('x'.repeat(20000)); process.stderr.write("You've hit your limit ? resets 5:30pm (Asia/Kolkata)"); process.exitCode = 1;`;
+    const fixture = agentFixture(body);
+    await expect(launchHeadlessSetupPopulation({ ...fixture.options, selectedTools: ["claude"] })).rejects.toMatchObject({
+      category: "usage_limit", resetTime: "5:30pm (Asia/Kolkata)", message: expect.stringContaining("finished work is kept"),
+    });
+  });
+
+  it("treats a limit notice on stderr as advisory when the session finished cleanly", async () => {
+    const fixture = agentFixture(`emitSuccess(); process.stderr.write("You've hit your limit ? resets 5:30pm (Asia/Kolkata)");`);
+    await expect(launchHeadlessSetupPopulation({ ...fixture.options, selectedTools: ["claude"] })).resolves.toMatchObject({ completed: true });
+  });
+});
+
+it("does not classify stderr about a rate limit middleware failure as account quota", async () => {
+  const fixture = agentFixture(`process.stderr.write('Failed reading rate limit middleware: file not found'); process.exitCode = 2;`);
+  await expect(launchHeadlessSetupPopulation(fixture.options)).rejects.toMatchObject({ category: "failed" });
 });
 
 function agentFixture(body: string) {
@@ -453,8 +525,21 @@ function agentFixture(body: string) {
   return {
     root, options, spawn,
     observation: async (): Promise<{ args: string[]; cwd: string; prompt: string; pointer: string }> => {
-      await waitFor(() => existsSync(join(root, "observation.json")));
-      return JSON.parse(readFileSync(join(root, "observation.json"), "utf8"));
+      // The child atomically publishes this acknowledgement. Keep its lifetime
+      // under the test's existing timeout, rather than racing cold Windows
+      // startup against an unrelated 5-second poll and fixed child lifetime.
+      return new Promise((resolve, reject) => {
+        const inspect = () => {
+          if (!existsSync(join(root, "observation.json"))) return;
+          watcher.close();
+          try { resolve(JSON.parse(readFileSync(join(root, "observation.json"), "utf8"))); }
+          catch (error) { reject(error); }
+        };
+        const watcher = watch(root, inspect);
+        watchers.push(watcher);
+        watcher.once("error", reject);
+        inspect();
+      });
     },
     remainingPrompts: () => readdirSync(join(root, ".mex/local")),
   };

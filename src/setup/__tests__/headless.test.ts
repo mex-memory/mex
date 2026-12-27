@@ -1,3 +1,4 @@
+import { currentGraphPath } from "../../graph/storage.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -8,11 +9,15 @@ import * as population from "../headless-population.js";
 import { runSetup } from "../index.js";
 import { MEX_ANCHOR_START } from "../anchor.js";
 import { loadConfiguredAiTools, loadConfiguredSetupMode, hasConfiguredAiTools } from "../../config.js";
+import * as config from "../../config.js";
+import { SetupError } from "../errors.js";
+import * as phases from "../phases.js";
 
 const roots: string[] = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
     try { rmSync(root, { recursive: true, force: true }); }
     catch { /* Windows can hold a sqlite handle briefly. */ }
@@ -60,7 +65,74 @@ describe("headless setup status", () => {
 });
 
 describe("headless setup run", () => {
+  it("starts background sessions before graph completion and preserves the graph failure for recovery", async () => {
+    const root = gitRepo();
+    for (let index = 0; index < 8; index += 1) writeFileSync(join(root, "src", `feature${index}.ts`), `export const feature${index} = true;\n`);
+    let fail!: (error: Error) => void;
+    const graph = new Promise<void>((_resolve, reject) => { fail = reject; });
+    vi.spyOn(phases, "buildSetupGraph").mockImplementation(() => graph);
+    const launch = vi.fn(async (input: population.HeadlessPopulationOptions) => {
+      const batch = /(?:- Batch file: |JSON array in `)(\.mex\/local\/setup-ops\/[^`\s]+\.json)/u.exec(input.prompt)![1]!;
+      if (batch.endsWith("shared.json")) writePopulatedScaffold(join(root, ".mex"));
+      mkdirSync(join(root, ".mex/local/setup-ops"), { recursive: true });
+      writeFileSync(join(root, batch), "[]");
+      return { tool: "codex" as const, completed: true };
+    });
+    const apply = vi.fn();
+    const pending = runHeadlessSetup({ projectRoot: root, tools: [], perSubsystem: {
+      env: { MEX_SETUP_PER_SUBSYSTEM: "force" }, launch, freeMemory: () => 64 * 1024 ** 3,
+      trackSource: false, applier: { apply, close: async () => ({ changed: false }) },
+    } }).catch((error: unknown) => error);
+    await vi.waitFor(() => expect(launch.mock.calls.length).toBeGreaterThanOrEqual(2), { timeout: 10_000 });
+    expect(apply).not.toHaveBeenCalled();
+    fail(new Error("Graph worker failed; rerun mex setup"));
+    expect(await pending).toMatchObject({ message: "Graph worker failed; rerun mex setup" });
+    const stored = JSON.parse(readFileSync(join(root, ".mex/local/setup-plan.json"), "utf8"));
+    expect(stored.graph).toMatchObject({ outcome: "failed", startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number) });
+  });
+  it("returns an actionable expected error for malformed config without replacing it", async () => {
+    const root = fixture();
+    mkdirSync(join(root, ".mex"));
+    writeFileSync(join(root, ".mex/config.json"), "{broken");
+    await expect(runHeadlessSetup({ projectRoot: root, mode: "agent-memory", tools: [] })).rejects.toMatchObject({
+      userMessage: "Existing .mex/config.json is not a valid JSON object. Fix it before rerunning setup.",
+    });
+    expect(readFileSync(join(root, ".mex/config.json"), "utf8")).toBe("{broken");
+  });
+
+  it("identifies official skill conflicts without replacing user-owned files", async () => {
+    const root = fixture();
+    const skill = join(root, ".agents/skills/mex-statechart");
+    mkdirSync(skill, { recursive: true });
+    writeFileSync(join(skill, "SKILL.md"), "User-owned skill");
+    await expect(runHeadlessSetup({ projectRoot: root, mode: "agent-memory", tools: ["codex"] })).rejects.toMatchObject({
+      userMessage: expect.stringContaining("Check .agents/skills/mex-statechart"),
+    });
+    expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe("User-owned skill");
+  });
+
+  it("explains a config write failure without leaking raw filesystem diagnostics", async () => {
+    const root = fixture();
+    const cause = Object.assign(new Error("private path /secret/config"), { code: "ENOSPC" });
+    vi.spyOn(config, "saveAiTools").mockImplementation(() => { throw cause; });
+    const error = await runHeadlessSetup({ projectRoot: root, mode: "agent-memory", tools: [] }).catch((error: unknown) => error);
+    expect(error).toBeInstanceOf(SetupError);
+    expect(error).toMatchObject({ cause, message: cause.message });
+    expect((error as SetupError).userMessage).toContain("Could not save the AI tool selection in .mex/config.json.");
+    expect((error as SetupError).userMessage).toContain("Free disk space");
+    expect((error as SetupError).userMessage).not.toMatch(/private|secret/);
+  });
+
+  it("preserves the existing persistence check as an expected error", async () => {
+    const root = fixture();
+    vi.spyOn(config, "readScaffoldId").mockReturnValue(undefined);
+    await expect(runHeadlessSetup({ projectRoot: root, mode: "agent-memory", tools: [] })).rejects.toMatchObject({
+      userMessage: "Could not persist .mex/config.json. Fix its permissions or contents and rerun setup.",
+    });
+  });
+
   it("delivers the real manual prompt and integration guidance before a population failure", async () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
     const root = fixture();
     const authoredRules = `My existing agent rules.\n${MEX_ANCHOR_START}\n`;
     writeFileSync(join(root, ".cursorrules"), authoredRules);
@@ -84,8 +156,10 @@ describe("headless setup run", () => {
     const result = await runHeadlessSetup({ projectRoot: root, tools: [], confirmPopulation: true,
       onProgress: ({ step }) => steps.push(step) });
     expect(result).toMatchObject({ mode: "code-repo", stage: "needs_population", ready: false });
-    expect(existsSync(join(root, ".mex", "graph.db"))).toBe(true);
-    expect(existsSync(join(root, ".mex", "wiki.db"))).toBe(false);
+    expect(existsSync(currentGraphPath(root))).toBe(true);
+    // A provisional index keeps the paused Wiki readable, never `migration_required` (#268).
+    const { createRepositoryWikiPort } = await import("../../wiki/application-adapter.js");
+    expect((await createRepositoryWikiPort(root).inspectIndex()).state).toBe("fresh");
     expect(steps).toContain("graph");
     expect(() => execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, stdio: "ignore" })).toThrow();
   });
@@ -180,6 +254,7 @@ describe("headless setup run", () => {
   });
 
   it("writes the same scaffold files as CLI setup and pauses at population", async () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
     const root = fixture();
     const result = await runHeadlessSetup({
       projectRoot: root,
@@ -196,6 +271,20 @@ describe("headless setup run", () => {
     expect(existsSync(join(root, ".mex", "HEARTBEAT.md"))).toBe(true);
     expect(existsSync(join(root, ".cursorrules"))).toBe(true);
   });
+});
+
+it("finalizes authored single-session work with a warning instead of repeating population", async () => {
+  const root = fixture();
+  const first = await runHeadlessSetup({ projectRoot: root, mode: "agent-memory", tools: [], populate: async () => {
+    writePopulatedScaffold(join(root, ".mex"));
+    throw new population.HeadlessPopulationError("usage_limit", "claude", "5:30pm (Asia/Kolkata)");
+  } });
+  expect(first).toMatchObject({ ready: false, stage: "needs_population" });
+  expect(first.message).toContain("5:30pm (Asia/Kolkata)");
+  expect(inspectSetupStatus(root).stage).toBe("needs_population");
+  const launch = vi.fn(async () => ({ tool: "claude" as const, completed: true }));
+  expect(await runHeadlessSetup({ projectRoot: root, tools: [], populate: launch })).toMatchObject({ ready: true, message: expect.stringContaining("project patterns") });
+  expect(launch).not.toHaveBeenCalled();
 });
 
 function fixture(): string {

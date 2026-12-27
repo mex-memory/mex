@@ -23,40 +23,6 @@ export {
 } from "./grammars.js";
 export { getExtractor, EXTRACTORS } from "./languages/index.js";
 export { canonicalNodeIdentity, generateNodeId } from "./node-id.js";
-export {
-  buildTypeScriptExtraction,
-  canonicalCompilerIdentity,
-  captureLocations,
-  CompilerIncrementalFallback,
-  declaresGlobals,
-  discoverTypeScriptProjects,
-  generateCanonicalCompilerNodeId,
-  locationFile,
-  normalizedCompilerTokens,
-  TYPESCRIPT_COMPILER_EXTRACTOR_VERSION,
-  TYPESCRIPT_COMPILER_VERSION,
-} from "./compiler.js";
-export type {
-  CompilerDiagnosticSummary,
-  CompilerExtractedNode,
-  CompilerExtractionOptions,
-  CompilerFileCapture,
-  CompilerIncrementalInput,
-  CompilerExtractionResult,
-  CompilerFileExtraction,
-  CompilerImportBinding,
-  CompilerNodeKind,
-  CompilerParseStatus,
-  CompilerReference,
-  CompilerReferenceKind,
-  CompilerResolutionStatus,
-  CompilerSemanticInput,
-  CompilerSourceHealth,
-  CompilerSourceLanguage,
-  CompilerStagedInput,
-  DiscoveredTypeScriptProject,
-} from "./compiler.js";
-
 /** What one file's extraction yields, before the engine resolves/persists it. */
 export interface FileExtraction {
   language: Language;
@@ -83,6 +49,10 @@ export function extractFile(
 ): FileExtraction | null {
   const extractor = getExtractor(language);
   if (!extractor) return null;
+  // Tree-sitter's Python grammar can classify CRLF continuations differently.
+  // Parse a checkout-neutral buffer; freshness still hashes the captured bytes
+  // and line/column locations remain valid in the original source.
+  source = source.replace(/\r\n/gu, "\n");
   const tree = parse(source, language);
   if (!tree) return null;
   try {
@@ -152,6 +122,7 @@ export function normalizedAstTokens(
   source: string,
   ranges: ReadonlyArray<{ id: string; startLine: number; endLine: number }>,
 ): Map<string, string[]> {
+  source = source.replace(/\r\n/gu, "\n");
   const tree = parse(source, detectLanguage(filePath));
   if (!tree) return new Map();
   try {

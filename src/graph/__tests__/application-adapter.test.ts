@@ -1,17 +1,20 @@
+import { currentGraphPath } from "../storage.js";
 import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MexPortError } from "../../team/contracts/shared.js";
 import {
   createRepositoryGraphPort,
   type RepositoryGraphGroundingSnapshot,
+  type RepositoryGraphSynthesisReader,
   type GraphSearchBundleResult,
 } from "../application-adapter.js";
 import { openSqlite } from "../db/sqlite.js";
@@ -21,6 +24,10 @@ import { loadFreshGraphReadSession } from "../read-session.js";
 import { GraphMaintenanceError } from "../maintenance.js";
 
 const roots: string[] = [];
+
+// These fixtures edit the v4 tables directly.
+beforeEach(() => vi.stubEnv("MEX_GRAPH_STORAGE", "v4"));
+afterEach(() => vi.unstubAllEnvs());
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -46,7 +53,7 @@ function git(root: string, ...args: string[]): void {
   });
 }
 
-async function fixture(): Promise<{
+async function fixture(configure?: (root: string) => void): Promise<{
   root: string;
   port: ReturnType<typeof createRepositoryGraphPort>;
 }> {
@@ -75,6 +82,7 @@ async function fixture(): Promise<{
     "}",
     "",
   ].join("\n"));
+  configure?.(root);
   git(root, "init", "-q", "-b", "main");
   git(root, "config", "user.name", "Adapter Test");
   git(root, "config", "user.email", "adapter@example.invalid");
@@ -90,7 +98,131 @@ function expectPortCode(error: unknown, code: string): void {
   expect((error as MexPortError).problem.code).toBe(code);
 }
 
+describe("RepositoryGraphPort grounding evidence", () => {
+  it("keeps scoped excluded and unsupported groundings missing while resolving indexed sources", async () => {
+    const { port } = await fixture(root => {
+      source(root, ".mex/config.json", JSON.stringify({ graph: { ignore: ["scripts/**"] } }));
+      for (const path of ["build/build.ts", "scripts/task.ts", "notes.txt", ".hidden/source.ts"]) {
+        source(root, path, "export function excluded() { return 1; }\n");
+      }
+    });
+    const excluded = ["build/build.ts", "scripts/task.ts", "notes.txt", ".hidden/source.ts"];
+    for (const sourceScope of [new Set([...excluded, "src/service.ts"]), new Set<string>()]) {
+      await port.withFreshGroundingSnapshot(snapshot => {
+        for (const path of excluded) {
+          snapshot.verifySource!(path);
+          expect(snapshot.declarationsInFile(path)).toBeNull();
+        }
+        snapshot.verifySource!("src/service.ts");
+        expect(snapshot.declarationsInFile("src/service.ts")?.some(node => node.name === "serviceTarget")).toBe(true);
+      }, { sourceScope });
+    }
+  });
+
+  it.each(["new", "changed"])("refuses a %s eligible source in the scoped proof", async kind => {
+    const { root, port } = await fixture();
+    const path = kind === "new" ? "src/new-file.ts" : "src/service.ts";
+    source(root, path, "export function changed() { return 42; }\n");
+    for (const sourceScope of [new Set([path]), new Set<string>()]) {
+      await expect(port.withFreshGroundingSnapshot(snapshot => {
+        snapshot.verifySource!(path);
+      }, { sourceScope })).rejects.toSatisfy(error => {
+        expectPortCode(error, "INDEX_STALE");
+        return true;
+      });
+    }
+  });
+
+  it("explains a layout-only edit through a fresh snapshot, grammars loaded", async () => {
+    const { root, port } = await fixture();
+    const { createGraphEngine } = await import("../engine-impl.js");
+    const engine = createGraphEngine({ rootDir: root });
+    const id = engine.searchNodes("serviceTarget").find((node) => node.name === "serviceTarget")!.id;
+    engine.close();
+    const committed = await port.withFreshGroundingSnapshot((snapshot) => {
+      const node = snapshot.getNode(id)!;
+      snapshot.rememberBody(id, node.bodyHash!);
+      return { bodyHash: node.bodyHash! };
+    });
+
+    source(root, "src/service.ts", readFileSync(join(root, "src/service.ts"), "utf8")
+      .replace("  const doubled = input * 2;", "  // doubled first\n  const doubled = input * 2")
+      .replace("const adjusted = doubled + 7;", "const adjusted = doubled + 7"));
+    git(root, "commit", "-qam", "format");
+    await port.refresh();
+
+    const evidence = await port.withFreshGroundingSnapshot((snapshot) => snapshot.explainChange(committed, id));
+    expect(evidence).toMatchObject({ commentOnly: false, layoutOnly: true });
+    expect(evidence?.oldBody).toContain("input * 2;");
+  });
+});
+
 describe("RepositoryGraphPort", () => {
+  it("counts previously omitted node fields before materializing synthesis evidence", async () => {
+    const { root, port } = await fixture();
+    const id = (await port.searchNodes({ query: "serviceTarget", limit: 1 })).items[0]!.ref.symbolId;
+    const db = openSqlite(currentGraphPath(root));
+    // Construct the oversized persisted value inside SQLite, without retaining
+    // a 34 MiB JavaScript test string on the constrained runner.
+    const updated = db.prepare("UPDATE nodes SET identity_key = identity_key || hex(zeroblob(?)) WHERE id = ?")
+      .run(17 * 1024 * 1024, id);
+    expect(updated.changes).toBe(1);
+    const measured = db.prepare("SELECT length(CAST(identity_key AS BLOB)) AS bytes, instr(identity_key, char(0)) AS nul FROM nodes WHERE id = ?")
+      .get(id) as { bytes: number; nul: number };
+    expect(measured.bytes).toBeGreaterThan(32 * 1024 * 1024);
+    expect(measured.nul).toBeGreaterThan(0);
+    db.close();
+    let entered = false;
+    await expect(port.withFreshSynthesisSnapshot(() => { entered = true; })).rejects.toSatisfy(error => {
+      expectPortCode(error, "VALIDATION_FAILED");
+      expect((error as MexPortError).problem.detail).toContain("bounded synthesis evidence limit");
+      return true;
+    });
+    expect(entered).toBe(false);
+  }, 30_000);
+
+  it("binds synthesis structure and source to one fresh revocable read", async () => {
+    const { root, port } = await fixture();
+    const dbPath = currentGraphPath(root);
+    const before = readFileSync(dbPath);
+    let escaped: RepositoryGraphSynthesisReader | undefined;
+    const result = await port.withFreshSynthesisSnapshot(snapshot => {
+      escaped = snapshot.codeGraph;
+      const nodes = snapshot.codeGraph.nodesInFile("src/service.ts");
+      const target = nodes.find(node => snapshot.codeGraph.describeNode(node.id)?.name === "serviceTarget")!;
+      expect(snapshot.graph.getNode(target.id)?.id).toBe(target.id);
+      return { files: snapshot.codeGraph.listFiles(), source: snapshot.codeGraph.readFileLines("src/service.ts").join("\n") };
+    });
+    expect(result.files).toContainEqual({ path: "src/service.ts" });
+    expect(result.source).toBe(readFileSync(join(root, "src/service.ts"), "utf8"));
+    expect(readFileSync(dbPath)).toEqual(before);
+    expect(() => escaped!.listFiles()).toThrowError(MexPortError);
+    source(root, "src/service.ts", `${result.source}\nexport const changed = 1;\n`);
+    let entered = false;
+    await expect(port.withFreshSynthesisSnapshot(() => { entered = true; })).rejects.toBeInstanceOf(MexPortError);
+    expect(entered).toBe(false);
+  }, 30_000);
+
+  it("discards a synthesis publication when final graph freshness fails", async () => {
+    const { root } = await fixture();
+    const port = createRepositoryGraphPort(root, {
+      __internal: { loadFresh: async (...args) => {
+        const loaded = await loadFreshGraphReadSession(...args);
+        if (!loaded.session) return loaded;
+        return { ...loaded, session: { ...loaded.session, revalidateFreshness: async () => ({
+          valid: false, code: "GRAPH_INDEX_READER_SNAPSHOT_CHANGED", message: "injected final race", graphStatus: loaded.graphStatus,
+        }) } };
+      } },
+    });
+    let committed = false;
+    let discarded = false;
+    await expect(port.withFreshSynthesisPublication(snapshot => {
+      expect(snapshot.codeGraph.readFileLines("src/service.ts")[0]).toContain("serviceTarget");
+      return { preflight() {}, commit() { committed = true; }, discard() { discarded = true; } };
+    })).rejects.toSatisfy(error => { expectPortCode(error, "OPERATION_INTERRUPTED"); return true; });
+    expect({ committed, discarded }).toEqual({ committed: false, discarded: true });
+  }, 30_000);
+
   it.each([undefined, "process"] as const)("forwards maintenance authority with execution mode %s", async (candidateExecution) => {
     const root = temporaryRoot();
     const refresh = vi.fn(async () => { throw new Error("injected stop"); });
@@ -359,7 +491,7 @@ describe("RepositoryGraphPort", () => {
   it("resolves symbol and file grounding without leaking persisted rows", async () => {
     const { root, port } = await fixture();
     const target = (await port.searchNodes({ query: "serviceTarget", limit: 1 })).items[0]!;
-    const db = openSqlite(join(root, ".mex", "graph.db"), { readOnly: true, immutable: true });
+    const db = openSqlite(currentGraphPath(root), { readOnly: true, immutable: true });
     const current = new FingerprintStore(db).get(target.ref.symbolId);
     db.close();
     expect(current).not.toBeNull();
@@ -713,7 +845,7 @@ describe("RepositoryGraphPort", () => {
   it("fails closed on out-of-range confidence and unknown relation provenance", async () => {
     const { root, port } = await fixture();
     const target = (await port.searchNodes({ query: "serviceTarget", limit: 1 })).items[0]!;
-    const dbPath = join(root, ".mex", "graph.db");
+    const dbPath = currentGraphPath(root);
     const updateRelation = (confidence: number, provenance: string) => {
       const db = openSqlite(dbPath);
       try {

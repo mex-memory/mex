@@ -21,7 +21,7 @@ describe("startHubNodeServer", () => {
     }
   });
 
-  it("binds only IPv4 loopback and closes cleanly", async () => {
+  it("A9 B8 binds only IPv4 loopback and closes cleanly", async () => {
     const app = new Hono().get("/", (context) => context.text("ready"));
     const server = await startHubNodeServer({ app });
     try {

@@ -1,3 +1,4 @@
+import { RepositoryInventory } from "./repository.js";
 import { readFileSync, realpathSync } from "node:fs";
 import { resolve, relative } from "node:path";
 import { globSync } from "glob";
@@ -57,6 +58,9 @@ export const DEFAULT_SCAFFOLD_PATTERNS = [
   "SYNC.md",
 ] as const;
 
+/** A `<!-- mex:entity -->` block that declares code links, which the frontmatter readers do not see. */
+const ENTITY_BLOCK_GROUNDING = /<!--\s*mex:entity[^]*?grounds_to/;
+
 export interface RunDriftCheckOpts {
   verbose?: boolean;
   /** Override the glob patterns used to discover scaffold files (relative to
@@ -66,6 +70,8 @@ export interface RunDriftCheckOpts {
   groundingRuntimeLoader?: (config: MexConfig) => Promise<GroundingRuntime | null>;
   /** Receive optional grounding/freshness warnings without writing to stderr. */
   graphWarning?: (message: string) => void;
+  /** False skips the file-age checks (`mex check --legacy`). */
+  ageChecks?: boolean;
 }
 
 /** Internal report used by graph-aware CLI surfaces; not re-exported at package root. */
@@ -121,7 +127,8 @@ export async function runDriftCheckWithGraphStatus(
   const hasGroundings = scaffoldFiles.some((filePath) => {
     let content: string;
     try { content = readFileSync(filePath, "utf-8"); } catch { return false; }
-    return extractGroundings(content).length > 0 || findMexAnchors(content).length > 0;
+    return extractGroundings(content).length > 0 || findMexAnchors(content).length > 0
+      || ENTITY_BLOCK_GROUNDING.test(content);
   });
   const needsGroundingMigration = !hasGroundings && scaffoldFiles.some(isPopulatedGroundingCandidate);
   const groundingRelevant = hasGroundings || needsGroundingMigration;
@@ -132,8 +139,11 @@ export async function runDriftCheckWithGraphStatus(
   // refresh, so the score could not move for the very edit it exists to catch.
   // The runtime now checks unchanged files against the snapshot, re-derives
   // nodes in edited files exactly or reports them GROUNDING_UNVERIFIED, and
-  // never reconciles. Every other non-fresh reason still skips grounding.
+  // never reconciles. A snapshot with incompletely parsed files is checked the
+  // same way: groundings in fully parsed files are exact, the rest unverified.
+  // Every other non-fresh reason still skips grounding.
   let sourceDriftGrounding = false;
+  let parseDegradedGrounding = false;
   try {
     try {
       const loadRuntime = opts.groundingRuntimeLoader ? false : groundingRelevant;
@@ -145,7 +155,8 @@ export async function runDriftCheckWithGraphStatus(
       sourceDriftGrounding = !usesInjectedGroundingRuntime
         && groundingRuntime !== null
         && loaded.sourceDrift === true
-        && graphStatus.status === "stale";
+        && (graphStatus.status === "stale" || graphStatus.status === "degraded");
+      parseDegradedGrounding = sourceDriftGrounding && loaded.parseDegraded === true;
 
       if (usesInjectedGroundingRuntime) {
         // Preserve the historical injection seam while still inspecting graph
@@ -169,7 +180,7 @@ export async function runDriftCheckWithGraphStatus(
 
       if (!usesInjectedGroundingRuntime && groundingRelevant && graphStatus.status !== "fresh") {
         warnGraph(
-          graphFreshnessWarning(graphStatus, groundingRelevant, needsGroundingMigration, sourceDriftGrounding),
+          graphFreshnessWarning(graphStatus, groundingRelevant, needsGroundingMigration, sourceDriftGrounding, parseDegradedGrounding),
         );
       } else if (groundingRelevant && !groundingRuntime && !graphUpgradeNudgeShown) {
         graphUpgradeNudgeShown = true;
@@ -218,7 +229,7 @@ export async function runDriftCheckWithGraphStatus(
 
       // Staleness check. Template-owned files are skipped, and the commit
       // signal counts only commits to what this file describes (#237).
-      const stalenessIssues = isTemplateOwnedScaffoldFile(toPosix(relative(scaffoldRoot, filePath)))
+      const stalenessIssues = opts.ageChecks === false || isTemplateOwnedScaffoldFile(toPosix(relative(scaffoldRoot, filePath)))
         ? []
         : await checkStaleness(
           source,
@@ -262,11 +273,12 @@ export async function runDriftCheckWithGraphStatus(
       }
     }
 
-    // A guard that saw the graph change mid-check marks the status degraded,
-    // so a source-drift batch is published only while it is still `stale`.
+    // A guard that saw the graph change mid-check records that diagnostic, so a
+    // partial batch is published only while the bound snapshot stayed valid.
     if (usesInjectedGroundingRuntime
       || graphStatus?.status === "fresh"
-      || (sourceDriftGrounding && graphStatus?.status === "stale")) {
+      || (sourceDriftGrounding
+        && !graphStatus?.diagnostics.some((entry) => entry.code === "GRAPH_INDEX_READER_DATABASE_CHANGED"))) {
       allIssues.push(...pendingGroundingIssues);
       checkerIssueCounts.push(...pendingGroundingIssueCounts);
     }
@@ -294,15 +306,16 @@ export async function runDriftCheckWithGraphStatus(
     const pathClaims = allClaims.filter(
       (c) => c.kind !== "path" || !declaredPackages.has(c.value)
     );
-    const pathIssues = checkPaths(pathClaims, projectRoot, scaffoldRoot);
+    const repository = new RepositoryInventory(projectRoot);
+    const pathIssues = checkPaths(pathClaims, projectRoot, scaffoldRoot, repository);
     allIssues.push(...pathIssues);
     checkerIssueCounts.push(["paths", pathIssues.length]);
 
-    const commandIssues = checkCommands(allClaims, projectRoot);
+    const commandIssues = checkCommands(allClaims, projectRoot, repository);
     allIssues.push(...commandIssues);
     checkerIssueCounts.push(["commands", commandIssues.length]);
 
-    const dependencyIssues = checkDependencies(allClaims, projectRoot);
+    const dependencyIssues = checkDependencies(allClaims, projectRoot, repository);
     allIssues.push(...dependencyIssues);
     checkerIssueCounts.push(["dependencies", dependencyIssues.length]);
 
@@ -367,12 +380,17 @@ function graphFreshnessWarning(
   groundingRelevant: boolean,
   needsGroundingMigration: boolean,
   sourceDriftGrounding = false,
+  parseDegradedGrounding = false,
 ): string {
   const groundingNote = !groundingRelevant
     ? ""
-    : sourceDriftGrounding
-      ? "; groundings in changed source files were re-read or marked unverified"
-      : "; grounding checks skipped";
+    : !sourceDriftGrounding
+      ? "; grounding checks skipped"
+      : !parseDegradedGrounding
+        ? "; groundings in changed source files were re-read or marked unverified"
+        : status.changes.total > 0
+          ? "; groundings in changed or incompletely parsed source files were re-read or marked unverified"
+          : "; groundings in incompletely parsed source files were marked unverified";
   const command = graphRemediationCommand(status);
   const primary = status.diagnostics.find((entry) =>
     entry.code === "GRAPH_INDEX_READER_DATABASE_CHANGED"

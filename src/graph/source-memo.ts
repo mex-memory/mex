@@ -1,5 +1,5 @@
 import fs, { type Stats } from "node:fs";
-import { resolve } from "node:path";
+import { isAbsolute, relative, resolve } from "node:path";
 
 /**
  * Source bytes one maintenance operation has already read, by file identity.
@@ -19,6 +19,7 @@ let active: Map<string, string> | null = null;
 /** Bytes held, bounded so a large corpus falls back to reading from disk. */
 let heldBytes = 0;
 let spooledBytes = 0;
+let spoolBudgetActive = false;
 const MAX_HELD_BYTES = 64 * 1024 * 1024;
 
 type Identity = Pick<Stats, "dev" | "ino" | "size" | "mtimeMs" | "ctimeMs">;
@@ -43,13 +44,26 @@ export async function withSourceMemo<T>(run: () => Promise<T>): Promise<T> {
   if (active) return run();
   active = new Map();
   heldBytes = 0;
-  spooledBytes = 0;
+  if (!spoolBudgetActive) spooledBytes = 0;
   try {
     return await run();
   } finally {
     active = null;
     digests = null;
     walks = null;
+  }
+}
+
+/** Give an isolated worker the bounded source spool without memoizing live reads. */
+export async function withSourceSpoolBudget<T>(run: () => Promise<T>): Promise<T> {
+  if (active || spoolBudgetActive) return run();
+  spoolBudgetActive = true;
+  spooledBytes = 0;
+  try {
+    return await run();
+  } finally {
+    spoolBudgetActive = false;
+    spooledBytes = 0;
   }
 }
 
@@ -62,10 +76,10 @@ export function recallSource(path: string, stat: Identity): string | undefined {
  * Reserve room for staged bytes the source spool keeps in memory during a
  * maintenance operation, on a budget of its own. They are mostly the very
  * strings the memo holds, so the two budgets bound one working set. False
- * outside an operation or past the budget; the spool then writes to disk.
+ * outside a maintenance/worker scope or past the budget; the spool then writes to disk.
  */
 export function reserveHeldBytes(bytes: number): boolean {
-  if (!active || spooledBytes + bytes > MAX_HELD_BYTES) return false;
+  if ((!active && !spoolBudgetActive) || spooledBytes + bytes > MAX_HELD_BYTES) return false;
   spooledBytes += bytes;
   return true;
 }
@@ -103,6 +117,44 @@ export function rememberDigest(path: string, stat: Identity, digest: string): vo
  * directories all keep their identity would list the same paths again.
  */
 let walks: Map<string, { paths: string[]; directories: Map<string, string> }> | null = null;
+const MAX_OBSERVED_DIRECTORIES = 8192;
+const MAX_OBSERVED_PATHS = 20_000;
+
+interface RecordedWalk { key: string; paths: string[]; directories: Array<[string, string]> }
+
+/** Native maintenance can persist the unfiltered walks in its audited snapshot. */
+export function graphWalkObservations(root: string): RecordedWalk[] {
+  return [...walks ?? []].flatMap(([key, walk]) => {
+    if (!walkBelongsTo(root, key) || walk.paths.length > MAX_OBSERVED_PATHS || walk.directories.size > MAX_OBSERVED_DIRECTORIES) return [];
+    const record = { key, paths: walk.paths, directories: [...walk.directories] };
+    return reusableWalk(root, record) ? [record] : [];
+  });
+}
+
+/** A restored walk still rechecks every directory before admitting its paths. */
+export function restoreGraphWalkObservations(root: string, records: RecordedWalk[]): void {
+  for (const record of records.slice(0, 4)) {
+    if (reusableWalk(root, record)) rememberWalk(record.key, record.paths, new Map(record.directories));
+  }
+}
+
+function walkBelongsTo(root: string, key: string): boolean {
+  const [, options] = JSON.parse(key) as [unknown, { cwd?: unknown }];
+  return options.cwd === root;
+}
+
+function reusableWalk(root: string, record: RecordedWalk): boolean {
+  if (!walkBelongsTo(root, record.key) || record.paths.length > MAX_OBSERVED_PATHS
+    || record.directories.length > MAX_OBSERVED_DIRECTORIES || !record.directories.some(([dir]) => dir === root)) return false;
+  if (record.paths.some(path => isAbsolute(path) || path.split("/").some(part => !part || part === "." || part === ".."))) return false;
+  return record.directories.every(([dir, identity]) => {
+    const path = relative(root, dir);
+    if (isAbsolute(path) || path.split(/[\\/]/, 1)[0] === "..") return false;
+    const [changeTime] = identity.split(":").slice(-1);
+    // A coarse timestamp cannot disprove two edits in one filesystem tick.
+    return /^-?\d+$/u.test(changeTime ?? "") && BigInt(changeTime!) % 1_000_000n !== 0n;
+  });
+}
 
 /** The `fs` for one corpus walk that records the directories it lists, or null outside an operation. */
 export function recordingWalkFs(directories: Map<string, string>): typeof fs | null {
@@ -138,8 +190,8 @@ export function rememberWalk(key: string, paths: readonly string[], directories:
 
 function identityOf(path: string): string | null {
   try {
-    const stat = fs.lstatSync(path);
-    return stat.isDirectory() && !stat.isSymbolicLink() ? key(stat) : null;
+    const stat = fs.lstatSync(path, { bigint: true });
+    return stat.isDirectory() ? `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : null;
   } catch {
     return null;
   }

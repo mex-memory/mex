@@ -1,3 +1,4 @@
+import { currentGraphPath } from "../storage.js";
 // Integration test for the agent-facing JSONL commands. Builds a real graph over
 // a tiny project and drives runGraphScope / runGraphQuery / runGraphGet / runImpact
 // through injected session + capturing writer, asserting the protocol contract:
@@ -8,7 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync 
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { createGraphEngine } from "../index.js";
 import type { GraphEngine } from "../engine.js";
 import type { GraphEdge, GraphNode } from "../types.js";
@@ -21,6 +22,7 @@ import {
 
 let root: string;
 let engine: GraphEngine;
+let db: ReturnType<typeof openSqlite>;
 let deps: AgentCommandDeps;
 let lines: string[];
 
@@ -49,6 +51,7 @@ function syntheticScopeGraph(options: {
   const edges = options.edges ?? [];
   const nodeById = new Map(options.nodes.map((node) => [node.id, node]));
   return {
+    coverageFor: () => ({ indexed: false, reason: "excluded" }),
     build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
     sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
     close: () => {},
@@ -79,6 +82,7 @@ function syntheticScopeGraph(options: {
 }
 
 beforeAll(async () => {
+  vi.stubEnv("MEX_GRAPH_STORAGE", "v4");
   root = mkdtempSync(join(tmpdir(), "mex-cli-agent-"));
   writeFileSync(join(root, "util.ts"), `export function helper(x: number): number {\n  return x + 1;\n}\n`);
   writeFileSync(
@@ -89,14 +93,18 @@ beforeAll(async () => {
   );
   engine = createGraphEngine({ rootDir: root });
   await engine.build(root);
-  const db = openSqlite(join(root, ".mex", "graph.db"));
+  db = openSqlite(currentGraphPath(root));
   deps = { open: () => ({ graph: engine, db, close: () => {} }), write: (line) => lines.push(line) };
 });
 
 afterAll(() => {
+  vi.unstubAllEnvs();
+  db.close();
   engine.close();
   rmSync(root, { recursive: true, force: true });
 });
+
+const RANK_THREE_ANSWER = "function:third-answer";
 
 describe("semantic query source reservation", () => {
   const node = (id: string, name: string, filePath: string, signature?: string): GraphNode => ({
@@ -225,7 +233,11 @@ describe("runGraphScope", () => {
       type: "summary", status: "ok", evidenceStrength: "strong",
       returnedFiles: expect.arrayContaining(["main.ts"]), textFallbackFiles: [], suggestedNextCommands: [],
     });
-    expect(summary.sourceBackedNodes).toEqual(expect.arrayContaining(facts.map((fact) => fact.id)));
+    // Source records already carry their node ids; the summary does not repeat them (#289).
+    expect(summary).not.toHaveProperty("sourceBackedNodes");
+    const sourcedIds = sources.flatMap((source) => (source.ranges as SourceRange[]).flatMap((range) => range.nodeIds));
+    expect(sourcedIds).toEqual(expect.arrayContaining(facts.map((fact) => fact.id)));
+    expect(summary.returnedNodes).toBe(new Set([...sourcedIds, ...facts.map((fact) => fact.id as string)]).size);
     expect(typeof summary.estimatedOutputTokens).toBe("number");
     expect(typeof summary.truncated).toBe("boolean");
     expect(records.findIndex((r) => r.type === "source")).toBeLessThan(records.findIndex((r) => r.type === "fact"));
@@ -237,6 +249,69 @@ describe("runGraphScope", () => {
     expect(source.length).toBeGreaterThan(0);
     const joined = JSON.stringify(source);
     expect(joined).toContain("helper");
+  });
+
+  it("counts nodes returned only as source in returnedNodes (#289)", async () => {
+    const isolated = mkdtempSync(join(tmpdir(), "mex-scope-returned-"));
+    // Mid-sized matching declarations: their source spends the budget before
+    // every source-backed declaration can also get a fact record.
+    const body = Array.from({ length: 24 }, (_, line) => `  total += path.length * ${line + 1};`).join("\n");
+    writeFileSync(join(isolated, "routes.ts"), Array.from({ length: 12 }, (_, index) => (
+      `export function routeHandler${index}(path: string): number {\n  let total = 0;\n${body}\n  return total;\n}\n`
+    )).join("\n"));
+    const isolatedEngine = createGraphEngine({ rootDir: isolated });
+    await isolatedEngine.build(isolated);
+    const db = openSqlite(currentGraphPath(isolated));
+    const isolatedDeps: AgentCommandDeps = {
+      open: () => ({ graph: isolatedEngine, db, close: () => {} }), write: (line) => lines.push(line),
+    };
+    try {
+      const records = capture(() => runGraphScope("route handler", isolated, isolatedDeps, {}));
+      const sourcedIds = records.filter((r) => r.type === "source")
+        .flatMap((source) => (source.ranges as SourceRange[]).flatMap((range) => range.nodeIds));
+      const factIds = records.filter((r) => r.type === "fact").map((fact) => fact.id as string);
+      const returned = new Set([...sourcedIds, ...factIds]);
+      expect(returned.size).toBeGreaterThan(factIds.length);
+      expect(records.at(-1)).toMatchObject({ type: "summary", returnedNodes: returned.size });
+    } finally {
+      db.close();
+      isolatedEngine.close();
+      rmSync(isolated, { recursive: true, force: true });
+    }
+  });
+
+  it("renders source from a CRLF checkout without carriage returns (#289)", async () => {
+    const isolated = mkdtempSync(join(tmpdir(), "mex-scope-crlf-"));
+    writeFileSync(join(isolated, "crlf.ts"), [
+      "export function parseRoute(path: string): string[] {",
+      "  return path.split(\"/\");",
+      "}",
+      "export function matchRoute(path: string): boolean {",
+      "  return parseRoute(path).length > 0;",
+      "}",
+      "",
+    ].join("\r\n"));
+    const isolatedEngine = createGraphEngine({ rootDir: isolated });
+    await isolatedEngine.build(isolated);
+    const db = openSqlite(currentGraphPath(isolated));
+    const isolatedDeps: AgentCommandDeps = {
+      open: () => ({ graph: isolatedEngine, db, close: () => {} }), write: (line) => lines.push(line),
+    };
+    try {
+      const scoped = capture(() => runGraphScope("match route", isolated, isolatedDeps, {}));
+      const id = (scoped.find((r) => r.type === "source")!.ranges as SourceRange[])[0]!.nodeIds[0]!;
+      const fetched = capture(() => runGraphGet([id], isolated, isolatedDeps));
+      for (const records of [scoped, fetched]) {
+        const sources = records.filter((r) => r.type === "source");
+        expect(sources.length).toBeGreaterThan(0);
+        expect(JSON.stringify(sources)).toContain("parseRoute");
+        expect(JSON.stringify(sources)).not.toContain("\\r");
+      }
+    } finally {
+      db.close();
+      isolatedEngine.close();
+      rmSync(isolated, { recursive: true, force: true });
+    }
   });
 
   it("rejects an output-token budget too small for honest protocol framing", () => {
@@ -291,6 +366,7 @@ describe("runGraphScope", () => {
     const graphNodes = [target, sourceDecoy, queryPlanner];
     const query = "plan bounded source windows";
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       close: () => {},
@@ -393,6 +469,7 @@ describe("runGraphScope", () => {
       { source: second.id, target: target.id, kind: "calls", line: 91, column: 2, confidence: 1 },
     ];
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, parseErrors: [], durationMs: 0 }),
       sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, parseErrors: [], durationMs: 0 }),
       close: () => {},
@@ -475,6 +552,7 @@ describe("runGraphScope", () => {
       source: exact.id, target: flowTarget.id, kind: "calls", line: 2, column: 2, confidence: 1,
     };
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       close: () => {}, searchNodes: () => [exact], searchSource: () => [],
@@ -716,9 +794,6 @@ describe("runGraphScope", () => {
         && (record.steps as GraphEdge[]).some((step) => step.source === parent.id
           && step.target === helper.id))).toBe(true);
       expect(records.at(-1)).toMatchObject({ type: "summary", status: "ok" });
-      expect(records.at(-1)!.sourceBackedNodes).toEqual(expect.arrayContaining([
-        parent.id, helper.id,
-      ]));
       expect(records.at(-1)!.estimatedOutputTokens as number).toBeLessThanOrEqual(3000);
     } finally {
       rmSync(isolated, { recursive: true, force: true });
@@ -758,6 +833,7 @@ describe("runGraphScope", () => {
     };
     const graphNodes = [framework, target, optional];
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       close: () => {}, searchNodes: () => graphNodes,
@@ -816,7 +892,9 @@ describe("runGraphScope", () => {
         "How does Framework assemble pipeline stages with handlers?",
         isolated,
         cohesiveDeps,
-        { maxOutputTokens: 1200, maxSourceLines: 200, maxFiles: 3 },
+        // Below the whole cohesive file, now that the summary reserve is no
+        // larger than the summary (#305); at 1200 the file fits.
+        { maxOutputTokens: 900, maxSourceLines: 200, maxFiles: 3 },
       ));
       expect(constrained.at(-1)).toMatchObject({
         type: "summary", status: "partial", truncated: true,
@@ -827,7 +905,7 @@ describe("runGraphScope", () => {
     }
   });
 
-  it("admits a rank-three file's compact primary before an earlier file's optional bodies", () => {
+  function runRankThreeFixture(maxOutputTokens: number): Record<string, unknown>[] {
     const isolated = mkdtempSync(join(tmpdir(), "mex-source-fairness-"));
     const dense = "x".repeat(120);
     const firstLines = Array.from({ length: 240 }, (_, index) => `// first filler ${index + 1}`);
@@ -893,6 +971,7 @@ describe("runGraphScope", () => {
       ["first.ts", firstSource], ["second.ts", secondSource], ["third.ts", thirdSource],
     ]);
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       close: () => {}, searchNodes: () => graphNodes,
@@ -942,28 +1021,57 @@ describe("runGraphScope", () => {
         "locate the pipeline declaration answer",
         isolated,
         fairnessDeps,
-        { maxOutputTokens: 3500, maxSourceLines: 200, maxFiles: 3 },
+        { maxOutputTokens, maxSourceLines: 200, maxFiles: 3 },
       ));
-      const sourceRecords = records.filter((record) => record.type === "source");
-      const targetIndex = sourceRecords.findIndex((record) => (record.ranges as Array<{ nodeIds: string[] }>)
-        .some((range) => range.nodeIds.includes(target.id)));
-      const optionalIndex = sourceRecords.findIndex((record) => record.filePath === "first.ts"
-        && (record.ranges as Array<{ startLine: number }>).some((range) => range.startLine > 25));
-      expect(targetIndex, JSON.stringify(records)).toBeGreaterThanOrEqual(0);
-      expect(optionalIndex === -1 || optionalIndex > targetIndex).toBe(true);
-      expect(sourceRecords[targetIndex]).toMatchObject({
-        filePath: "third.ts",
-        ranges: [expect.objectContaining({ startLine: 170, endLine: 175, truncated: false })],
-      });
-      expect(records.at(-1)).toMatchObject({
-        type: "summary",
-        returnedFiles: expect.arrayContaining(["first.ts", "second.ts", "third.ts"]),
-        maxOutputTokens: 3500,
-      });
-      expect(records.at(-1)!.estimatedOutputTokens as number).toBeLessThanOrEqual(3500);
+      return records;
     } finally {
       rmSync(isolated, { recursive: true, force: true });
     }
+  }
+
+  it("admits a rank-three file's compact primary before an earlier file's optional bodies", () => {
+    const records = runRankThreeFixture(3500);
+    const target = { id: RANK_THREE_ANSWER };
+    const sourceRecords = records.filter((record) => record.type === "source");
+    const targetIndex = sourceRecords.findIndex((record) => (record.ranges as Array<{ nodeIds: string[] }>)
+      .some((range) => range.nodeIds.includes(target.id)));
+    const optionalIndex = sourceRecords.findIndex((record) => record.filePath === "first.ts"
+      && (record.ranges as Array<{ startLine: number }>).some((range) => range.startLine > 25));
+    expect(targetIndex, JSON.stringify(records)).toBeGreaterThanOrEqual(0);
+    expect(optionalIndex === -1 || optionalIndex > targetIndex).toBe(true);
+    expect(sourceRecords[targetIndex]).toMatchObject({
+      filePath: "third.ts",
+      ranges: [expect.objectContaining({ startLine: 170, endLine: 175, truncated: false })],
+    });
+    expect(records.at(-1)).toMatchObject({
+      type: "summary",
+      returnedFiles: expect.arrayContaining(["first.ts", "second.ts", "third.ts"]),
+      maxOutputTokens: 3500,
+    });
+    expect(records.at(-1)!.estimatedOutputTokens as number).toBeLessThanOrEqual(3500);
+  });
+
+  // More budget never returns less of the answer (#305): once the rank-three
+  // compact answer fits, it is returned at every larger budget, and a budget
+  // that omits it says so.
+  it("returns the rank-three compact answer at every budget from the first that fits", () => {
+    let firstFit: number | null = null;
+    const misses: number[] = [];
+    for (let budget = 3000; budget <= 6000; budget += 25) {
+      const records = runRankThreeFixture(budget);
+      const summary = records.at(-1)!;
+      expect(summary.estimatedOutputTokens as number, `budget ${budget}`).toBeLessThanOrEqual(budget);
+      const answered = records.some((record) => record.type === "source" && record.filePath === "third.ts"
+        && (record.ranges as Array<{ startLine: number; endLine: number; truncated: boolean }>)
+          .some((range) => range.startLine === 170 && range.endLine === 175 && !range.truncated));
+      if (answered) firstFit ??= budget;
+      else {
+        if (firstFit !== null) misses.push(budget);
+        expect(summary.status, `budget ${budget}`).toBe("partial");
+      }
+    }
+    expect(firstFit).not.toBeNull();
+    expect(misses).toEqual([]);
   });
 
   it("completes a later file's first bounded direct answer after an oversized decoy", () => {
@@ -1003,6 +1111,7 @@ describe("runGraphScope", () => {
     };
     const graphNodes = [lead, decoy, target];
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       close: () => {}, searchNodes: () => graphNodes,
@@ -1146,6 +1255,7 @@ describe("runGraphScope", () => {
       { source: directNodes[2]!.id, target: finalSemanticTarget.id, kind: "calls", line: 180, column: 2, confidence: 1 },
     ];
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0 }),
       close: () => {}, searchNodes: () => graphNodes,
@@ -1272,6 +1382,7 @@ describe("runGraphScope", () => {
       startLine: 1, endLine: 1, startColumn: 0, endColumn: 1, updatedAt: 1,
     };
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, parseErrors: [], durationMs: 0 }),
       sync: async () => ({ filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, parseErrors: [], durationMs: 0 }),
       close: () => {}, searchNodes: () => [termNode],
@@ -1500,7 +1611,7 @@ describe("runGraphQuery", () => {
       writeFileSync(join(mixedRoot, "main.go"), "package main\n");
       mixedEngine = createGraphEngine({ rootDir: mixedRoot });
       await mixedEngine.build(mixedRoot);
-      db = openSqlite(join(mixedRoot, ".mex", "graph.db"));
+      db = openSqlite(currentGraphPath(mixedRoot));
       const mixedDeps: AgentCommandDeps = {
         open: () => ({ graph: mixedEngine!, db: db!, close: () => {} }),
         write: (line) => lines.push(line),
@@ -1566,6 +1677,182 @@ describe("runGraphQuery", () => {
 });
 
 describe("runImpact", () => {
+  it("preserves the default callers protocol when that direction is explicit", () => {
+    const implicit = capture(() => runImpact("run", root, deps));
+    const explicit = capture(() => runImpact("run", root, deps, { direction: "callers" }));
+    expect(explicit).toEqual(implicit);
+    expect(explicit[0]).not.toHaveProperty("direction");
+  });
+
+  it("walks proven callees only when requested, at the existing depth and token caps", () => {
+    const records = capture(() => runImpact("start", root, deps, { direction: "callees" }));
+    expect(records[0]).toMatchObject({ type: "meta", direction: "callees", maxNodes: 10, maxOutputTokens: 1500 });
+    expect(records.filter((record) => record.type === "callee")).toEqual([
+      expect.objectContaining({ id: idOf("run"), depth: 1, root: idOf("start") }),
+      expect.objectContaining({ id: idOf("helper"), depth: 2, root: idOf("start") }),
+    ]);
+    expect(records.some((record) => record.type === "caller")).toBe(false);
+    expect(records.at(-1)).toMatchObject({ returnedNodes: 3, matchedNodes: 3, truncated: false });
+    expect(records.at(-1)!.estimatedOutputTokens).toBeLessThanOrEqual(1500);
+    const shallow = capture(() => runImpact("start", root, deps, { direction: "callees", depth: 1 }));
+    expect(shallow.filter((record) => record.type === "callee")).toEqual([
+      expect.objectContaining({ id: idOf("run"), depth: 1 }),
+    ]);
+  });
+
+  it("walks both call directions deterministically without duplicate roots", () => {
+    const first = capture(() => runImpact("run", root, deps, { direction: "both", maxNodes: 2 }));
+    const second = capture(() => runImpact("run", root, deps, { direction: "both", maxNodes: 2 }));
+    expect(first).toEqual(second);
+    expect(first[0]).toMatchObject({ type: "meta", direction: "both" });
+    expect(first.filter((record) => record.type === "dependency")).toHaveLength(1);
+    expect(first.at(-1)).toMatchObject({ matchedNodes: 3, returnedNodes: 2, truncated: true });
+    expect(first.at(-1)!.estimatedOutputTokens).toBeLessThanOrEqual(1500);
+    const full = capture(() => runImpact("run", root, deps, { direction: "both" }));
+    expect(new Set(full.filter((record) => record.type === "dependency").map((record) => record.id)))
+      .toEqual(new Set([idOf("helper"), idOf("start")]));
+  });
+
+  it("rejects invalid impact direction before opening a graph", () => {
+    let opened = false;
+    const records = capture(() => runImpact("run", root, {
+      ...deps, open: () => { opened = true; throw new Error("must not open"); },
+    }, { direction: "upstream" }));
+    expect(opened).toBe(false);
+    expect(records).toEqual([expect.objectContaining({ type: "error", code: "INVALID_OPTION", option: "direction" })]);
+  });
+
+  it("admits external callers before a file's definitions under the default node cap", () => {
+    const definitions: GraphNode[] = Array.from({ length: 14 }, (_, index) => ({
+      id: `function:definition-${index}`, kind: "function", name: `helper${index}`, qualifiedName: `helper${index}`,
+      filePath: "util.ts", language: "typescript", startLine: index + 1, endLine: index + 1,
+      startColumn: 0, endColumn: 20, updatedAt: 1,
+    }));
+    const caller: GraphNode = {
+      ...definitions[0]!, id: "function:outside-caller", name: "run", qualifiedName: "run", filePath: "main.ts",
+    };
+    const db = openSqlite(":memory:");
+    db.exec("CREATE TABLE nodes (id TEXT, file_path TEXT)");
+    const insert = db.prepare("INSERT INTO nodes (id, file_path) VALUES (?, ?)");
+    for (const node of [...definitions, caller]) insert.run(node.id, node.filePath);
+    const graph = syntheticScopeGraph({
+      nodes: [...definitions, caller], sources: [], searchNodes: () => [],
+      edges: [{ source: caller.id, target: definitions[0]!.id, kind: "calls", line: 1 }],
+    });
+    try {
+      const records = capture(() => runImpact("util.ts", root, {
+        open: () => ({ graph, db, close: () => {} }), write: (line) => lines.push(line),
+      }));
+      const facts = records.filter((record) => record.type === "caller" || record.type === "defines");
+      expect(facts[0]).toMatchObject({ type: "caller", id: caller.id, root: definitions[0]!.id });
+      expect(facts).toHaveLength(10);
+      expect(records.at(-1)).toMatchObject({ matchedNodes: 15, returnedNodes: 10, truncated: true });
+      expect(records.at(-1)!.estimatedOutputTokens).toBeLessThanOrEqual(1500);
+    } finally { db.close(); }
+  });
+
+  it("walks shared callers once and reports the shortest file-seed depth without duplicate definitions", () => {
+    const first: GraphNode = {
+      id: "function:root-first", kind: "function", name: "first", qualifiedName: "first", filePath: "shared.ts",
+      language: "typescript", startLine: 1, endLine: 1, startColumn: 0, endColumn: 10, updatedAt: 1,
+    };
+    const second = { ...first, id: "function:root-second", name: "second", qualifiedName: "second", startLine: 2, endLine: 2 };
+    const external = { ...first, id: "function:external", name: "external", qualifiedName: "external", filePath: "main.ts" };
+    const upstream = { ...external, id: "function:upstream", name: "upstream", qualifiedName: "upstream" };
+    const db = openSqlite(":memory:");
+    db.exec("CREATE TABLE nodes (id TEXT, file_path TEXT)");
+    const insert = db.prepare("INSERT INTO nodes (id, file_path) VALUES (?, ?)");
+    for (const node of [first, second, external, upstream]) insert.run(node.id, node.filePath);
+    const graph = syntheticScopeGraph({
+      nodes: [first, second, external, upstream], sources: [], searchNodes: () => [],
+      edges: [
+        { source: first.id, target: second.id, kind: "calls" },
+        { source: external.id, target: first.id, kind: "calls" },
+        { source: external.id, target: second.id, kind: "calls" },
+        { source: upstream.id, target: external.id, kind: "calls" },
+      ],
+    });
+    const reads: string[] = [];
+    const callers = graph.getCallers;
+    graph.getCallers = (id) => { reads.push(id); return callers(id); };
+    try {
+      const records = capture(() => runImpact("shared.ts", root, {
+        open: () => ({ graph, db, close: () => {} }), write: (line) => lines.push(line),
+      }));
+      expect(records.filter((record) => record.type === "caller")).toEqual([
+        expect.objectContaining({ id: external.id, depth: 1, root: first.id }),
+        expect.objectContaining({ id: upstream.id, depth: 2, root: first.id }),
+      ]);
+      expect(records.at(-1)).toMatchObject({ matchedNodes: 4, returnedNodes: 4, truncated: false });
+      // One traversal read, plus compactFact's callerCount projection. The
+      // previous per-root walk made two traversal reads for this shared node.
+      expect(reads.filter((id) => id === external.id)).toHaveLength(2);
+    } finally { db.close(); }
+  });
+
+  it("resolves file:line to the innermost indexed declaration", () => {
+    const records = capture(() => runImpact("main.ts:6", root, deps));
+    expect(records.find((record) => record.type === "defines")).toMatchObject({ id: idOf("start"), name: "start" });
+    const query = capture(() => runGraphQuery("where-defined", "./main.ts:6", root, deps));
+    expect(query.find((record) => record.type === "result")).toMatchObject({ id: idOf("start"), name: "start" });
+  });
+
+  it("keeps equally narrow declarations ambiguous for file:line impact", () => {
+    const first: GraphNode = {
+      id: "function:first", kind: "function", name: "first", qualifiedName: "first",
+      filePath: "same.ts", language: "typescript", startLine: 1, endLine: 1,
+      startColumn: 0, endColumn: 20, updatedAt: 1,
+    };
+    const second = { ...first, id: "function:second", name: "second", qualifiedName: "second", startColumn: 21, endColumn: 40 };
+    const db = openSqlite(":memory:");
+    db.exec("CREATE TABLE nodes (id TEXT, file_path TEXT)");
+    const insert = db.prepare("INSERT INTO nodes (id, file_path) VALUES (?, ?)");
+    for (const node of [first, second]) insert.run(node.id, node.filePath);
+    const graph = syntheticScopeGraph({ nodes: [first, second], sources: [], searchNodes: () => [] });
+    try {
+      const records = capture(() => runImpact("same.ts:1", root, {
+        open: () => ({ graph, db, close: () => {} }), write: (line) => lines.push(line),
+      }));
+      expect(records).toEqual([expect.objectContaining({ type: "error", code: "TARGET_AMBIGUOUS" })]);
+    } finally { db.close(); }
+  });
+
+  it("names an anonymous caller's enclosing symbol without inventing an outer call edge", () => {
+    const helper = engine.getNode(idOf("helper"))!;
+    const outer = engine.getNode(idOf("run"))!;
+    const callback: GraphNode = { ...outer, id: "function:callback", name: "<callback:invoke[0]>", containerId: outer.id };
+    const graph = syntheticScopeGraph({
+      nodes: [helper, outer, callback], sources: [], searchNodes: () => [],
+      edges: [{ source: callback.id, target: helper.id, kind: "calls", line: 3 }],
+    });
+    const callbackDeps = {
+      ...deps, open: () => ({ ...deps.open!(root), graph }),
+    };
+    const records = capture(() => runGraphQuery("who-calls", helper.id, root, callbackDeps));
+    expect(records.find((record) => record.type === "result")).toMatchObject({
+      id: callback.id, enclosingSymbol: { id: outer.id, name: "run", file: "main.ts" },
+    });
+    expect(graph.getCallers(helper.id).map((node) => node.id)).toEqual([callback.id]);
+  });
+
+  it("bounds optional callback navigation through deeply nested containers", () => {
+    const helper = engine.getNode(idOf("helper"))!;
+    const outer = engine.getNode(idOf("run"))!;
+    const callbacks: GraphNode[] = Array.from({ length: 40 }, (_, index) => ({
+      ...outer, id: `function:nested-callback-${index}`, name: `<callback:invoke[${index}]>`,
+      containerId: index < 39 ? `function:nested-callback-${index + 1}` : outer.id,
+    }));
+    const graph = syntheticScopeGraph({
+      nodes: [helper, outer, ...callbacks], sources: [], searchNodes: () => [],
+      edges: [{ source: callbacks[0]!.id, target: helper.id, kind: "calls" }],
+    });
+    const records = capture(() => runGraphQuery("who-calls", helper.id, root, {
+      ...deps, open: () => ({ ...deps.open!(root), graph }),
+    }));
+    expect(records.find((record) => record.type === "result")).not.toHaveProperty("enclosingSymbol");
+    expect(records.at(-1)).toMatchObject({ matchedNodes: 1, returnedNodes: 1 });
+  });
+
   it("respects the depth cap and frames with meta/summary", () => {
     const shallow = capture(() => runImpact("helper", root, deps, { depth: 1 }));
     expect(shallow[0]).toMatchObject({ type: "meta", command: "impact" });
@@ -1579,6 +1866,123 @@ describe("runImpact", () => {
     const nodeRecords = records.filter((r) => r.type === "defines" || r.type === "caller");
     expect(nodeRecords.length).toBeLessThanOrEqual(1);
     expect((records.at(-1)!.returnedNodes as number)).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("test-file call results (#289)", () => {
+  let project: string;
+  let projectEngine: GraphEngine;
+  let projectDeps: AgentCommandDeps;
+  let projectDb: ReturnType<typeof openSqlite>;
+
+  beforeAll(async () => {
+    project = mkdtempSync(join(tmpdir(), "mex-test-callers-"));
+    mkdirSync(join(project, "src"));
+    writeFileSync(join(project, "src", "lib.ts"), [
+      "export function compose(value: number): number { return value * 2; }",
+      "export function onlyTested(value: number): number { return value + 1; }",
+      "export function measure(value: number): number { return value - 1; }",
+      "",
+    ].join("\n"));
+    writeFileSync(join(project, "src", "app.ts"), [
+      "import { compose } from \"./lib\";",
+      "export function run(): number { return compose(1); }",
+      "",
+    ].join("\n"));
+    // A 252-line caller: its own span is too long to report as a location.
+    writeFileSync(join(project, "src", "big.ts"), [
+      "import { measure } from \"./lib\";",
+      "export function bigCaller(): number {",
+      "  let total = 0;",
+      ...Array.from({ length: 248 }, (_, index) => `  total += ${index};`),
+      "  return measure(total);",
+      "}",
+      "",
+    ].join("\n"));
+    writeFileSync(join(project, "src", "lib.test.ts"), [
+      "import { compose, onlyTested } from \"./lib\";",
+      "declare function it(name: string, body: () => void): void;",
+      "function testHelper(): number { return compose(0); }",
+      ...Array.from({ length: 5 }, (_, index) => `it("case ${index}", () => { compose(${index}); testHelper(); });`),
+      "it(\"only\", () => { onlyTested(1); });",
+      "",
+    ].join("\n"));
+    projectEngine = createGraphEngine({ rootDir: project });
+    await projectEngine.build(project);
+    projectDb = openSqlite(currentGraphPath(project));
+    projectDeps = { open: () => ({ graph: projectEngine, db: projectDb, close: () => {} }), write: (line) => lines.push(line) };
+  });
+
+  afterAll(() => {
+    projectDb.close();
+    projectEngine.close();
+    rmSync(project, { recursive: true, force: true });
+  });
+
+  const names = (records: Record<string, unknown>[], type: string) => records
+    .filter((record) => record.type === type).map((record) => String(record.name));
+
+  it("who-calls leaves test callers out while a real caller exists, and says how many", () => {
+    const records = capture(() => runGraphQuery("who-calls", "compose", project, projectDeps));
+    expect(names(records, "result")).toEqual(["run"]);
+    const summary = records.at(-1)!;
+    expect(summary).toMatchObject({ type: "summary", returnedNodes: 1, omittedTestNodes: 6 });
+    expect(summary.matchedNodes).toBe(7);
+    expect(summary.suggestedNextCommands).toContain("mex graph query who-calls compose --include-tests");
+  });
+
+  it("--include-tests returns test callers after the real caller", () => {
+    const records = capture(() => runGraphQuery("who-calls", "compose", project, projectDeps, { includeTests: true }));
+    const results = names(records, "result");
+    expect(results[0]).toBe("run");
+    expect(results).toHaveLength(7);
+    expect(records.at(-1)).not.toHaveProperty("omittedTestNodes");
+  });
+
+  it("keeps test callers when only tests call the target", () => {
+    const records = capture(() => runGraphQuery("who-calls", "onlyTested", project, projectDeps));
+    expect(names(records, "result")).toHaveLength(1);
+    expect(records.at(-1)).not.toHaveProperty("omittedTestNodes");
+  });
+
+  it("keeps test callers of a target that is itself in a test file", () => {
+    const records = capture(() => runGraphQuery("who-calls", "testHelper", project, projectDeps));
+    expect(names(records, "result")).toHaveLength(5);
+    expect(records.at(-1)).not.toHaveProperty("omittedTestNodes");
+  });
+
+  it("impact ranks real callers first and leaves test callers out with a count", () => {
+    const records = capture(() => runImpact("compose", project, projectDeps));
+    expect(names(records, "caller")).toEqual(["run"]);
+    expect(records.at(-1)).toMatchObject({ type: "summary", omittedTestNodes: 6 });
+    expect(records.at(-1)!.suggestedNextCommands).toContain("mex impact compose --include-tests");
+
+    const all = capture(() => runImpact("compose", project, projectDeps, { includeTests: true }));
+    const callers = names(all, "caller");
+    expect(callers[0]).toBe("run");
+    expect(callers).toHaveLength(7);
+  });
+
+  it("call results carry the line of the call", () => {
+    const callers = capture(() => runGraphQuery("who-calls", "compose", project, projectDeps));
+    expect(callers.find((record) => record.name === "run")).toMatchObject({ filePath: "src/app.ts", callLine: 2 });
+    // what-calls: the call is in the queried function's file.
+    const callees = capture(() => runGraphQuery("what-calls", "run", project, projectDeps));
+    expect(callees.find((record) => record.name === "compose")).toMatchObject({ filePath: "src/lib.ts", callLine: 2 });
+    const impact = capture(() => runImpact("compose", project, projectDeps));
+    expect(impact.find((record) => record.type === "caller" && record.name === "run")).toMatchObject({ callLine: 2 });
+    const downstream = capture(() => runImpact("run", project, projectDeps, { direction: "callees" }));
+    expect(downstream.find((record) => record.type === "callee" && record.name === "compose")).toMatchObject({ callLine: 2 });
+  });
+
+  it("reports a declaration over 200 lines by its start and length, not its full span", () => {
+    const records = capture(() => runGraphQuery("who-calls", "measure", project, projectDeps));
+    const caller = records.find((record) => record.name === "bigCaller")!;
+    expect(caller).toMatchObject({ filePath: "src/big.ts", lineStart: 2, lineCount: 252, callLine: 252 });
+    expect(caller).not.toHaveProperty("lineEnd");
+    // Short declarations keep their full span.
+    const short = capture(() => runGraphQuery("who-calls", "compose", project, projectDeps));
+    expect(short.find((record) => record.name === "run")).toMatchObject({ lineStart: 2, lineEnd: 2 });
   });
 });
 
@@ -1693,5 +2097,139 @@ describe("budget accounting honesty", () => {
     expect(records.some((record) => record.type === "flow")).toBe(false);
     expect(records.at(-1)?.returnedFiles).not.toContain("main.ts");
     expect(records.at(-1)?.textFallbackFiles).not.toContain("main.ts");
+  });
+});
+
+describe("runGraphScope --fingerprint", () => {
+  let fpRoot: string;
+  let fpEngine: GraphEngine;
+  let fpDeps: AgentCommandDeps;
+  let fpDb: ReturnType<typeof openSqlite>;
+  const task = "checkout discount";
+  const sourcedIds = (records: Record<string, unknown>[]): string[] => [...new Set(records
+    .filter((record) => record.type === "source")
+    .flatMap((record) => (record.ranges as Array<{ nodeIds: string[] }>).flatMap((range) => range.nodeIds)))];
+
+  beforeAll(async () => {
+    fpRoot = mkdtempSync(join(tmpdir(), "mex-scope-fingerprint-"));
+    // Two ~120-line functions: their source alone fills the default 3,500-token budget.
+    const steps = Array.from({ length: 120 }, (_, i) => (
+      `  total += cart.length * ${i} + applyDiscount(${i}); // step ${i} of the checkout pipeline`
+    ));
+    const tiers = Array.from({ length: 120 }, (_, i) => (
+      `  if (total > ${i}) total = total - ${i} * 0.01; // discount tier ${i}`
+    ));
+    writeFileSync(join(fpRoot, "big.ts"), [
+      "export function checkout(cart: string[]): number {", "  let total = 0;", ...steps, "  return total;", "}", "",
+      "export function applyDiscount(total: number): number {", ...tiers, "  return total;", "}", "",
+    ].join("\n"));
+    writeFileSync(join(fpRoot, "cart.ts"), [
+      "export function addItem(cart: string[], item: string): string[] {", "  return [...cart, item];", "}", "",
+      "export function checkout(cart: string[]): number {", "  return applyDiscount(cart.length * 10);", "}", "",
+      "function applyDiscount(total: number): number {", "  return total > 50 ? total * 0.9 : total;", "}", "",
+    ].join("\n"));
+    fpEngine = createGraphEngine({ rootDir: fpRoot });
+    await fpEngine.build(fpRoot);
+    fpDb = openSqlite(currentGraphPath(fpRoot));
+    fpDeps = { open: () => ({ graph: fpEngine, db: fpDb, close: () => {} }), write: (line) => lines.push(line) };
+    // A real graph build; the default hook timeout is too tight on a loaded runner.
+  }, 30_000);
+
+  afterAll(() => {
+    fpDb.close();
+    fpEngine.close();
+    rmSync(fpRoot, { recursive: true, force: true });
+  });
+
+  it("returns a fingerprinted fact for every source-backed node in the default source detail", () => {
+    const records = capture(() => runGraphScope(task, fpRoot, fpDeps, { fingerprint: true }));
+    const sourced = sourcedIds(records);
+    expect(sourced.length).toBeGreaterThan(0);
+    for (const id of sourced) {
+      const fact = records.find((record) => record.type === "fact" && record.id === id);
+      expect(fact?.fingerprint, id).toEqual(expect.any(String));
+    }
+    const summary = records.at(-1)!;
+    expect(summary).toMatchObject({ type: "summary", status: "ok" });
+    expect(summary.estimatedOutputTokens as number).toBeLessThanOrEqual(3500);
+  });
+
+  it("counts source-backed nodes in returnedNodes, not only fact records", () => {
+    const records = capture(() => runGraphScope(task, fpRoot, fpDeps, {}));
+    const sourced = sourcedIds(records);
+    const factIds = records.filter((record) => record.type === "fact").map((record) => record.id as string);
+    expect(sourced.length).toBeGreaterThan(0);
+    expect(records.at(-1)!.returnedNodes).toBe(new Set([...sourced, ...factIds]).size);
+  });
+
+  it.each(["minimal", "standard", "source"] as const)(
+    "adds fingerprints at %s detail only when --fingerprint is set",
+    (detail) => {
+      const on = capture(() => runGraphScope(task, fpRoot, fpDeps, { detail, fingerprint: true }));
+      const off = capture(() => runGraphScope(task, fpRoot, fpDeps, { detail }));
+      const onFacts = on.filter((record) => record.type === "fact");
+      expect(onFacts.length).toBeGreaterThan(0);
+      for (const fact of onFacts) expect(fact.fingerprint).toEqual(expect.any(String));
+      for (const fact of off.filter((record) => record.type === "fact")) expect(fact).not.toHaveProperty("fingerprint");
+    },
+  );
+
+  it.each(["minimal", "standard"] as const)(
+    "prioritizes fingerprint facts ahead of flows at %s detail",
+    (detail) => {
+      const off = capture(() => runGraphScope(task, fpRoot, fpDeps, { detail, maxOutputTokens: 1500 }));
+      const on = capture(() => runGraphScope(task, fpRoot, fpDeps, { detail, maxOutputTokens: 1500, fingerprint: true }));
+      const facts = on.filter((record) => record.type === "fact");
+      expect(facts.length).toBeGreaterThan(0);
+      expect(facts.length).toBeGreaterThanOrEqual(off.filter(record => record.type === "fact").length);
+      for (const fact of facts) expect(fact.fingerprint).toEqual(expect.any(String));
+      // Flows keep their bounded share.
+      expect(on.some((record) => record.type === "flow")).toBe(true);
+      expect(on.at(-1)!.estimatedOutputTokens as number).toBeLessThanOrEqual(1500);
+    },
+  );
+
+  it("gives a flow endpoint returned as source a fingerprint even when it is not a ranked candidate", () => {
+    const records = capture(() => runGraphScope(task, fpRoot, fpDeps, {
+      fingerprint: true, maxNodes: 1, maxOutputTokens: 3500,
+    }));
+    const sourced = sourcedIds(records);
+    expect(sourced.length).toBeGreaterThan(0);
+    const facts = records.filter((record) => record.type === "fact");
+    for (const id of sourced) {
+      expect(facts.find((fact) => fact.id === id)?.fingerprint, id).toEqual(expect.any(String));
+    }
+    expect(facts.some((fact) => fact.score === 0)).toBe(true);
+  });
+
+  it.each(["minimal", "standard"] as const)(
+    "reports partial with a warning, not no-match, when no fingerprint fits at %s detail",
+    (detail) => {
+      const records = capture(() => runGraphScope(task, fpRoot, fpDeps, { detail, maxOutputTokens: 500, fingerprint: true }));
+      const summary = records.at(-1)!;
+      expect(summary.status).toBe("partial");
+      expect(summary.warnings).toContainEqual(expect.stringMatching(/^Fingerprints omitted: \d+ fact\(s\)/));
+      expect(summary.estimatedOutputTokens as number).toBeLessThanOrEqual(500);
+      const off = capture(() => runGraphScope(task, fpRoot, fpDeps, { detail, maxOutputTokens: 500 }));
+      expect(off.at(-1)!.warnings).not.toContainEqual(expect.stringMatching(/^Fingerprints omitted/));
+    },
+  );
+
+  it("never returns source without its fingerprint, or no fingerprints without saying so", () => {
+    for (const detail of ["minimal", "standard", "source"] as const) {
+      for (const maxOutputTokens of [1000, 1500, 2000, 3500, 6000]) {
+        const records = capture(() => runGraphScope(task, fpRoot, fpDeps, { detail, maxOutputTokens, fingerprint: true }));
+        const facts = records.filter((record) => record.type === "fact");
+        for (const id of sourcedIds(records)) {
+          expect(facts.find((fact) => fact.id === id)?.fingerprint, `${detail} ${maxOutputTokens} ${id}`)
+            .toEqual(expect.any(String));
+        }
+        const summary = records.at(-1)!;
+        expect(summary.estimatedOutputTokens as number).toBeLessThanOrEqual(maxOutputTokens);
+        if (!facts.some((fact) => typeof fact.fingerprint === "string")) {
+          expect(summary.status, `${detail} ${maxOutputTokens}`).toBe("partial");
+        }
+      }
+    }
   });
 });

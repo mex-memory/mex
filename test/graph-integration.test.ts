@@ -1,4 +1,7 @@
+import { currentGraphPath } from "../src/graph/storage.js";
+import { plantGraph } from "../src/graph/__tests__/plant-graph.js";
 import {
+  copyFileSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -12,7 +15,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MexConfig } from "../src/types.js";
 import { runDriftCheckWithGraphStatus } from "../src/drift/index.js";
 import { createGraphEngine } from "../src/graph/engine-impl.js";
@@ -37,7 +40,6 @@ import {
 import { GRAPH_SNAPSHOT_METADATA_KEY } from "../src/graph/snapshot.js";
 import type { GraphStatus, GraphStatusKind } from "../src/team/contracts/graph.js";
 import { runDoctor } from "../src/doctor.js";
-import { loadDashboard } from "../src/tui.js";
 
 const roots: string[] = [];
 
@@ -54,7 +56,7 @@ function fixture(): { root: string; config: MexConfig; source: string; scaffold:
 }
 
 function graphPersistenceSnapshot(root: string) {
-  const dbPath = join(root, ".mex", "graph.db");
+  const dbPath = currentGraphPath(root);
   const db = openSqlite(dbPath, { readOnly: true, immutable: true });
   try {
     return {
@@ -140,7 +142,11 @@ function graphStatus(status: GraphStatusKind): GraphStatus {
   };
 }
 
+// These fixtures exercise the writable v4 layout.
+beforeEach(() => vi.stubEnv("MEX_GRAPH_STORAGE", "v4"));
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   vi.restoreAllMocks();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -257,7 +263,7 @@ describe("code-graph grounding integration", () => {
     const engine = createGraphEngine({ rootDir: root });
     await engine.build();
     engine.close();
-    const dbPath = join(root, ".mex", "graph.db");
+    const dbPath = currentGraphPath(root);
     const inspected = await inspectGraphStatusWithFreshObservation({ projectRoot: root, dbPath });
     expect(inspected.graphStatus.status).toBe("fresh");
     expect(inspected.freshObservation).not.toBeNull();
@@ -309,7 +315,7 @@ describe("code-graph grounding integration", () => {
       .toBe(true);
     runtime!.close();
 
-    const db = openSqlite(join(root, ".mex", "graph.db"), { readOnly: true, immutable: true });
+    const db = openSqlite(currentGraphPath(root), { readOnly: true, immutable: true });
     try {
       const grounded = db.prepare("SELECT COUNT(*) AS count FROM _mex_grounded_source")
         .get() as { count: number };
@@ -371,7 +377,9 @@ describe("code-graph grounding integration", () => {
     expect(bodyRepairBrief).toContain("GROUNDING REPAIR");
     expect(bodyRepairBrief).toContain("user explicitly accepts that entry");
     expect(bodyRepairBrief).toContain('mex graph scope "<behavior being repaired>"');
-    expect(bodyRepairBrief).toContain("fingerprints belong ONLY in grounds_to");
+    expect(bodyRepairBrief).toContain("write the node id only");
+    expect(bodyRepairBrief).toContain("MEX records the fingerprint from the graph");
+    expect(bodyRepairBrief).toContain("never with a fingerprint in the URI");
     const acceptance = previewGroundingBaseline(config, ".mex/context/architecture.md", node.id, runtime!)!.acceptance;
     refreshGroundingBaselines(config, [scaffold], runtime!, { acceptedGroundings: [acceptance] });
     runtime!.close();
@@ -504,7 +512,7 @@ describe("code-graph grounding integration", () => {
     // post-move state): no grounded-source row, no fingerprint row, and no
     // compatibility alias. Without per-node atomic migration the anchor pass
     // finds no baseline and silently skips, leaving GROUNDING_GONE behind.
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       db.prepare("DELETE FROM _mex_grounded_source WHERE node_id = ?").run(node.id);
       db.prepare("DELETE FROM node_fingerprints WHERE node_id = ?").run(node.id);
@@ -558,7 +566,7 @@ describe("code-graph grounding integration", () => {
     // the frontmatter fingerprint but copy the stored baseline verbatim, so the
     // stored row can keep a neighbour id that has since been re-identified.
     // That alone scores the anchor AMBIGUOUS while grounds_to scores MOVED.
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       const row = db.prepare("SELECT fingerprint FROM _mex_grounded_source WHERE node_id = ?")
         .get(node.id) as { fingerprint: string };
@@ -630,48 +638,16 @@ describe("code-graph grounding integration", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it("probes WAL state on the canonical target of a contained graph symlink", async () => {
-    const { root, config, source } = fixture();
-    writeFileSync(source, "export const service = 1;\n");
-    const graphPath = join(root, ".mex", "graph.db");
-    const targetPath = join(root, ".mex", "graph-target.db");
-    const engine = createGraphEngine({ rootDir: root });
-    await engine.build();
-    engine.close();
-    renameSync(graphPath, targetPath);
-    symlinkSync("graph-target.db", graphPath);
-    const fresh = await inspectGraphStatus({ projectRoot: root });
-    expect(fresh.status).toBe("fresh");
-
-    let writer: ReturnType<typeof openSqlite> | null = null;
-    try {
-      const loaded = await loadReadOnlyGroundingRuntime(config, {
-        __internal: {
-          afterStatusInspection() {
-            writer = openSqlite(targetPath);
-            writer.exec("PRAGMA wal_autocheckpoint = 0");
-            writer.prepare("UPDATE project_metadata SET updated_at = ? WHERE key = 'manifest_hash'")
-              .run(Date.now());
-          },
-        },
-      } as unknown as Parameters<typeof loadReadOnlyGroundingRuntime>[1]);
-      expect(loaded.runtime).toBeNull();
-      expect(loaded.graphStatus.status).toBe("degraded");
-      expect(loaded.graphStatus.diagnostics).toContainEqual(expect.objectContaining({
-        code: "GRAPH_INDEX_READER_SIDECAR_ACTIVITY",
-      }));
-    } finally {
-      writer?.close();
-    }
-  });
+  // The "probes WAL state on the canonical target of a contained graph symlink" test is removed: the graph
+  // is no longer a database in the checkout's .mex folder that can be a symlink with a live writer's WAL.
 
   it("rejects a graph that commits and checkpoints between immutable reader probes", async () => {
     const { root, config, source } = fixture();
     writeFileSync(source, "export const service = 1;\n");
-    const graphPath = join(root, ".mex", "graph.db");
     const engine = createGraphEngine({ rootDir: root });
     await engine.build();
     engine.close();
+    const graphPath = currentGraphPath(root);
     const fresh = await inspectGraphStatus({ projectRoot: root });
     expect(fresh.status).toBe("fresh");
     let probes = 0;
@@ -701,14 +677,14 @@ describe("code-graph grounding integration", () => {
     }));
   });
 
-  it("rejects an atomically replaced database whose public status fields still match", async () => {
+  it("rejects a newly published database whose public status fields still match", async () => {
     const { root, config, source } = fixture();
     writeFileSync(source, "export const service = 1;\n");
-    const graphPath = join(root, ".mex", "graph.db");
     const replacementPath = join(root, ".mex", "graph-replacement.db");
     const engine = createGraphEngine({ rootDir: root });
     await engine.build();
     engine.close();
+    const graphPath = currentGraphPath(root);
 
     writeFileSync(replacementPath, readFileSync(graphPath));
     const replacement = openSqlite(replacementPath);
@@ -753,7 +729,8 @@ describe("code-graph grounding integration", () => {
     const loaded = await loadReadOnlyGroundingRuntime(config, {
       __internal: {
         afterDatabaseIdentityRead() {
-          renameSync(replacementPath, graphPath);
+          // Publishing moves the pointer; the open reader's own file is never replaced.
+          plantGraph(root, (file) => copyFileSync(replacementPath, file));
           replaced = true;
         },
         afterDatabaseOpen(database) {
@@ -778,10 +755,10 @@ describe("code-graph grounding integration", () => {
   it("discards grounding results when the graph changes after the loader returns", async () => {
     const { root, config, source, scaffold } = fixture();
     writeFileSync(source, "export const service = 1;\n");
-    const graphPath = join(root, ".mex", "graph.db");
     const engine = createGraphEngine({ rootDir: root });
     await engine.build();
     engine.close();
+    const graphPath = currentGraphPath(root);
     const loaded = await loadReadOnlyGroundingRuntime(config);
     expect(loaded.runtime).not.toBeNull();
 
@@ -858,7 +835,7 @@ describe("code-graph grounding integration", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps doctor and dashboard graph inspection filesystem-read-only", async () => {
+  it("keeps doctor graph inspection filesystem-read-only", async () => {
     const { root, source, config } = fixture();
     writeFileSync(source, "export function service(): string { return 'v1'; }\n");
     const engine = createGraphEngine({ rootDir: root });
@@ -877,12 +854,6 @@ describe("code-graph grounding integration", () => {
       expect(log.mock.calls.flat().join("\n")).toContain("stale; 1 source change");
       expect(warning).not.toHaveBeenCalled();
 
-      const beforeDashboard = filesystemSnapshot(join(root, ".mex"));
-      const dashboard = await loadDashboard(config);
-      expect(dashboard.report.graphStatus.status).toBe("stale");
-      expect(dashboard.report.graphStatus.changes.total).toBe(1);
-      expect(filesystemSnapshot(join(root, ".mex"))).toEqual(beforeDashboard);
-      expect(warning).not.toHaveBeenCalled();
     } finally {
       process.exitCode = previousExitCode;
     }
@@ -920,7 +891,7 @@ describe("code-graph grounding integration", () => {
     const result = await rebuildGraph(root);
     expect(result.status.status).toBe("fresh");
 
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       const routes = db.prepare(
         "SELECT name, signature FROM nodes WHERE kind = 'route' ORDER BY name",

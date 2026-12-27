@@ -3,7 +3,9 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "exports": {
     ".": {
       "types": "./dist/index.d.ts",
@@ -21,6 +23,10 @@
       "types": "./dist/overview.d.ts",
       "import": "./dist/overview.js"
     },
+    "./machine": {
+      "types": "./dist/machine.d.ts",
+      "import": "./dist/machine.js"
+    },
     "./contact": {
       "types": "./dist/contact.d.ts",
       "import": "./dist/contact.js"
@@ -28,11 +34,15 @@
     "./setup": {
       "types": "./dist/setup.d.ts",
       "import": "./dist/setup.js"
+    },
+    "./statechart": {
+      "types": "./dist/statechart.d.ts",
+      "import": "./dist/statechart.js"
     }
   },
   "scripts": {
     "build": "tsup",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "node ../../node_modules/typescript/bin/tsc --noEmit"
   },
   "dependencies": {
     "zod": "^3.25.76"

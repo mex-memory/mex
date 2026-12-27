@@ -1,0 +1,82 @@
+{
+  "findings": [
+    {
+      "headline": "Maintain test integrations only for JUnit 4 and 5",
+      "why": "README samples and CI fixtures commit the team to maintaining external integrations. The public setup and teardown API still lets consumers wire up other frameworks.",
+      "for_agent": "Keep framework docs and CI fixtures limited to JUnit 4 and 5; leave Kotest and TestNG wiring to consumers.",
+      "kind": "decided",
+      "evidence": [
+        {"source": "s77", "quote": "This PR narrows the documented + tested surface to **JUnit 4** (built-in `TestRule`) and **JUnit 5** (Jupiter via the documented `setup`/`teardown` pattern)."},
+        {"source": "s77", "quote": "We're just not committing to maintain README samples or CI fixtures for them."}
+      ]
+    },
+    {
+      "headline": "Use the Android KMP library plugin under AGP 9",
+      "why": "The AGP 9 upgrade broke IDE sync for the legacy Android plugin pairing even with legacy-behavior flags.",
+      "for_agent": "Use `com.android.kotlin.multiplatform.library` for KMP fixtures on AGP 9 instead of pairing KMP with `com.android.library`.",
+      "kind": "decided",
+      "evidence": [
+        {"source": "s69", "quote": "Is there an issue with using `com.android.kotlin.multiplatform.library`?"},
+        {"source": "s69", "quote": "I guess I didn't realize that AGP 9.0 now forces this, despite adding the flags to maintain legacy behavior."}
+      ]
+    },
+    {
+      "headline": "Scope Paparazzi to Android tests in KMP",
+      "why": "The shared test configuration made non-Android targets resolve an Android-only runtime.",
+      "for_agent": "Add Paparazzi to the Android test configuration, not `commonTestImplementation`, in KMP projects.",
+      "kind": "decided",
+      "evidence": [
+        {"source": "s84", "quote": "if the problem being solved is Paparazzi to move away from \"commonTestImplementation\", then this test would never hit?"}
+      ]
+    },
+    {
+      "headline": "Leave main-dispatcher policing to consumers",
+      "why": "The team did not consider enforcing how consumers use the main dispatcher to be Paparazzi's responsibility.",
+      "for_agent": "If a codebase needs to forbid `Dispatchers.setMain` in snapshot tests, enforce that in its own test rule.",
+      "kind": "ruled_out",
+      "evidence": [
+        {"source": "s175", "quote": "Closing this PR as we are not sure this is Paparazzi's responsibility to manage main dispatchers"},
+        {"source": "s176", "quote": "is it appropriate for this library to be the watchdog for this potential scenario versus a custom test rule in your codebase"}
+      ]
+    },
+    {
+      "headline": "Fix cache inputs rather than disabling caching",
+      "why": "Unexpected cache hits may reflect incomplete task inputs, not a reason to make the Gradle plugin tests uncacheable.",
+      "for_agent": "If `paparazzi-gradle-plugin:test` gets stale cache hits, investigate its inputs instead of disabling caching.",
+      "kind": "ruled_out",
+      "evidence": [
+        {"source": "s230", "quote": "If there is an issue, we should keep task cachability."},
+        {"source": "s230", "quote": "It might be that the inputs aren't correctly set causing the caching issue"}
+      ]
+    },
+    {
+      "headline": "Keep the SystemProperties ASM transform reverted",
+      "why": "The team backed out the transform because it had not established that an ASM factory was the right fix.",
+      "for_agent": "Reassess the approach before restoring the `SystemProperties.native_get` ASM transform.",
+      "kind": "ruled_out",
+      "evidence": [
+        {"source": "s107", "quote": "Going to revisit this before merging to ensure that an ASM factory change here is the best path forward."}
+      ]
+    },
+    {
+      "headline": "Do not migrate AGP ASM workarounds to Byte Buddy",
+      "why": "ASM has more documented examples, and the team cited recurring Robolectric clashes as a cost of Byte Buddy.",
+      "for_agent": "If an upstream AGP fix is available, use it rather than porting the ASM workaround to Byte Buddy.",
+      "kind": "ruled_out",
+      "evidence": [
+        {"source": "s142", "quote": "we actually would prefer to move away from Bytebuddy 😅 and move towards more ASM"},
+        {"source": "s142", "quote": "provided we revert as soon as it's fixed upstream in AGP"}
+      ]
+    },
+    {
+      "headline": "Track layoutlib by version, not by binary contents",
+      "why": "The version determines the layoutlib contents, so fingerprinting the large binaries on each up-to-date check is redundant.",
+      "for_agent": "Use `paparazzi.layoutlib.version` as the task input instead of fingerprinting layoutlib runtime and resource files.",
+      "kind": "decided",
+      "evidence": [
+        {"source": "s79", "quote": "Replace `inputs.files(layoutlibNativeRuntime)` + `inputs.files(layoutlibResources)` with `inputs.property(\"paparazzi.layoutlib.version\", NATIVE_LIB_VERSION)`."},
+        {"source": "s79", "quote": "Content is version-determined; avoids fingerprinting multi-MB binaries on every up-to-date check."}
+      ]
+    }
+  ]
+}

@@ -1,3 +1,5 @@
+import { readsV5Graph, v5NodeKey } from "./db/v5.js";
+import { currentGraphPath } from "./storage.js";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import type {
@@ -31,30 +33,33 @@ import {
   MexPortError,
 } from "../team/contracts/shared.js";
 import type { SqliteDatabase } from "./db/sqlite.js";
+import { GraphStore } from "./db/store.js";
 import type { GraphEngine, SourceChunkMatch } from "./engine.js";
 import { deserializeFingerprint, serializeFingerprint } from "./fingerprint.js";
 import { FingerprintStore } from "./fingerprint-store.js";
 import type { GroundingBaseline, GroundingSubject } from "./grounding.js";
-import {
-  GraphMaintenanceError,
-  rebuildGraph,
-  refreshGraph,
-} from "./maintenance.js";
+import type { rebuildGraph, refreshGraph } from "./maintenance.js";
 import {
   loadFreshGraphReadSession,
+  readStableContainedSource,
   type InternalFreshGraphReadSession,
   type InternalFreshGraphReadResult,
 } from "./read-session.js";
 import { MinHashReconciler } from "./reconcile-engine.js";
 import type { Resolution } from "./reconcile.js";
 import { GRAPH_SNAPSHOT_METADATA_KEY } from "./snapshot.js";
-import { inspectGraphStatus } from "./status.js";
-import { LANGUAGES, NODE_KINDS, type GraphNode } from "./types.js";
+import { createScopedSourcePredicate, inspectGraphStatus } from "./status.js";
+import { prepareCodeHashing } from "./code-hash.js";
+import { createGroundingEvidence, type CommittedBody, type GroundingChangeEvidence } from "./grounding-evidence.js";
+import { BASIC_RESOLUTION, LANGUAGES, NODE_KINDS, type GraphNode } from "./types.js";
 
 const MAX_CURSOR_BYTES = 4 * 1024;
 const MAX_QUERY_CHARS = 256;
 const MAX_SYMBOL_ID_CHARS = 512;
 const MAX_GROUNDING_SYMBOLS = 50;
+const MAX_SYNTHESIS_NODES = 100_000;
+const MAX_SYNTHESIS_EDGES = 500_000;
+const MAX_SYNTHESIS_METADATA_BYTES = 32 * 1024 * 1024;
 const MAX_SEARCH_RESULTS = 500;
 const MAX_RELATION_RESULTS = 500;
 const MAX_SIGNATURE_CHARS = 4 * 1024;
@@ -154,13 +159,41 @@ export interface RepositoryGraphGroundedNode {
 export interface RepositoryGraphGroundingSnapshot {
   /** Exact immutable graph snapshot revision, for composite Wiki cursors. */
   readonly revision: string;
+  /** Apply-only exact source proof, also for a committed link whose node disappeared. */
+  verifySource?(path: string): void;
+  /** Missing targets cannot be reconciled conclusively across a parse gap. */
+  readonly incompleteReason?: string;
   getNode(nodeId: string): RepositoryGraphGroundedNode | null;
   /** Up to 50 direct symbols, in request order without duplicates or source bodies. */
   getSymbols(nodeIds: readonly string[]): readonly CodeSymbol[];
   getFingerprint(nodeId: string): string | null;
   reconcile(nodeId: string, committedFingerprint: string, bodyHash?: string): Resolution | null;
   getBaselineSource(subject: GroundingSubject, nodeId: string): GroundingBaseline | null;
+  /** How a body that differs from its committed hash differs; see `grounding-evidence.ts`. */
+  explainChange(committed: CommittedBody, nodeId: string): GroundingChangeEvidence | null;
+  /** Remember the node's current body under its committed hash, while the two match. */
+  rememberBody(nodeId: string, bodyHash: string): void;
+  /**
+   * Bounded declarations of one file, for resolving code named by file and
+   * symbol or line. Null for a file the graph does not hold or cannot verify.
+   */
+  declarationsInFile(filePath: string): readonly RepositoryGraphDeclaration[] | null;
 }
+
+/** @internal One declaration of a file, without its source body. */
+export interface RepositoryGraphDeclaration {
+  id: string;
+  kind: string;
+  name: string;
+  qualifiedName: string;
+  signature?: string;
+  startLine: number;
+  endLine: number;
+  hasBody: boolean;
+}
+
+/** At most this many declarations are read for one file. */
+const MAX_GROUNDING_FILE_DECLARATIONS = 5_000;
 
 /**
  * @internal Opaque two-phase publication prepared while Graph is fresh.
@@ -173,6 +206,22 @@ export interface RepositoryGraphPreparedPublication<T> {
   preflight(): void | Promise<void>;
   commit(): T | Promise<T>;
   discard(): void | Promise<void>;
+}
+
+/** @internal Structural synthesis reader; no Wiki dependency or raw database escapes. */
+export interface RepositoryGraphSynthesisReader {
+  listFiles(): Array<{ path: string }>;
+  nodesInFile(path: string): Array<{ id: string; kind: string }>;
+  describeNode(id: string): GraphNode | null;
+  callersOf(id: string): string[];
+  calleesOf(id: string): string[];
+  outgoingEdges(id: string): Array<{ source: string; target: string; kind: string }>;
+  readFileLines(path: string): string[];
+}
+
+export interface RepositoryGraphSynthesisSnapshot {
+  codeGraph: RepositoryGraphSynthesisReader;
+  graph: RepositoryGraphGroundingSnapshot;
 }
 
 class GroundingSnapshotCallbackError {
@@ -188,6 +237,8 @@ interface AdapterDependencies {
 
 export interface RepositoryGraphPortOptions {
   dbPath?: string;
+  /** Session policy for consumers that also bind freshness to a workflow's HEAD. Must preserve source/configuration and final-boundary proofs. */
+  loadFreshSession?: typeof loadFreshGraphReadSession;
   /** Hub construction runs separately; ordinary readers and CLI keep their defaults. */
   candidateExecution?: "process";
   /** @internal Deterministic dependency seams for adapter conformance tests. */
@@ -203,19 +254,20 @@ export interface RepositoryGraphPortOptions {
  */
 export class RepositoryGraphPort implements GraphPort {
   readonly #projectRoot: string;
-  readonly #dbPath: string;
+  readonly #explicitDbPath: string | undefined;
+  get #dbPath(): string { return this.#explicitDbPath ?? currentGraphPath(this.#projectRoot); }
   readonly #deps: AdapterDependencies;
   readonly #candidateExecution?: "process";
 
   constructor(projectRoot: string, options: RepositoryGraphPortOptions = {}) {
     this.#projectRoot = resolve(projectRoot);
-    this.#dbPath = options.dbPath ?? resolve(this.#projectRoot, ".mex", "graph.db");
+    this.#explicitDbPath = options.dbPath;
     this.#candidateExecution = options.candidateExecution;
     this.#deps = {
       inspectStatus: options.__internal?.inspectStatus ?? inspectGraphStatus,
-      loadFresh: options.__internal?.loadFresh ?? loadFreshGraphReadSession,
-      refresh: options.__internal?.refresh ?? refreshGraph,
-      rebuild: options.__internal?.rebuild ?? rebuildGraph,
+      loadFresh: options.loadFreshSession ?? options.__internal?.loadFresh ?? loadFreshGraphReadSession,
+      refresh: options.__internal?.refresh ?? (async (...args) => (await import("./maintenance.js")).refreshGraph(...args)),
+      rebuild: options.__internal?.rebuild ?? (async (...args) => (await import("./maintenance.js")).rebuildGraph(...args)),
     };
   }
 
@@ -223,7 +275,7 @@ export class RepositoryGraphPort implements GraphPort {
     try {
       return await this.#deps.inspectStatus({
         projectRoot: this.#projectRoot,
-        dbPath: this.#dbPath,
+        dbPath: this.#explicitDbPath,
       });
     } catch {
       throw portError(
@@ -343,23 +395,150 @@ export class RepositoryGraphPort implements GraphPort {
    */
   async withFreshGroundingSnapshot<T>(
     callback: (snapshot: RepositoryGraphGroundingSnapshot) => T | Promise<T>,
+    options?: { sourceScope?: Set<string> },
   ): Promise<T> {
     try {
+      // Comment and layout comparisons parse source; without grammars every
+      // such hash is null and a changed body simply stays `changed`.
+      await prepareCodeHashing().catch(() => undefined);
       const read = await this.#withFresh(async (context) => {
-        const snapshot = this.#groundingSnapshot(context);
+        const snapshot = this.#groundingSnapshot(context, options?.sourceScope);
         try {
-          return await callback(snapshot.value);
+          const value = await callback(snapshot.value);
+          snapshot.assertSources();
+          return value;
         } catch (error) {
           throw new GroundingSnapshotCallbackError(error);
         } finally {
           snapshot.revoke();
         }
-      });
+      }, undefined, true, options?.sourceScope);
       return read.value;
     } catch (error) {
       if (error instanceof GroundingSnapshotCallbackError) throw error.cause;
       throw error;
     }
+  }
+
+  /** Synthesis requires a complete fresh corpus, including its source evidence. */
+  async withFreshSynthesisSnapshot<T>(
+    callback: (snapshot: RepositoryGraphSynthesisSnapshot) => T | Promise<T>,
+  ): Promise<T> {
+    try {
+      await prepareCodeHashing().catch(() => undefined);
+      return (await this.#withFresh(async (context) => {
+        const snapshot = this.#synthesisSnapshot(context);
+        try { return await callback(snapshot.value); }
+        catch (error) { throw new GroundingSnapshotCallbackError(error); }
+        finally { snapshot.revoke(); }
+      })).value;
+    } catch (error) {
+      if (error instanceof GroundingSnapshotCallbackError) throw error.cause;
+      throw error;
+    }
+  }
+
+  /** Publish exact prepared plans only after the complete Graph freshness proof. */
+  async withFreshSynthesisPublication<T>(
+    prepare: (snapshot: RepositoryGraphSynthesisSnapshot) => RepositoryGraphPreparedPublication<T> | Promise<RepositoryGraphPreparedPublication<T>>,
+  ): Promise<T> {
+    let prepared: RepositoryGraphPreparedPublication<T> | undefined;
+    let commitStarted = false;
+    let committed: T | undefined;
+    await prepareCodeHashing().catch(() => undefined);
+    try {
+      await this.#withFresh(async (context) => {
+        const snapshot = this.#synthesisSnapshot(context);
+        try {
+          prepared = await prepare(snapshot.value);
+          await prepared.preflight();
+          return prepared;
+        } catch (error) { throw new GroundingSnapshotCallbackError(error); }
+        finally { snapshot.revoke(); }
+      }, async (publication) => {
+        commitStarted = true;
+        committed = await publication.commit();
+      });
+      return committed!;
+    } catch (error) {
+      if (prepared !== undefined && !commitStarted) {
+        try { await prepared.discard(); } catch { /* Preserve the original refusal. */ }
+      }
+      if (error instanceof GroundingSnapshotCallbackError) throw error.cause;
+      throw error;
+    }
+  }
+
+  #synthesisSnapshot(context: FreshContext): { value: RepositoryGraphSynthesisSnapshot; revoke(): void } {
+    // Refuse oversized evidence before materializing it. Never silently omit
+    // a dependency that could make a proposed behavioral claim false.
+    const nodeColumns = ["id", "kind", "name", "qualified_name", "container_id", "identity_key", "file_path", "language",
+      "start_line", "end_line", "start_column", "end_column", "docstring", "signature", "visibility",
+      "is_exported", "is_async", "is_static", "is_abstract", "decorators", "type_parameters", "return_type", "body_hash", "updated_at"];
+    const edgeColumns = ["id", "source", "target", "kind", "metadata", "line", "col", "provenance", "confidence", "resolution_method", "evidence"];
+    // Compiler identity keys contain NUL separators. SQLite length(TEXT)
+    // stops there, so use byte lengths for every closed, internal column name.
+    const byteLengths = (columns: readonly string[]) => columns
+      .map(column => `coalesce(length(CAST(${column} AS BLOB)), 0)`).join(" + ");
+    const counts = context.session.db.prepare(`SELECT
+      (SELECT count(*) FROM nodes) AS nodes,
+      (SELECT count(*) FROM edges) AS edges,
+      (SELECT coalesce(sum(${byteLengths(nodeColumns)}), 0) FROM nodes)
+      + (SELECT coalesce(sum(${byteLengths(edgeColumns)}), 0) FROM edges) AS bytes`).get() as
+      { nodes: number; edges: number; bytes: number };
+    if (Number(counts.nodes) > MAX_SYNTHESIS_NODES || Number(counts.edges) > MAX_SYNTHESIS_EDGES
+      || Number(counts.bytes) > MAX_SYNTHESIS_METADATA_BYTES) {
+      throw invalid("The graph exceeds the bounded synthesis evidence limit. Narrow the indexed corpus before synthesis.");
+    }
+    // Match the complete NodeRow/EdgeRow materialized by GraphStore, including
+    // fields synthesis ignores but the shared grounding/neighbor readers decode.
+    const grounding = this.#groundingSnapshot(context);
+    let active = true;
+    let nodes: Map<string, GraphNode> | undefined;
+    let files: Map<string, Array<{ id: string; kind: string }>> | undefined;
+    const assertActive = () => {
+      if (!active) throw interruptedRead("The graph synthesis snapshot is no longer active.");
+    };
+    const load = () => {
+      assertActive();
+      if (nodes && files) return;
+      nodes = new Map();
+      files = new Map();
+      for (const node of new GraphStore(context.session.db).getAllNodes()) {
+        nodes.set(node.id, node);
+        const entries = files.get(node.filePath) ?? [];
+        entries.push({ id: node.id, kind: node.kind });
+        files.set(node.filePath, entries);
+      }
+    };
+    const codeGraph: RepositoryGraphSynthesisReader = {
+      listFiles() { load(); return [...files!.keys()].sort().map(path => ({ path })); },
+      nodesInFile(path) { load(); return files!.get(path) ?? []; },
+      describeNode(id) { load(); return nodes!.get(id) ?? null; },
+      callersOf(id) {
+        assertActive();
+        return context.session.graph.getIncoming(id, ["calls"])
+          .filter(({ edge }) => edge.resolutionMethod !== BASIC_RESOLUTION)
+          .map(({ edge }) => edge.source);
+      },
+      calleesOf(id) {
+        assertActive();
+        return context.session.graph.getOutgoing(id, ["calls"])
+          .filter(({ edge }) => edge.resolutionMethod !== BASIC_RESOLUTION)
+          .map(({ edge }) => edge.target);
+      },
+      outgoingEdges(id) {
+        assertActive();
+        return context.session.graph.getOutgoing(id)
+          .filter(({ edge }) => edge.resolutionMethod !== BASIC_RESOLUTION)
+          .map(({ edge }) => ({ source: edge.source, target: edge.target, kind: edge.kind }));
+      },
+      readFileLines(path) { assertActive(); return readIndexedSource(context, path).split("\n"); },
+    };
+    return {
+      value: { codeGraph, graph: grounding.value },
+      revoke() { active = false; grounding.revoke(); nodes = undefined; files = undefined; },
+    };
   }
 
   /**
@@ -374,6 +553,7 @@ export class RepositoryGraphPort implements GraphPort {
     let prepared: RepositoryGraphPreparedPublication<T> | undefined;
     let commitStarted = false;
     let committed: T | undefined;
+    await prepareCodeHashing().catch(() => undefined);
     try {
       await this.#withFresh(async (context) => {
         const snapshot = this.#groundingSnapshot(context);
@@ -389,7 +569,7 @@ export class RepositoryGraphPort implements GraphPort {
       }, async (publication) => {
         commitStarted = true;
         committed = await publication.commit();
-      });
+      }, true);
       return committed!;
     } catch (error) {
       if (prepared !== undefined && !commitStarted) {
@@ -405,12 +585,52 @@ export class RepositoryGraphPort implements GraphPort {
     }
   }
 
-  #groundingSnapshot(context: FreshContext): {
+  #groundingSnapshot(context: FreshContext, sourceScope?: Set<string>): {
     value: RepositoryGraphGroundingSnapshot;
     revoke(): void;
+    assertSources(): void;
   } {
       const store = new FingerprintStore(context.session.db);
       const reconciler = new MinHashReconciler(store);
+      const incomplete = context.session.degradations.includes("parse-degraded");
+      const files = incomplete ? context.session.graph.getIndexedFiles?.() ?? [] : [];
+      const healthyFiles = new Set(files.filter(file => file.parseStatus === "ok").map(file => file.path));
+      const gaps = files.filter(file => file.parseStatus !== "ok").map(file => file.path).sort();
+      const incompleteReason = incomplete
+        ? `The code graph has incomplete parses${gaps.length ? ` in ${gaps.slice(0, 8).join(", ").slice(0, 1_024)}${gaps.length > 8 ? ", …" : ""}` : ""}. This target cannot be verified. Fix those files or explicitly exclude intentional fixtures, then run \`mex graph\`.`
+        : undefined;
+      const verifiedSources = new Set<string>();
+      const isScopedSource = sourceScope ? createScopedSourcePredicate(this.#projectRoot) : undefined;
+      let sourceRefusal: MexPortError | undefined;
+      const verifySource = (path: string): void => {
+        if (!sourceScope) return;
+        assertActive();
+        sourceScope.add(validateRequestedPath(path));
+        if (verifiedSources.has(path)) return;
+        try {
+          const indexed = context.session.db.prepare("SELECT content_hash FROM files WHERE path = ?").get(path) as
+            { content_hash: string } | undefined;
+          // An absent row outside the corpus is a missing grounding, not source drift.
+          if (!indexed && !isScopedSource!(path)) return;
+          if (!indexed || sha256(readStableContainedSource(this.#projectRoot, path).toString("utf8")) !== indexed.content_hash) {
+            throw new Error("Source changed");
+          }
+          verifiedSources.add(path);
+        } catch {
+          sourceRefusal = portError("INDEX_STALE", 409, "Graph inputs changed",
+            "The graph's source or configuration changed. Refresh it before verifying groundings.");
+          throw sourceRefusal;
+        }
+      };
+      const getVerifiedNode = (nodeId: string) => {
+        const node = context.session.graph.getNode(nodeId);
+        if (node) verifySource(node.filePath);
+        return node && (!incomplete || healthyFiles.has(node.filePath)) ? node : null;
+      };
+      const evidence = createGroundingEvidence({
+        projectRoot: this.#projectRoot,
+        getNode: getVerifiedNode,
+      });
       let active = true;
       const assertActive = (): void => {
         if (!active) {
@@ -419,6 +639,8 @@ export class RepositoryGraphPort implements GraphPort {
       };
       const snapshot: RepositoryGraphGroundingSnapshot = {
         revision: context.revision,
+        ...(sourceScope ? { verifySource } : {}),
+        ...(incompleteReason ? { incompleteReason } : {}),
         getSymbols(nodeIds) {
           assertActive();
           if (!Array.isArray(nodeIds) || nodeIds.length > MAX_GROUNDING_SYMBOLS) {
@@ -427,19 +649,20 @@ export class RepositoryGraphPort implements GraphPort {
           const ids = [...new Set(Array.from(nodeIds, validateSymbolId))];
           try {
             return ids.flatMap((id) => {
-              const node = context.session.graph.getNode(id);
+              const node = getVerifiedNode(id);
               // Graph point reads also follow aliases. Only the requested
               // declaration belongs in this direct-symbol projection.
               return node?.id === id ? [projectNode(node)] : [];
             });
-          } catch {
+          } catch (error) {
+            if (error instanceof MexPortError) throw error;
             throw interruptedRead("The graph grounding snapshot could not read symbols safely.");
           }
         },
         getNode(nodeId) {
           assertActive();
           try {
-            const node = context.session.graph.getNode(nodeId);
+            const node = getVerifiedNode(nodeId);
             return node === null ? null : {
               id: node.id,
               bodyHash: node.bodyHash ?? null,
@@ -447,25 +670,34 @@ export class RepositoryGraphPort implements GraphPort {
               startLine: node.startLine,
               endLine: node.endLine,
             };
-          } catch {
+          } catch (error) {
+            if (error instanceof MexPortError) throw error;
             throw interruptedRead("The graph grounding snapshot could not read a node safely.");
           }
         },
         getFingerprint(nodeId) {
           assertActive();
           try {
+            if ((incomplete || sourceScope) && !getVerifiedNode(nodeId)) return null;
             const fingerprint = store.get(nodeId);
             return fingerprint === null ? null : serializeFingerprint(fingerprint);
-          } catch {
+          } catch (error) {
+            if (error instanceof MexPortError) throw error;
             throw interruptedRead("The graph grounding snapshot could not read a fingerprint safely.");
           }
         },
         reconcile(nodeId, committedFingerprint, bodyHash) {
           assertActive();
           try {
+            if (incomplete) return null;
             const fingerprint = deserializeFingerprint(committedFingerprint);
-            return fingerprint === null ? null : reconciler.reconcile(nodeId, fingerprint, bodyHash);
-          } catch {
+            if (fingerprint === null) return null;
+            const result = reconciler.reconcile(nodeId, fingerprint, bodyHash);
+            if (sourceScope && result.kind === "MOVED") getVerifiedNode(result.nodeId);
+            if (sourceScope && result.kind === "AMBIGUOUS") getVerifiedNode(result.candidate);
+            return result;
+          } catch (error) {
+            if (error instanceof MexPortError) throw error;
             throw interruptedRead("The graph grounding snapshot could not reconcile a code reference safely.");
           }
         },
@@ -477,9 +709,45 @@ export class RepositoryGraphPort implements GraphPort {
             throw interruptedRead("The graph grounding snapshot could not read a baseline safely.");
           }
         },
+        explainChange(committed, nodeId) {
+          assertActive();
+          return evidence.explainChange(committed, nodeId);
+        },
+        rememberBody(nodeId, bodyHash) {
+          assertActive();
+          evidence.rememberBody(nodeId, bodyHash);
+        },
+        declarationsInFile(filePath) {
+          assertActive();
+          if (typeof filePath !== "string" || filePath.length === 0 || filePath.length > 1_024) return null;
+          if (incomplete && !healthyFiles.has(filePath)) return null;
+          try {
+            const rows = context.session.db.prepare(
+              `SELECT id, kind, name, qualified_name, signature, start_line, end_line, body_hash
+                 FROM nodes WHERE file_path = ? ORDER BY start_line, end_line DESC LIMIT ?`,
+            ).all(filePath, MAX_GROUNDING_FILE_DECLARATIONS) as Array<{
+              id: string; kind: string; name: string; qualified_name: string | null; signature: string | null;
+              start_line: number; end_line: number; body_hash: string | null;
+            }>;
+            if (rows.length === 0) return null;
+            return rows.map((row) => ({
+              id: row.id,
+              kind: row.kind,
+              name: row.name,
+              qualifiedName: row.qualified_name ?? row.name,
+              ...(row.signature === null ? {} : { signature: row.signature }),
+              startLine: Number(row.start_line),
+              endLine: Number(row.end_line),
+              hasBody: row.body_hash !== null,
+            }));
+          } catch {
+            throw interruptedRead("The graph grounding snapshot could not read a file's declarations safely.");
+          }
+        },
       };
       return {
         value: snapshot,
+        assertSources() { if (sourceRefusal) throw sourceRefusal; },
         revoke() {
           active = false;
         },
@@ -498,13 +766,15 @@ export class RepositoryGraphPort implements GraphPort {
         ? await this.#deps.refresh(this.#projectRoot, executionOptions)
         : await this.#deps.rebuild(this.#projectRoot, executionOptions);
     } catch (error) {
-      throw translateMaintenanceError(error);
+      throw await translateMaintenanceError(error);
     }
   }
 
   async #withFresh<T>(
     build: (context: FreshContext) => T | Promise<T>,
     afterValidation?: (value: T) => void | Promise<void>,
+    allowParseDegraded = false,
+    sourceScope?: Set<string>,
   ): Promise<{
     revision: string;
     status: GraphStatus;
@@ -515,6 +785,8 @@ export class RepositoryGraphPort implements GraphPort {
       loaded = await this.#deps.loadFresh(this.#projectRoot, {
         dbPath: this.#dbPath,
         loadSession: true,
+        ...(allowParseDegraded ? { allowDegradedReads: true } : {}),
+        ...(sourceScope ? { sourceScope } : {}),
       });
     } catch {
       throw interruptedRead("The graph changed or became unavailable before the read began.");
@@ -522,6 +794,11 @@ export class RepositoryGraphPort implements GraphPort {
     const session = loaded.session;
     if (!session) throw errorForStatus(loaded.graphStatus);
     try {
+      if (session.degradations.length && (!allowParseDegraded
+        || session.degradations.some(degradation => degradation !== "parse-degraded"))) {
+        throw portError("INDEX_STALE", 409, "Graph inputs changed",
+          "The graph's source or configuration changed. Refresh it before verifying groundings.");
+      }
       const revision = readSnapshotRevision(session.db);
       const context: FreshContext = {
         session,
@@ -872,17 +1149,23 @@ function queryRelationRows(
   direction: "callers" | "callees",
   limit: number,
 ): RelationRow[] {
-  const predicate = direction === "callers" ? "edges.target = ?" : "edges.source = ?";
+  const side = direction === "callers" ? "target" : "source";
+  const native = readsV5Graph(db);
+  const key = native ? v5NodeKey(db, symbolId) : symbolId;
+  if (key === undefined) return [];
+  const predicate = `edges.${side}${native ? "_key" : ""} = ?`;
+  const path = native ? "edges.source_path" : "source_nodes.file_path";
+  const join = native ? "" : "JOIN nodes source_nodes ON source_nodes.id = edges.source";
   return db.prepare(
     `SELECT edges.source, edges.target, edges.kind, edges.line, edges.col,
-            edges.confidence, edges.provenance, source_nodes.file_path AS source_path
-       FROM edges
-       JOIN nodes source_nodes ON source_nodes.id = edges.source
+            edges.confidence, edges.provenance, ${path} AS source_path
+       FROM edges ${join}
       WHERE ${predicate} AND edges.kind = 'calls'
+        AND edges.resolution_method IS NOT '${BASIC_RESOLUTION}'
       ORDER BY edges.source, edges.target, edges.kind,
                IFNULL(edges.line, -1), IFNULL(edges.col, -1), edges.id
       LIMIT ?`,
-  ).all(symbolId, limit) as RelationRow[];
+  ).all(key, limit) as RelationRow[];
 }
 
 function projectRelationRow(row: RelationRow): GraphRelation {
@@ -973,25 +1256,30 @@ function queryDistinctCallerRows(
   symbolId: string,
   limit: number,
 ): RelationRow[] {
+  const native = readsV5Graph(db);
+  const key = native ? v5NodeKey(db, symbolId) : symbolId;
+  if (key === undefined) return [];
+  const path = native ? "edges.source_path" : "source_nodes.file_path";
+  const join = native ? "" : "JOIN nodes source_nodes ON source_nodes.id = edges.source";
   return db.prepare(
     `WITH ranked_callers AS (
        SELECT edges.source, edges.target, edges.kind, edges.line, edges.col,
               edges.confidence, edges.provenance,
-              source_nodes.file_path AS source_path,
+              ${path} AS source_path,
               ROW_NUMBER() OVER (
                 PARTITION BY edges.source
                 ORDER BY IFNULL(edges.line, -1), IFNULL(edges.col, -1), edges.id
               ) AS caller_rank
-         FROM edges
-         JOIN nodes source_nodes ON source_nodes.id = edges.source
-        WHERE edges.target = ? AND edges.kind = 'calls'
+         FROM edges ${join}
+        WHERE edges.target${native ? "_key" : ""} = ? AND edges.kind = 'calls'
+          AND edges.resolution_method IS NOT '${BASIC_RESOLUTION}'
      )
      SELECT source, target, kind, line, col, confidence, provenance, source_path
        FROM ranked_callers
       WHERE caller_rank = 1
       ORDER BY source, target, kind, IFNULL(line, -1), IFNULL(col, -1)
       LIMIT ?`,
-  ).all(symbolId, limit) as RelationRow[];
+  ).all(key, limit) as RelationRow[];
 }
 
 function resolveImpactRoots(
@@ -1564,7 +1852,8 @@ function errorForStatus(status: GraphStatus): MexPortError {
   }
 }
 
-function translateMaintenanceError(error: unknown): MexPortError {
+async function translateMaintenanceError(error: unknown): Promise<MexPortError> {
+  const { GraphMaintenanceError } = await import("./maintenance.js");
   if (error instanceof MexPortError) return error;
   if (!(error instanceof GraphMaintenanceError)) {
     return portError(
@@ -1625,6 +1914,8 @@ function translateMaintenanceError(error: unknown): MexPortError {
         "Graph changed during maintenance",
         "The published graph or source corpus changed during maintenance. Retry from current state.",
       );
+    case "GRAPH_ENGINE_MEMORY_LIMIT":
+      return portError("JOB_FAILED", 500, "Graph engine memory limit reached", error.message);
     case "GRAPH_CANDIDATE_INVALID":
     case "GRAPH_PUBLICATION_FAILED":
       return portError(

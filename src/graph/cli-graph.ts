@@ -1,66 +1,72 @@
+export { runGraphStatus, formatGraphSourceChanges } from "./cli-status.js";
 import type {
-  GraphRefreshResult, GraphSourceChanges, GraphStatus,
+  GraphRefreshResult, GraphStatus,
 } from "../team/contracts/graph.js";
+import type { Diagnostic } from "../team/contracts/shared.js";
 import {
   GraphMaintenanceError,
+  ensureGraphCurrent,
   repairGraph,
   rebuildGraph,
   refreshGraph,
   type GraphMaintenanceResult,
 } from "./maintenance.js";
+import { graphEngineFallbackMessage, graphEngineRuntimeLabel } from "./engine-languages.js";
 import { inspectGraphStatus } from "./status.js";
 import { coverageFields, readStoredGraphCoverage, type GraphCoverageObservation } from "./coverage.js";
+import { composeGraphCommandLine } from "./coverage-line.js";
+
+/**
+ * CLI maintenance builds in the graph worker, as the Hub does: the worker gets
+ * a heap sized to the machine (see `graphWorkerHeap`) and a heap failure is
+ * reported with its cause instead of crashing this process at Node's default
+ * limit, which a large TypeScript monorepo exceeds.
+ */
+const CLI_GRAPH_EXECUTION = { candidateExecution: "process" } as const;
 
 export interface GraphCommandOptions {
   /** Project root to inspect or maintain (defaults to cwd). */
   root?: string;
   /** Emit the complete machine-readable result. */
   json?: boolean;
-}
-
-/** Strictly read-only graph health/freshness command. */
-export async function runGraphStatus(options: GraphCommandOptions = {}): Promise<void> {
-  const rootDir = options.root ?? process.cwd();
-  const status = await inspectGraphStatus({ projectRoot: rootDir });
-  if (options.json) console.log(JSON.stringify(status, null, 2));
-  else printStatus(status);
+  /** Rebuild even when the existing graph is fresh. */
+  force?: boolean;
 }
 
 /** Explicit correctness-first refresh through the existing full semantic sync path. */
 export async function runGraphRefresh(options: GraphCommandOptions = {}): Promise<void> {
   const rootDir = options.root ?? process.cwd();
-  const result = await refreshGraph(rootDir);
+  const result = await refreshGraph(rootDir, CLI_GRAPH_EXECUTION);
   const coverage = await readStoredGraphCoverage(rootDir, result.status.status === "fresh");
   if (options.json) console.log(JSON.stringify({ ...result, ...coverageFields(coverage) }, null, 2));
-  else {
-    printMaintenance("refreshed", result);
-    printUnindexedSources(coverage);
-  }
+  else printMaintenance("refreshed", result, coverage);
 }
 
 /** Explicit isolated candidate rebuild with atomic publication and recovery. */
 export async function runGraphRebuild(options: GraphCommandOptions = {}): Promise<void> {
   const rootDir = options.root ?? process.cwd();
-  const result = await rebuildGraph(rootDir);
+  const result = await rebuildGraph(rootDir, CLI_GRAPH_EXECUTION);
   const coverage = await readStoredGraphCoverage(rootDir, result.status.status === "fresh");
   if (options.json) console.log(JSON.stringify({ ...result, ...coverageFields(coverage) }, null, 2));
-  else {
-    printMaintenance("rebuilt", result);
-    printUnindexedSources(coverage);
-  }
+  else printMaintenance("rebuilt", result, coverage);
 }
 
-/** Backward-compatible `mex graph`, now implemented as a safe rebuild. */
+/** Ensure a current graph, reusing a fresh store without writing. */
 export async function runGraph(options: GraphCommandOptions = {}): Promise<void> {
   const rootDir = options.root ?? process.cwd();
-  const result = await rebuildGraph(rootDir);
+  const result = await ensureGraphCurrent(rootDir, { ...CLI_GRAPH_EXECUTION, force: options.force });
   const coverage = await readStoredGraphCoverage(rootDir, result.status.status === "fresh");
+  // The graph is ready: entries that link code by file hash get fingerprints.
+  const { upgradeEntryChecks } = await import("../knowledge/check-upgrade.js");
+  const upgrade = upgradeEntryChecks({ projectPath: rootDir });
   if (options.json) {
     console.log(JSON.stringify({
+      operation: result.operation,
       filesIndexed: result.filesIndexed,
       nodesCreated: result.nodesCreated,
       edgesCreated: result.edgesCreated,
       durationMs: result.durationMs,
+      ...(result.refresh ? { refresh: result.refresh } : {}),
       health: {
         ok: result.status.parseHealth.ok,
         partial: result.status.parseHealth.partial,
@@ -68,19 +74,34 @@ export async function runGraph(options: GraphCommandOptions = {}): Promise<void>
       },
       ...coverageFields(coverage),
       ...(result.skipped && result.skipped.length > 0 ? { skipped: result.skipped } : {}),
-      ...(result.declinedInputs && result.declinedInputs.length > 0
-        ? { declinedInputs: result.declinedInputs }
-        : {}),
+      ...(result.engine ? { engine: result.engine } : {}),
+      ...(upgrade.upgraded > 0 ? { checksUpgraded: { entries: upgrade.upgraded, checks: upgrade.checks } } : {}),
     }, null, 2));
     return;
   }
-  console.log(
-    `Code graph built: ${result.nodesCreated} nodes, ${result.edgesCreated} edges `
-      + `across ${result.filesIndexed} files in ${result.durationMs}ms → .mex/graph.db`,
-  );
-  printUnindexedSources(coverage);
-  printSkippedSources(result.skipped);
-  printDeclinedInputs(result.declinedInputs);
+  const line = result.operation === "unchanged"
+    ? `Code graph already fresh; no files indexed (${result.durationMs}ms).`
+    : `Code graph ${result.operation === "refresh" ? "refreshed" : "built"}: ${result.nodesCreated} nodes, ${result.edgesCreated} edges `
+      + `across ${result.filesIndexed} files in ${result.durationMs}ms`;
+  emitGraphSummary(line, result, coverage, () => {
+    if (upgrade.upgraded > 0) {
+      console.log(`Upgraded ${upgrade.checks} file-hash check${upgrade.checks === 1 ? "" : "s"} in ${upgrade.upgraded} note${upgrade.upgraded === 1 ? "" : "s"} to code fingerprints.`);
+    }
+  });
+}
+
+function printEngineReport(report: GraphRefreshResult["engine"]): void {
+  if (!report) return;
+  const languages = report.languages.join(", ");
+  if (report.files === 0 && report.fallbackFiles > 0) {
+    console.log(graphEngineFallbackMessage(report));
+    return;
+  }
+  const usage = report.wallMs === undefined ? "" : ` in ${report.wallMs}ms, peak ${report.peakRssMb} MiB`;
+  const engine = report.runtime ? `Graph engine (${graphEngineRuntimeLabel(report.runtime)})` : "Rust graph engine";
+  console.log(`${engine} built ${report.files} ${languages} file(s)${usage}.`);
+  if (report.nativeUnavailable) console.log(`WASI fallback ran because ${report.nativeUnavailable}.`);
+  if (report.fallbackFiles > 0) console.log(graphEngineFallbackMessage(report));
 }
 
 /**
@@ -126,23 +147,7 @@ function printSkippedSources(skipped: GraphRefreshResult["skipped"]): void {
   console.log("Add a glob to \"graph.ignore\" in .mex/config.json to exclude a path deliberately.");
 }
 
-/**
- * Name the config inputs the graph refused to read.
- *
- * Every source file is still in the graph; what is reduced is type resolution
- * for the affected project, which is otherwise invisible.
- */
-function printDeclinedInputs(declined: GraphRefreshResult["declinedInputs"]): void {
-  if (!declined || declined.length === 0) return;
-  const shown = declined.slice(0, MAX_SKIPPED_PATHS_SHOWN);
-  console.log(
-    `Declined ${declined.length} TypeScript config input(s) outside the project; `
-      + "type resolution for the affected projects is less complete:",
-  );
-  for (const input of shown) console.log(`  ${input.filePath}`);
-  const omitted = declined.length - shown.length;
-  if (omitted > 0) console.log(`  …and ${omitted} more (use --json for the full list)`);
-}
+
 
 /** Human output stays bounded; `--json` carries the complete list. */
 const MAX_SKIPPED_PATHS_SHOWN = 10;
@@ -178,54 +183,37 @@ export function describeGraphMaintenanceFailure(error: unknown): string {
 
 const MAX_DIAGNOSTICS_SHOWN = 20;
 
-function printStatus(status: GraphStatus): void {
-  const branch = status.currentRepo.branch ?? "detached/no branch";
-  const head = status.currentRepo.head?.slice(0, 12) ?? "no HEAD";
-  const changes = status.changes;
-  console.log(`Graph status: ${status.status}`);
-  console.log(`Repository: ${branch} @ ${head}${status.currentRepo.dirty ? " (dirty)" : ""}`);
-  if (status.inspected === false) {
-    console.log("Last successful index: not inspected");
-    console.log("Sources: not inspected");
-    console.log("Parse health: not inspected");
-  } else {
-    console.log(`Last successful index: ${status.lastSuccessfulIndexAt ?? "never"}`);
-    console.log(formatGraphSourceChanges(changes));
-    console.log(
-      `Parse health: ${status.parseHealth.ok} ok, ${status.parseHealth.partial} partial, `
-        + `${status.parseHealth.failed} failed`,
-    );
-  }
-  for (const diagnostic of status.diagnostics) {
-    console.log(`${diagnostic.severity.toUpperCase()} ${diagnostic.code}: ${diagnostic.message}`);
-  }
-  const command = status.diagnostics
-    .flatMap((diagnostic) => diagnostic.remediation ?? [])
-    .find((action) => action.command)?.command;
-  if (command) console.log(`Next: ${command}`);
+/**
+ * Files the published map holds. A run that changes nothing reports
+ * `filesIndexed: 0` for this pass, which is not the same as an empty map.
+ */
+function mappedFileCount(result: { filesIndexed: number; status: GraphStatus }): number {
+  return result.status.inspected === false ? result.filesIndexed : result.status.parseHealth.total;
 }
 
-/** Internal human-output formatter; JSON output retains the complete contract. */
-export function formatGraphSourceChanges(changes: GraphSourceChanges): string {
-  if (changes.truncated) {
-    const shown = changes.added.length + changes.modified.length + changes.deleted.length;
-    const omitted = Math.max(0, changes.total - shown);
-    const omission = omitted > 0 ? `${omitted} paths omitted` : "path details truncated";
-    return `Sources: ${changes.total} changed (`
-      + `${changes.added.length} added shown, ${changes.modified.length} modified shown, `
-      + `${changes.deleted.length} deleted shown; ${omission})`;
-  }
-  return `Sources: ${changes.total} changed `
-    + `(${changes.added.length} added, ${changes.modified.length} modified, ${changes.deleted.length} deleted)`;
-}
-
-function printMaintenance(verb: "refreshed" | "rebuilt", result: GraphMaintenanceResult): void {
-  console.log(
-    `Code graph ${verb}: ${result.nodesCreated} nodes, ${result.edgesCreated} edges `
-      + `across ${result.filesIndexed} files in ${result.durationMs}ms; status ${result.status.status}.`,
-  );
+function emitGraphSummary(
+  line: string,
+  result: { filesIndexed: number; status: GraphStatus; skipped?: GraphRefreshResult["skipped"]; engine?: GraphRefreshResult["engine"] },
+  coverage: GraphCoverageObservation | null,
+  between?: () => void,
+): void {
+  const mapped = mappedFileCount(result);
+  const composed = composeGraphCommandLine(line, mapped, coverage?.histogram);
+  console.log(composed.line);
+  between?.();
+  // The extension list repeats the sentence when the uncovered language is the point.
+  if (!composed.namedUncovered) printUnindexedSources(coverage);
   printSkippedSources(result.skipped);
-  printDeclinedInputs(result.declinedInputs);
+  // An empty map has nothing the engine built; the sentence already said so.
+  if (!(composed.namedUncovered && mapped === 0)) printEngineReport(result.engine);
+}
+
+function printMaintenance(verb: "refreshed" | "rebuilt", result: GraphMaintenanceResult, coverage: GraphCoverageObservation | null): void {
+  const line = verb === "refreshed" && result.status.status === "fresh" && result.filesIndexed === 0 && !result.refresh
+    ? "Code graph is current. No files needed indexing."
+    : `Code graph ${verb}: ${result.nodesCreated} nodes, ${result.edgesCreated} edges `
+      + `across ${result.filesIndexed} files in ${result.durationMs}ms; status ${result.status.status}.`;
+  emitGraphSummary(line, result, coverage);
   if (result.recoveryPath) {
     console.log(`Previous index retained for local recovery: ${result.recoveryPath}`);
   }

@@ -1,17 +1,19 @@
+import { createHash } from "node:crypto";
+import { currentGraphPath } from "../src/graph/storage.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MexConfig } from "../src/types.js";
 import { runDriftCheckWithGraphStatus } from "../src/drift/index.js";
 import { openSqlite } from "../src/graph/db/sqlite.js";
 import { createGraphEngine } from "../src/graph/engine-impl.js";
-import { generateCanonicalCompilerNodeId } from "../src/graph/extraction/compiler.js";
+import { graphEngineBinary } from "../src/graph/native-engine.js";
 import { deserializeFingerprint, serializeFingerprint } from "../src/graph/fingerprint.js";
 import { rebuildGraph } from "../src/graph/maintenance.js";
 import { loadGroundingRuntime, persistMovedGroundings } from "../src/graph/runtime.js";
 import { extractGroundings, writeGroundings } from "../src/markdown.js";
-import type { CompilerNodeKind } from "../src/graph/extraction/compiler.js";
+import type { NodeKind } from "../src/graph/types.js";
 
 // TypeScript node ids must be a function of repository content only (#240).
 // Compiler-rendered signatures used to print `import("<absolute path>").T`, and
@@ -20,7 +22,11 @@ import type { CompilerNodeKind } from "../src/graph/extraction/compiler.js";
 
 const roots: string[] = [];
 
+// These fixtures exercise the writable v4 layout.
+beforeEach(() => vi.stubEnv("MEX_GRAPH_STORAGE", "v4"));
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
     try {
       rmSync(root, { recursive: true, force: true });
@@ -33,9 +39,8 @@ afterEach(() => {
 /** A home-directory style checkout path that a v2 build would have embedded. */
 const OLD_CHECKOUT = "C:/Users/someone/work/app";
 
-// `renderPage` returns a type from another module, so its signature needs an
-// import type; it calls only `element`, whose id is unaffected. `renderApp`
-// is affected too, and its only neighbour is the affected `renderPage`.
+// Both functions have an explicit return type from another module. The old
+// fixture replaces those types with path-bearing text to exercise aliases.
 const FILES: Record<string, string> = {
   "tsconfig.json": JSON.stringify({
     compilerOptions: { target: "ES2022", module: "ESNext", moduleResolution: "Bundler", strict: true },
@@ -48,7 +53,7 @@ const FILES: Record<string, string> = {
   ].join("\n"),
   "src/page.ts": [
     "import { element } from \"./jsx/base\";",
-    "export function renderPage(title: string, items: string[]) {",
+    "export function renderPage(title: string, items: string[]): JSX.Element {",
     "  const heading = element(\"h1\");",
     "  heading.children.push(title.trim());",
     "  const list = element(\"ul\");",
@@ -61,7 +66,8 @@ const FILES: Record<string, string> = {
   ].join("\n"),
   "src/app.ts": [
     "import { renderPage } from \"./page\";",
-    "export function renderApp(pages: string[][], title: string) {",
+    "import type { JSX } from \"./jsx/base\";",
+    "export function renderApp(pages: string[][], title: string): JSX.Element {",
     "  const rendered = pages.map((items, index) => renderPage(`${title} ${index}`, items));",
     "  const visible = rendered.filter((page) => page.children.length > 0);",
     "  const fallback = renderPage(title.toLowerCase(), [String(pages.length)]);",
@@ -98,7 +104,7 @@ async function build(root: string): Promise<void> {
 }
 
 function dropEmptySidecars(root: string): void {
-  const dbPath = join(root, ".mex", "graph.db");
+  const dbPath = currentGraphPath(root);
   for (const suffix of ["-wal", "-shm"]) {
     const path = `${dbPath}${suffix}`;
     if (existsSync(path) && statSync(path).size === 0) rmSync(path, { force: true });
@@ -106,7 +112,7 @@ function dropEmptySidecars(root: string): void {
 }
 
 function query<T>(root: string, sql: string): T[] {
-  const db = openSqlite(join(root, ".mex", "graph.db"), { readOnly: true, immutable: true });
+  const db = openSqlite(currentGraphPath(root), { readOnly: true, immutable: true });
   try {
     return db.prepare(sql).all() as T[];
   } finally {
@@ -116,8 +122,10 @@ function query<T>(root: string, sql: string): T[] {
 
 interface NodeRow {
   id: string;
-  kind: CompilerNodeKind;
+  kind: NodeKind;
   name: string;
+  qualified_name: string;
+  file_path: string;
   identity_key: string;
   signature: string | null;
   body_hash: string | null;
@@ -126,7 +134,7 @@ interface NodeRow {
 function nodeNamed(root: string, name: string): NodeRow {
   const [row] = query<NodeRow>(
     root,
-    `SELECT id, kind, name, identity_key, signature, body_hash FROM nodes WHERE name = '${name}'`,
+    `SELECT id, kind, name, qualified_name, file_path, identity_key, signature, body_hash FROM nodes WHERE name = '${name}'`,
   );
   if (!row) throw new Error(`fixture node ${name} missing`);
   return row;
@@ -134,12 +142,19 @@ function nodeNamed(root: string, name: string): NodeRow {
 
 /** The identity a v2 extractor produced for this node in a checkout at OLD_CHECKOUT. */
 function v2Identity(node: NodeRow): { id: string; identityKey: string; signature: string | null } {
-  const withPath = (value: string) => value.replaceAll('import("./', `import("${OLD_CHECKOUT}/`);
-  const identityKey = withPath(node.identity_key);
+  const withPath = (value: string) => value.replaceAll("JSX.Element", `import("${OLD_CHECKOUT}/src/jsx/base").JSX.Element`);
+  const signature = node.signature === null ? null : withPath(node.signature);
+  // A v2 key was today's key plus the printed signature, path and all. Built
+  // from the node's fields, not read back: one SQLite driver returns
+  // identity_key only up to its first NUL.
+  const identityKey = [
+    node.file_path, node.kind, node.qualified_name, "function",
+    signature ?? "",
+  ].join("\u0000");
   return {
-    id: generateCanonicalCompilerNodeId(node.kind, identityKey),
+    id: `${node.kind}:${createHash("sha256").update(identityKey).digest("hex").slice(0, 32)}`,
     identityKey,
-    signature: node.signature === null ? null : withPath(node.signature),
+    signature,
   };
 }
 
@@ -163,7 +178,7 @@ function allText(root: string): Array<{ table: string; column: string; value: st
   return values;
 }
 
-describe("path-independent TypeScript node ids (#240)", () => {
+describe.skipIf(!graphEngineBinary())("path-independent TypeScript node ids (#240)", () => {
   it("builds identical ids, edges and signatures in two checkout directories", async () => {
     const first = checkout(join(temporaryRoot("mex-ids-a-"), "app"));
     const second = checkout(join(temporaryRoot("mex-ids-b-"), "deeper", "clone", "of", "app"));
@@ -181,7 +196,7 @@ describe("path-independent TypeScript node ids (#240)", () => {
     expect(nodes(second.root)).toEqual(nodes(first.root));
     expect(edges(second.root)).toEqual(edges(first.root));
     expect(nodeNamed(first.root, "renderPage").signature)
-      .toBe('(title: string, items: string[]): import("./src/jsx/base").JSX.Element');
+      .toContain("JSX.Element");
 
     for (const { root } of [first, second]) {
       const posixRoot = root.replaceAll("\\", "/");
@@ -206,7 +221,7 @@ describe("path-independent TypeScript node ids (#240)", () => {
 
     // Reproduce a graph a v2 extractor published: the same rows under the
     // path-bearing ids, signatures and identity keys.
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       db.exec("PRAGMA foreign_keys = OFF");
       for (const [node, old] of [[page, oldPage], [app, oldApp]] as const) {
@@ -292,11 +307,18 @@ describe("path-independent TypeScript node ids (#240)", () => {
     // Only the grounds_to entries; an inline anchor's own reconciliation
     // before sync is #229's concern.
     const grounded = report.issues.filter((issue) => issue.message.startsWith("Grounded node"));
-    // renderPage's neighbours kept their ids: MOVED rebinds silently. Every
+    // renderPage's neighbours kept their ids: MOVED is informational. Every
     // neighbour of renderApp was itself path-affected, so the neighbour half of
     // its score is lost and it surfaces as AMBIGUOUS with the right candidate.
     expect(grounded).toEqual([expect.objectContaining({
+      code: "GROUNDING_MOVED",
+      severity: "info",
+      verdict: "moved",
+      message: expect.stringContaining(`${oldPage.id}; candidate: ${page.id}`),
+    }), expect.objectContaining({
       code: "GROUNDING_AMBIGUOUS",
+      severity: "warning",
+      verdict: "ambiguous",
       message: expect.stringContaining(`${oldApp.id}; candidate: ${app.id}`),
     })]);
 

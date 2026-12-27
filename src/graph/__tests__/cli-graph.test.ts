@@ -1,7 +1,9 @@
-import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { currentGraphPath } from "../storage.js";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { dirname } from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { GraphSourceChanges } from "../../team/contracts/graph.js";
 import { runGraphScope } from "../cli-agent.js";
 import { openSqlite } from "../db/sqlite.js";
@@ -33,6 +35,10 @@ function changes(overrides: Partial<GraphSourceChanges> = {}): GraphSourceChange
   };
 }
 
+// These fixtures edit the v4 tables directly.
+beforeEach(() => vi.stubEnv("MEX_GRAPH_STORAGE", "v4"));
+afterEach(() => vi.unstubAllEnvs());
+
 describe("graph CLI status formatting", () => {
   it("labels bounded path arrays as shown instead of an exact breakdown", () => {
     const rendered = formatGraphSourceChanges(changes({
@@ -55,7 +61,7 @@ describe("graph CLI status formatting", () => {
     try {
       writeFileSync(join(root, "api.ts"), "export const api = true;");
       await runGraph({ root, json: true });
-      writeFileSync(join(root, ".mex", "graph.db-wal"), "stranded");
+      writeFileSync(`${currentGraphPath(root)}-wal`, "stranded");
 
       output.length = 0;
       await runGraphStatus({ root });
@@ -81,7 +87,7 @@ describe("graph CLI status formatting", () => {
     try {
       writeFileSync(join(root, "api.ts"), "export const api = true;");
       await runGraph({ root, json: true });
-      const db = openSqlite(join(root, ".mex", "graph.db"));
+      const db = openSqlite(currentGraphPath(root));
       try {
         const row = db.prepare("SELECT value FROM project_metadata WHERE key = ?")
           .get(GRAPH_SNAPSHOT_METADATA_KEY) as { value: string };
@@ -128,6 +134,10 @@ describe("graph CLI cached coverage", () => {
     try {
       writeFileSync(join(root, "api.ts"), "export const api = true;");
       await runGraph({ root, json: true });
+      output.length = 0;
+      await runGraphRefresh({ root });
+      expect(output.join("\n")).toContain("No files needed indexing.");
+      expect(output.join("\n")).not.toContain("across 0 files");
       const fullyCovered: Record<string, unknown>[] = [];
       runGraphScope("api", root, { write: (line) => fullyCovered.push(JSON.parse(line)) });
       expect(fullyCovered.at(-1)).toMatchObject({ status: "ok", warnings: [] });
@@ -140,7 +150,7 @@ describe("graph CLI cached coverage", () => {
       expect(afterAddition.at(-1)).toMatchObject({ status: "no-match", warnings: [] });
       for (const command of [runGraph, runGraphRefresh, runGraphRebuild]) {
         output.length = 0;
-        await command({ root, json: true });
+        await command({ root, json: true, force: command === runGraph });
         expect(JSON.parse(output.join(""))).toHaveProperty("unindexedSources", {
           total: 1, byExtension: { ".vue": 1 }, truncated: false,
         });
@@ -148,6 +158,31 @@ describe("graph CLI cached coverage", () => {
       output.length = 0;
       await runGraphRefresh({ root });
       expect(output.some((line) => line.includes("Not indexed: 1") && line.includes(".vue (1)"))).toBe(true);
+    } finally {
+      log.mockRestore();
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
+
+describe("graph CLI status reports orphan owned files (issue #205)", () => {
+  it("removes a dead writer's temporary graph on the next status read", async () => {
+    const root = mkdtempSync(join(tmpdir(), "mex-status-orphan-cli-"));
+    const output: string[] = [];
+    const log = vi.spyOn(console, "log").mockImplementation((line) => output.push(String(line)));
+    try {
+      writeFileSync(join(root, "api.ts"), "export const api = true;");
+      await runGraph({ root, json: true });
+      const index = dirname(currentGraphPath(root));
+      // pid 2147483647 is never a live process.
+      const leftovers = ["", "-journal"].map(suffix => join(index, `graph-tmp-2147483647-interrupted.db${suffix}`));
+      for (const file of leftovers) writeFileSync(file, "interrupted build");
+
+      output.length = 0;
+      await runGraphStatus({ root });
+      expect(output).toContain("Graph status: fresh");
+      expect(output.some((line) => line.includes("ORPHAN"))).toBe(false);
+      for (const file of leftovers) expect(existsSync(file)).toBe(false);
     } finally {
       log.mockRestore();
       rmSync(root, { recursive: true, force: true });

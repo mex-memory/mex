@@ -1,16 +1,12 @@
-import { existsSync, readFileSync } from "node:fs";
-import { resolve, dirname } from "node:path";
-import { createInterface } from "node:readline/promises";
-import { stdin, stdout } from "node:process";
-import { globSync } from "glob";
+import { earlyAgentsEnabled } from "../model-runner/agents.js";
+import { scaffoldIsAuthored } from "./population-audit.js";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { Glob, Ignore } from "glob";
+import { GRAPH_CORPUS_IGNORE_GLOBS, readConfiguredGraphIgnoreGlobs } from "../graph/corpus-policy.js";
 import chalk from "chalk";
 import {
-  saveAiTools,
-  ensureScaffoldIdentity,
   findConfig,
-  loadConfiguredAiTools,
-  hasConfiguredAiTools,
-  readScaffoldId,
 } from "../config.js";
 import {
   captureGroundingBaselines,
@@ -18,20 +14,13 @@ import {
 } from "../graph/runtime.js";
 import { VERSION } from "../version.js";
 import {
-  renderInstructionChangePreview,
   syncAgentAssets,
   type AgentAssetsReport,
   type AgentSkillClient,
 } from "../agent-skills/index.js";
-import { AI_TOOLS, type AiTool } from "../types.js";
-import { launchSetupPopulation } from "./population.js";
+import { type AiTool } from "../types.js";
 import {
-  buildSetupPopulationPrompt,
-  buildSetupGraph,
-  createSetupScaffold,
-  resolveSetupMode,
-  scanSetupCodebase,
-  setupTemplatesDirectory,
+  throwIfSetupAborted,
   type ProjectState,
 } from "./phases.js";
 export {
@@ -46,6 +35,12 @@ export {
   type SetupMode,
 } from "./phases.js";
 import { finalizeSetupWiki } from "./wiki-finalize.js";
+import { finalizeWithRepair, type SetupFinalizeOptions } from "./finalize-repair.js";
+import { describeGroundingDrift, summarizeGroundingDrift, type GroundingDriftSummary } from "../graph/grounding-failures.js";
+import { wikiGroundingDocumentReader } from "../wiki/grounding/document-reader.js";
+import { SetupError } from "./errors.js";
+import { classifySetupMaintenanceError, setupWikiFailureMessage } from "./maintenance-errors.js";
+export { findSetupProjectRoot } from "./entry.js";
 import {
   ensureMarkdownAnchor,
   ensureOpencodeAnchor,
@@ -60,7 +55,8 @@ const SOURCE_EXTENSIONS = [
   "*.py", "*.js", "*.ts", "*.tsx", "*.jsx", "*.go", "*.rs", "*.java",
   "*.kt", "*.swift", "*.rb", "*.php", "*.c", "*.cpp", "*.cs", "*.ex",
   "*.exs", "*.zig", "*.lua", "*.dart", "*.scala", "*.clj", "*.erl",
-  "*.hs", "*.ml", "*.vue", "*.svelte",
+  "*.hs", "*.ml", "*.vue", "*.svelte", "*.mjs", "*.cjs", "*.mts", "*.cts",
+  "*.kts", "*.h", "*.cc", "*.hpp",
 ];
 
 const TOOL_CONFIGS: Record<string, { src: string; dest: string }> = {
@@ -102,9 +98,11 @@ export function ensureToolAnchors(
   templatesDir: string,
   tools: readonly AiTool[],
   dryRun: boolean,
+  onMessage?: (message: string) => void,
 ): string[] {
   const notes: string[] = [];
 
+  if (!earlyAgentsEnabled()) return notes;
   for (const tool of new Set(tools)) {
     const config = TOOL_ANCHORS[tool];
     if (!config) continue;
@@ -116,7 +114,7 @@ export function ensureToolAnchors(
     let result: AnchorWriteResult;
     if (dryRun) {
       if (!existsSync(dest)) {
-        ok(`(dry run) Would copy ${config.dest}`);
+        (onMessage ?? ok)(`(dry run) Would copy ${config.dest}`);
         continue;
       }
       result = isJson
@@ -128,7 +126,7 @@ export function ensureToolAnchors(
         : ensureMarkdownAnchor(projectRoot, config.dest, src);
     }
 
-    const note = reportAnchor(config.dest, result, dryRun);
+    const note = reportAnchor(config.dest, result, dryRun, onMessage);
     if (note) notes.push(note);
   }
 
@@ -136,27 +134,27 @@ export function ensureToolAnchors(
 }
 
 /** Print an anchor outcome; return a note for the ones the user must act on. */
-function reportAnchor(dest: string, result: AnchorWriteResult, dry: boolean): string | null {
+function reportAnchor(dest: string, result: AnchorWriteResult, dry: boolean, onMessage?: (message: string) => void): string | null {
   const prefix = dry ? "(dry run) Would " : "";
   switch (result.outcome) {
     case "created":
-      ok(`${prefix}${dry ? "copy" : "Copied"} ${dest}`);
+      (onMessage ?? ok)(`${prefix}${dry ? "copy" : "Copied"} ${dest}`);
       return null;
     case "appended":
-      ok(`${prefix}${dry ? "add" : "Added"} a MEX pointer to your existing ${dest}`);
+      (onMessage ?? ok)(`${prefix}${dry ? "add" : "Added"} a MEX pointer to your existing ${dest}`);
       return null;
     case "updated":
-      ok(`${prefix}${dry ? "refresh" : "Refreshed"} the MEX pointer in ${dest}`);
+      (onMessage ?? ok)(`${prefix}${dry ? "refresh" : "Refreshed"} the MEX pointer in ${dest}`);
       return null;
     case "already-linked":
-      info(`${dest} already points at .mex/ — left unchanged`);
+      (onMessage ?? info)(`${dest} already points at .mex/ — left unchanged`);
       return null;
     case "conflict": {
       const note =
         `${dest} was left untouched because ${result.reason}. `
         + "Add this line to it by hand so the scaffold is loaded: "
         + "`At the start of every session, read .mex/AGENTS.md and .mex/ROUTER.md.`";
-      warn(note);
+      (onMessage ?? warn)(note);
       return note;
     }
   }
@@ -167,41 +165,6 @@ function reportAnchor(dest: string, result: AnchorWriteResult, dry: boolean): st
 const ok = (msg: string) => console.log(`${chalk.green("✓")} ${msg}`);
 const info = (msg: string) => console.log(`${chalk.blue("→")} ${msg}`);
 const warn = (msg: string) => console.log(`${chalk.yellow("!")} ${msg}`);
-const header = (msg: string) => console.log(`\n${chalk.bold(msg)}`);
-
-export function findSetupProjectRoot(startDir: string = process.cwd()): string {
-  let current = resolve(startDir);
-  while (true) {
-    if (existsSync(resolve(current, ".git"))) return current;
-    const parent = dirname(current);
-    if (parent === current) return resolve(startDir);
-    current = parent;
-  }
-}
-
-function findProjectRoot(): string {
-  return findSetupProjectRoot();
-}
-
-function banner() {
-  const GRN = "\x1b[38;2;91;140;90m";
-  const DGR = "\x1b[38;2;74;122;73m";
-  const ORN = "\x1b[38;2;232;132;92m";
-  const DRK = "\x1b[38;2;61;61;61m";
-  const ROYAL = "\x1b[38;2;25;68;241m";
-  const NC = "\x1b[0m";
-  const BOLD = "\x1b[1m";
-
-  console.log();
-  console.log(`${GRN}     ████      ${ROYAL}███╗   ███╗███████╗██╗  ██╗${NC}`);
-  console.log(`${GRN}    █${DGR}█${GRN}██${DGR}█${GRN}█     ${ROYAL}████╗ ████║██╔════╝╚██╗██╔╝${NC}`);
-  console.log(`${ORN}  ██████████   ${ROYAL}██╔████╔██║█████╗   ╚███╔╝${NC}`);
-  console.log(`${ORN}█ ██${DRK}██${ORN}██${DRK}██${ORN}██ █ ${ROYAL}██║╚██╔╝██║██╔══╝   ██╔██╗${NC}`);
-  console.log(`${ORN}█ ██████████ █ ${ROYAL}██║ ╚═╝ ██║███████╗██╔╝ ██╗${NC}`);
-  console.log(`${ORN}   █ █  █ █    ${ROYAL}╚═╝     ╚═╝╚══════╝╚═╝  ╚═╝${NC}`);
-  console.log();
-  console.log(`               ${BOLD}universal ai context scaffold${NC}`);
-}
 
 // ── Main ──
 
@@ -209,11 +172,12 @@ function banner() {
 export function setupCommitCheckpointCommands(selectedTools: readonly AiTool[]): string[] {
   const commands = ["git status --short", "git add .mex"];
   if (selectedTools.includes("claude")) {
-    commands.push("git add CLAUDE.md .claude/skills/mex-inbox .claude/skills/mex-relay");
+    commands.push("git add CLAUDE.md .claude/skills/mex-statechart");
   }
   if (selectedTools.includes("codex")) {
-    commands.push("git add AGENTS.md .agents/skills/mex-inbox .agents/skills/mex-relay");
+    commands.push("git add AGENTS.md .agents/skills/mex-statechart");
   }
+  if (!earlyAgentsEnabled()) return commands;
   if (selectedTools.includes("cursor")) commands.push("git add .cursorrules");
   if (selectedTools.includes("windsurf")) commands.push("git add .windsurfrules");
   if (selectedTools.includes("copilot")) commands.push("git add .github/copilot-instructions.md");
@@ -222,252 +186,98 @@ export function setupCommitCheckpointCommands(selectedTools: readonly AiTool[]):
   return commands;
 }
 
-export async function runSetup(opts: { dryRun?: boolean; mode?: string } = {}): Promise<void> {
-  const { dryRun = false } = opts;
+export interface SetupRunOptions {
+  dryRun?: boolean;
+  mode?: string;
+  tools?: AiTool[];
+  /** Plain, noninteractive setup. Never starts an agent or a browser. */
+  yes?: boolean;
+  /** Run the full flow even on a set-up checkout instead of reporting its status (#284). */
+  force?: boolean;
+  port?: number;
+  openBrowser?: boolean;
+}
 
-  banner();
-  console.log();
+export interface SetupRunResult {
+  outcome: "complete" | "paused" | "cancelled" | "failed" | "dry-run";
+  message: string;
+  /** 2 is a resumable pause; 130/143 indicate cancellation. */
+  exitCode: number;
+}
 
-  if (dryRun) {
-    warn("DRY RUN — no files will be created or modified");
-    console.log();
-  }
+export async function runSetup(opts: SetupRunOptions = {}): Promise<SetupRunResult> {
+  const { runTerminalSetup } = await import("./terminal.js");
+  return runTerminalSetup(opts);
+}
 
-  const templatesDir = setupTemplatesDirectory();
-  const projectRoot = findProjectRoot();
-  const mexDir = resolve(projectRoot, ".mex");
-  const mode = resolveSetupMode(mexDir, opts.mode);
-
-  if (mode === "code-repo" && !existsSync(resolve(projectRoot, ".git"))) {
-    throw new Error("No Git repository found. Run `git init` first, then rerun mex setup --cli.");
-  }
-
-  // ── Step 1: Detect project state ──
-
-  const scaffoldPopulatedAtStart = isScaffoldPopulated(mexDir);
-  const state = detectProjectState(projectRoot, mexDir);
-
-  if (mode === "agent-memory") {
-    info("Detected: agent-memory workspace");
-    info("Mode: persistent-agent operational memory");
-  } else {
-    switch (state) {
-      case "existing":
-        info("Detected: existing codebase with source files");
-        info("Mode: populate scaffold from code");
-        break;
-      case "fresh":
-        info("Detected: fresh project (no source files yet)");
-        info("Mode: populate scaffold from intent");
-        break;
-      case "partial":
-        info("Detected: existing codebase with a populated scaffold");
-        info("Mode: preserve authored files and finish setup readiness");
-        break;
-    }
-  }
-  console.log();
-
-  // ── Step 2: Create .mex/ scaffold ──
-
-  header("Creating .mex/ scaffold...");
-  console.log();
-
-  createSetupScaffold({
-    projectRoot,
-    mode,
-    dryRun,
-    onIgnore: (message, changed) => changed ? ok(message) : info(message),
-    onFile: (file, action) => {
-      if (action === "skip") info(`Skipped .mex/${file} (already exists)`);
-      else ok(`${dryRun ? "(dry run) Would copy" : "Copied"} .mex/${file}`);
-    },
-  });
-  console.log();
-
-  // ── Step 3: Tool config selection ──
-
-  let selectedTools: AiTool[] = [];
-  let anchorNotes: string[] = [];
-
-  // A persisted selection belongs to the scaffold even when population was
-  // interrupted or the templates gained new required slots. Reuse it instead
-  // of making a resumed setup ask the user the same question again.
-  const configuredTools = loadConfiguredAiTools(mexDir);
-  if (hasConfiguredAiTools(mexDir)) {
-    selectedTools = configuredTools;
-    // A scaffold orphaned by the old skip lands here, not in the menu
-    // branch: it is populated and its aiTools are saved. Link on this path
-    // too, or rerunning setup could never repair the installs that need it.
-    anchorNotes = ensureToolAnchors(projectRoot, templatesDir, selectedTools, dryRun);
-    info(`Using configured AI tools: ${selectedTools.map((tool) => AI_TOOLS[tool].name).join(", ") || "none"}`);
-  } else {
-    const rl = createInterface({ input: stdin, output: stdout });
-    try {
-      const selection = await selectToolConfig(rl, projectRoot, templatesDir, dryRun);
-      selectedTools = selection.tools;
-      anchorNotes = selection.anchorNotes;
-    } finally {
-      rl.close();
-    }
-  }
-  console.log();
-
-  const selectedAgentClients = selectedTools.filter(
-    (tool): tool is AgentSkillClient => tool === "claude" || tool === "codex",
-  );
-  if (selectedAgentClients.length > 0) {
-    header("Installing official MEX agent skills...");
-    console.log();
-    const agentAssets = installSetupAgentAssets({
-      projectRoot,
-      selectedTools,
-      dryRun,
-      checkIgnored: mode === "code-repo",
-    })!;
-    renderAgentAssetsReport(agentAssets);
-    console.log();
-    const sessionSummary = `a new ${formatAgentClientList(agentAssets.clients)} session `
-      + "to guarantee the new skills and project instructions are loaded.";
-    if (agentAssets.conflicted) {
-      throw new Error("Official MEX agent assets have conflicts. Resolve the warnings above and rerun setup or mex skills sync.");
-    } else if (dryRun) {
-      info(`After applying this setup, start ${sessionSummary}`);
-    } else {
-      info(`Start ${sessionSummary}`);
-    }
-    console.log();
-  }
-
-  // Mint a stable scaffold identity. Independent of tool selection so a setup
-  // that picks no AI tool still gets a scaffold_id written to config.json.
-  if (!dryRun) {
-    const identity = ensureScaffoldIdentity(mexDir, projectRoot);
-    if (readScaffoldId(mexDir) !== identity.scaffold_id) {
-      throw new Error("Could not persist .mex/config.json. Fix its permissions or contents and rerun setup.");
-    }
-  }
-
-  // ── Step 4: Run scanner (if not fresh) ──
-
-  let scannerBrief: string | null = null;
-
-  if (mode === "code-repo" && state !== "fresh") {
-    info("Scanning codebase...");
-    scannerBrief = await scanSetupCodebase(projectRoot, mexDir);
-    if (scannerBrief) ok("Pre-analysis complete — AI will reason from brief instead of exploring");
-    else warn("Scanner failed — AI will explore the filesystem directly");
-  }
-
-  if (mode === "code-repo" && !dryRun) {
-    info("Building code graph...");
-    await buildSetupGraph(projectRoot);
-    ok("Code graph ready");
-  }
-
-  const prompt = await buildSetupPopulationPrompt(mode, state, scannerBrief);
-
-  // ── Step 6: Run or print ──
-
-  if (dryRun) {
-    header("Would run population prompt (dry run — skipping)");
-    console.log();
-    ok("Done (dry run).");
-    return;
-  }
-
-  let populationFinished = scaffoldPopulatedAtStart;
-  if (populationFinished) {
-    header("Finishing setup from the existing populated scaffold...");
-    console.log();
-  } else {
-    header("Launching an agent to populate the scaffold...");
-    console.log();
-    info("The first selected available Claude Code or Codex CLI will run in the project root.");
-    console.log();
-    const launched = launchSetupPopulation(selectedTools, prompt, projectRoot);
-    if (launched.completed) {
-      ok(`${AI_TOOLS[launched.tool!].name} finished the population session`);
-      populationFinished = isScaffoldPopulated(mexDir);
-      if (!populationFinished) {
-        warn("The agent exited successfully, but required scaffold placeholders remain.");
-      }
-    } else if (launched.tool !== null) {
-      warn(`${AI_TOOLS[launched.tool].name} did not complete population.`);
-    }
-  }
-
-  if (!populationFinished) {
-    header("Almost done. One more step — populate the scaffold.");
-    console.log();
-    info("Paste the prompt below into your AI tool.");
-    info("The agent will read your codebase and fill every scaffold file.");
-    printPromptForManualPaste(prompt);
-    populationFinished = await confirmPopulationFinished(mexDir);
-  }
-
-  if (!populationFinished || !isScaffoldPopulated(mexDir)) {
-    console.log();
-    info("Setup paused at population. After the agent finishes, rerun `mex setup --cli` to finalize Graph and Wiki readiness.");
-    // The anchors were written before population, so an unlinked one is just
-    // as true on this path -- and this is the last output the user sees.
-    printAnchorNotes(anchorNotes);
-    return;
-  }
-
-  if (mode === "code-repo") {
-    await finalizeCodeRepoSetup(projectRoot, mexDir);
-    console.log();
-    ok("Graph and Wiki are ready. Setup is ready to commit.");
-    printCommitCheckpoint(selectedTools);
-  } else {
-    console.log();
-    ok("Setup complete.");
-  }
-
-  printAnchorNotes(anchorNotes);
-  await promptGlobalInstall();
-  if (process.exitCode === 130 || process.exitCode === 143) return;
-  await promptSetupContact();
+/** Parse `--tool` values for a non-interactive setup; unknown names are an error. */
+export function parseSetupTools(values: readonly string[]): AiTool[] {
+  const known = new Set<string>(Object.values(TOOL_CHOICE_MAP));
+  return values.map((value) => {
+    const tool = value.trim().toLowerCase();
+    if (tool === "none") return null;
+    if (!known.has(tool)) throw new Error(`Unknown --tool ${value}. Use one of: ${[...known].join(", ")}, none.`);
+    return tool as AiTool;
+  }).filter((tool): tool is AiTool => tool !== null);
 }
 
 // ── Step functions ──
 
 export function isScaffoldPopulated(mexDir: string): boolean {
-  const required = [
-    "AGENTS.md",
-    "ROUTER.md",
-    "context/architecture.md",
-    "context/stack.md",
-    "context/conventions.md",
-    "context/decisions.md",
-    "context/setup.md",
-  ];
-  return required.every((file) => {
-    const path = resolve(mexDir, file);
-    if (!existsSync(path)) return false;
-    const content = readFileSync(path, "utf-8");
-    return !content.includes("[Project Name]") && !content.includes("[YYYY-MM-DD]");
-  });
+  return scaffoldIsAuthored(mexDir);
 }
 
 export function detectProjectState(projectRoot: string, mexDir: string): ProjectState {
   const scaffoldPopulated = isScaffoldPopulated(mexDir);
 
-  // Count source files
-  const patterns = SOURCE_EXTENSIONS.map(
-    (ext) => `**/${ext}`
-  );
-  const sourceFiles = globSync(patterns, {
-    cwd: projectRoot,
-    ignore: ["**/node_modules/**", "**/.mex/**", "**/vendor/**", "**/.git/**"],
-    maxDepth: 4,
-    nodir: true,
-  });
+  // Glob's synchronous iterator completes its filesystem walk before yielding.
+  // Walk directories ourselves so the first source match really stops I/O.
+  const options = new Glob(SOURCE_EXTENSIONS.map(ext => `**/${ext}`), { cwd: projectRoot });
+  const sources = new Ignore(options.pattern, options);
+  // Reuse graph policy, including repository configuration. Setup recognizes
+  // additional languages and excludes installed dependencies/build artifacts;
+  // unlike subsystem ranking, authored tests and examples still count as code.
+  // Default graph ignores are directory names; use the same cheap name check
+  // as graph read discovery, reserving glob matching for configured patterns.
+  const excludedFolders = new Set([
+    ...GRAPH_CORPUS_IGNORE_GLOBS.map(pattern => pattern.slice(3, -3)),
+    "vendor", "vendored", "third_party", "third-party", "thirdparty", "external", "bower_components",
+    "target", "__pycache__", "venv", "generated", "__generated__", "gen", "codegen",
+    "site-packages", "dist-packages",
+  ]);
+  const configuredIgnores = readConfiguredGraphIgnoreGlobs(projectRoot);
+  const ignored = configuredIgnores.length ? new Ignore(configuredIgnores, options) : null;
+  const pending = [projectRoot];
+  let hasSourceFiles = false;
+  search: while (pending.length > 0) {
+    const directory = pending.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      // Like glob, skip directories removed or unreadable during discovery.
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      if (entry.isDirectory() && excludedFolders.has(options.nocase ? entry.name.toLowerCase() : entry.name)) continue;
+      const path = resolve(directory, entry.name);
+      if (ignored) {
+        const candidate = options.scurry.cwd.resolve(path);
+        if (ignored.ignored(candidate) || (entry.isDirectory() && ignored.childrenIgnored(candidate))) continue;
+      }
+      if (entry.isDirectory()) {
+        pending.push(path);
+      } else if (entry.isFile() && sources.ignored(options.scurry.cwd.resolve(path))) {
+        hasSourceFiles = true;
+        break search;
+      }
+    }
+  }
 
-  if (scaffoldPopulated && sourceFiles.length > 0) {
+  if (scaffoldPopulated && hasSourceFiles) {
     return "partial";
-  } else if (sourceFiles.length > 0) {
+  } else if (hasSourceFiles) {
     return "existing";
   } else {
     return "fresh";
@@ -482,85 +292,6 @@ const TOOL_CHOICE_MAP: Record<string, AiTool> = {
   "5": "opencode",
   "6": "codex",
 };
-
-async function selectToolConfig(
-  rl: ReturnType<typeof createInterface>,
-  projectRoot: string,
-  templatesDir: string,
-  dryRun: boolean,
-): Promise<{ tools: AiTool[]; anchorNotes: string[] }> {
-  header("Which AI tool do you use?");
-  console.log();
-  console.log("  1) Claude Code");
-  console.log("  2) Cursor");
-  console.log("  3) Windsurf");
-  console.log("  4) GitHub Copilot");
-  console.log("  5) OpenCode");
-  console.log("  6) Codex (OpenAI)");
-  console.log("  7) Multiple (select next)");
-  console.log("  8) None / skip");
-  console.log();
-
-  const choice = (await rl.question("Choice [1-8] (default: 1): ")).trim() || "1";
-
-  const selectedTools: AiTool[] = [];
-
-  const copyConfig = (key: string) => {
-    const tool = TOOL_CHOICE_MAP[key];
-    if (!tool) return;
-    selectedTools.push(tool);
-  };
-
-  switch (choice) {
-    case "1":
-    case "2":
-    case "3":
-    case "4":
-    case "5":
-    case "6":
-      copyConfig(choice);
-      break;
-    case "7": {
-      const multi = (await rl.question("Enter tool numbers separated by spaces (e.g. 1 2 5): ")).trim();
-      for (const c of multi.split(/\s+/)) {
-        copyConfig(c);
-      }
-      break;
-    }
-    case "8":
-      info("Skipped tool config — AGENTS.md in .mex/ works with any tool that can read files");
-      break;
-    default:
-      warn("Unknown choice, skipping tool config");
-      break;
-  }
-
-  const anchorNotes = ensureToolAnchors(projectRoot, templatesDir, selectedTools, dryRun);
-
-  // Persist tool selection
-  if (!dryRun) {
-    const mexDir = resolve(projectRoot, ".mex");
-    saveAiTools(mexDir, selectedTools);
-  }
-
-  return { tools: [...new Set(selectedTools)], anchorNotes };
-}
-
-function renderAgentAssetsReport(report: AgentAssetsReport): void {
-  for (const action of report.actions) {
-    if (action.action === "conflict") continue;
-    if (action.action === "noop") info(action.message);
-    else ok(action.message);
-    if (report.dryRun) {
-      const preview = renderInstructionChangePreview(action);
-      if (preview !== null) console.log(preview);
-    }
-  }
-  for (const warning of report.warnings) {
-    warn(warning.message);
-    if (warning.resolution) info(warning.resolution);
-  }
-}
 
 export interface InstallSetupAgentAssetsOptions {
   projectRoot: string;
@@ -594,51 +325,16 @@ export function installSetupAgentAssets(
   });
 }
 
-function formatAgentClientList(clients: readonly AgentSkillClient[]): string {
-  const labels = [...new Set(clients)].map((client) => (
-    client === "claude" ? "Claude Code" : "Codex"
-  ));
-  if (labels.length === 1) return labels[0]!;
-  return `${labels.slice(0, -1).join(", ")} and ${labels.at(-1)}`;
-}
-
-function printPromptForManualPaste(prompt: string): void {
-  console.log();
-  console.log("─────────────────── COPY BELOW THIS LINE ───────────────────");
-  console.log();
-  console.log(prompt);
-  console.log();
-  console.log("─────────────────── COPY ABOVE THIS LINE ───────────────────");
-  console.log();
-  ok("Paste the prompt above into your agent to populate the scaffold.");
-}
-
-async function confirmPopulationFinished(mexDir: string): Promise<boolean> {
-  if (!stdin.isTTY) return false;
-  const rl = createInterface({ input: stdin, output: stdout });
-  try {
-    console.log();
-    info("After the agent finishes populating, return here to finish setup.");
-    const answer = (await rl.question("  Has population finished? [y/N] ")).trim().toLowerCase();
-    if (answer !== "y" && answer !== "yes") return false;
-    if (!isScaffoldPopulated(mexDir)) {
-      warn("Required placeholders remain in the .mex scaffold files.");
-      return false;
-    }
-    return true;
-  } finally {
-    rl.close();
-  }
-}
-
 /**
- * A finalization failure whose message is composed here from MEX-authored text,
- * relative scaffold paths, and scaffold-authored node ids — never from arbitrary
- * exceptions — so the Hub may show it instead of a generic failure.
+ * Expected finalization failure. The Hub uses its authored userMessage;
+ * message may retain fuller terminal diagnostics without exposing them there.
  */
-export class SetupFinalizationError extends Error {
-  constructor(message: string) {
-    super(message);
+export class SetupFinalizationError extends SetupError {
+  groundingFailureCount?: number;
+  groundingFailures?: import("../graph/runtime.js").GroundingBaselineFailure[];
+  wikiDiagnostics?: import("../wiki/service.js").WikiDiagnostic[];
+  constructor(message: string, options?: ErrorOptions & { userMessage?: string }) {
+    super(message, options);
     this.name = "SetupFinalizationError";
   }
 }
@@ -647,7 +343,20 @@ export class SetupFinalizationError extends Error {
 const FINALIZATION_DETAIL_LIMIT = 2;
 const FINALIZATION_DETAIL_CHARS = 140;
 
-export async function finalizeCodeRepoSetup(projectRoot: string, mexDir: string): Promise<void> {
+export async function finalizeCodeRepoSetup(projectRoot: string, mexDir: string, options: SetupFinalizeOptions = {}) {
+  // Resolves with the references dropped as unverifiable and the recorded
+  // knowledge whose code changed (left untouched, for `mex sync`).
+  return finalizeWithRepair(projectRoot, mexDir, options, () => finalizeCodeRepoSetupOnce(projectRoot, mexDir, options));
+}
+
+async function finalizeCodeRepoSetupOnce(projectRoot: string, mexDir: string, options: {
+  signal?: AbortSignal;
+  onMessage?: (message: string) => void;
+} = {}): Promise<GroundingDriftSummary | null> {
+  const info = options.onMessage ?? ((message: string) => console.log(message));
+  const warn = info;
+  const ok = info;
+  throwIfSetupAborted(options.signal);
   info("Capturing grounding baselines...");
   const captureWarnings: string[] = [];
   let result: GroundingBaselineCaptureResult;
@@ -655,6 +364,7 @@ export async function finalizeCodeRepoSetup(projectRoot: string, mexDir: string)
     result = await captureGroundingBaselines(
       { projectRoot, scaffoldRoot: mexDir, aiTools: [] },
       {
+        documentReader: wikiGroundingDocumentReader,
         warn: (message) => {
           warn(message);
           if (captureWarnings.length < FINALIZATION_DETAIL_LIMIT) {
@@ -664,174 +374,66 @@ export async function finalizeCodeRepoSetup(projectRoot: string, mexDir: string)
       },
     );
   } catch (error) {
+    const expected = classifySetupMaintenanceError(error, "grounding");
+    if (expected) throw expected;
     const message = error instanceof Error ? error.message : String(error);
     throw new Error(`Grounding finalization failed: ${message}. Rerun mex setup after fixing it.`);
   }
+  throwIfSetupAborted(options.signal);
+  // Recorded knowledge whose code changed is not a setup failure; only new
+  // references that the graph cannot verify are.
+  const newFailures = (result.failures ?? []).filter((failure) => failure.kind === "new");
+  const unresolved = result.skipped - (result.driftCount ?? 0);
   try {
     assertGroundingCaptureReady(result);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     const detail = captureWarnings.length === 0 ? "" : ` ${captureWarnings.join(" ")}`;
-    throw new SetupFinalizationError(
-      `Grounding finalization failed: ${message}${detail} Correct or remove those grounds_to entries or mex:// links, then rerun setup.`,
-    );
+    const next = newFailures.length === 0
+      ? "A grounding document changed while setup was reading it. Nothing was removed; rerun `mex setup`."
+      : "Correct or remove those grounds_to entries or mex:// links, then rerun setup.";
+    throw Object.assign(new SetupFinalizationError(
+      `Grounding finalization failed: ${message}${detail} ${next}`,
+    ), { groundingFailures: newFailures, groundingFailureCount: unresolved });
   }
+  const drift = summarizeGroundingDrift(result.failures ?? [], result.driftCount ?? 0);
   if (result.captured > 0) ok(`Captured ${result.captured} grounding baseline(s)`);
   else info("No authored grounding baselines needed capture");
 
   const config = findConfig(projectRoot);
-  const wiki = await finalizeSetupWiki({
-    projectRoot,
-    scaffoldRoot: mexDir,
-    exclude: config.wiki?.exclude,
-    readOnly: config.wiki?.readOnly,
-    onProgress: info,
-    onWarning: warn,
-  });
+  let wiki: Awaited<ReturnType<typeof finalizeSetupWiki>>;
+  try {
+    wiki = await finalizeSetupWiki({
+      projectRoot,
+      scaffoldRoot: mexDir,
+      exclude: config.wiki?.exclude,
+      readOnly: config.wiki?.readOnly,
+      signal: options.signal,
+      onProgress: info,
+      onWarning: warn,
+    });
+  } catch (error) {
+    throwIfSetupAborted(options.signal);
+    throw classifySetupMaintenanceError(error, "wiki") ?? error;
+  }
+  throwIfSetupAborted(options.signal);
   if (!wiki.ready) {
     const codes = [...new Set(wiki.diagnostics.map((entry) => entry.code))].join(", ");
     const suffix = codes.length === 0 ? "" : ` (${codes})`;
-    throw new SetupFinalizationError(`${wiki.reason ?? "Wiki setup did not finish."}${suffix} Fix the issue and rerun mex setup --cli.`);
+    const userMessage = setupWikiFailureMessage(wiki.stage, wiki.diagnostics);
+    throw Object.assign(new SetupFinalizationError(`${wiki.reason ?? "Wiki setup did not finish."}${suffix} ${userMessage}`, { userMessage }), { wikiDiagnostics: wiki.diagnostics });
   }
   ok(`Wiki ready with ${wiki.indexedEntities} indexed entit${wiki.indexedEntities === 1 ? "y" : "ies"}`);
+  // The final setup message carries the drift sentence; repeating it here would print it twice.
+  return drift;
 }
 
 export function assertGroundingCaptureReady(result: GroundingBaselineCaptureResult): void {
-  if (result.skipped > 0) {
+  // Drift is recorded knowledge whose code changed; `mex sync` owns it.
+  const unresolved = result.skipped - (result.driftCount ?? 0);
+  if (unresolved > 0) {
     throw new Error(
-      `${result.skipped} authored grounding reference${result.skipped === 1 ? "" : "s"} could not be verified against the code graph.`,
+      `${unresolved} authored grounding reference${unresolved === 1 ? "" : "s"} could not be verified against the code graph.`,
     );
   }
-}
-
-/**
- * Repeat anchors that could not be linked automatically.
- *
- * The warning at the moment of the decision scrolls past behind population
- * output and the readiness report, and the whole failure mode of #106 is that
- * the user never learns the scaffold is not being loaded. Saying it again at
- * the end is the last point where it is still in front of them.
- */
-function printAnchorNotes(notes: readonly string[]): void {
-  if (notes.length === 0) return;
-  console.log();
-  header("Action needed: these files do not point at the scaffold yet");
-  console.log();
-  for (const note of notes) warn(note);
-  console.log();
-  info("Until one always-loaded file names `.mex/`, your agent will not read the scaffold.");
-  info("Run `mex check` after fixing them to confirm.");
-}
-
-function printCommitCheckpoint(selectedTools: readonly AiTool[]): void {
-  header("Commit the canonical MEX setup before opening Hub");
-  console.log();
-  info("Review the scoped files, then commit them. MEX will not stage or commit automatically.");
-  for (const command of setupCommitCheckpointCommands(selectedTools)) {
-    console.log(`    ${command}`);
-  }
-  console.log();
-  info("After that commit, start Hub with `mex hub` (or `npx mex-agent hub`).");
-}
-
-async function promptGlobalInstall(): Promise<void> {
-  if (!stdin.isTTY) {
-    printNextSteps(false);
-    return;
-  }
-  const rl = createInterface({ input: stdin, output: stdout });
-  try {
-    header("One more thing");
-    console.log();
-    info("Install mex globally so `mex check` works anywhere?");
-    console.log();
-
-    const answer = (await rl.question("  Install mex globally? [y/N] ")).trim().toLowerCase();
-
-    if (answer === "y" || answer === "yes") {
-      console.log();
-      info("Installing mex-agent globally...");
-      try {
-        const { SetupGlobalInstaller } = await import("./global-install.js");
-        const installer = new SetupGlobalInstaller();
-        const interrupt = () => { process.exitCode = 130; void installer.shutdown(); };
-        const terminate = () => { process.exitCode = 143; void installer.shutdown(); };
-        process.once("SIGINT", interrupt);
-        process.once("SIGTERM", terminate);
-        let result;
-        try { installer.start(); result = await installer.wait(); }
-        finally { process.removeListener("SIGINT", interrupt); process.removeListener("SIGTERM", terminate); }
-        if (result.state !== "succeeded") throw new Error(result.message);
-        console.log();
-        ok(result.message);
-        printNextSteps(true);
-      } catch {
-        console.log();
-        warn("Global install failed. You can retry manually:");
-        console.log(`    npm install -g mex-agent@${VERSION}`);
-        console.log();
-        printNextSteps(false);
-      }
-    } else {
-      console.log();
-      info("No problem. You can always install later:");
-      console.log(`    npm install -g mex-agent@${VERSION}`);
-      console.log();
-      printNextSteps(false);
-    }
-  } finally {
-    rl.close();
-  }
-}
-
-async function promptSetupContact(): Promise<void> {
-  if (!stdin.isTTY) return;
-  const { readContactPreference, rememberContactPreference, submitSetupContact } = await import("./contact.js");
-  if (readContactPreference().status !== "unasked") return;
-  const rl = createInterface({ input: stdin, output: stdout });
-  try {
-    header("Help shape MEX (optional)");
-    info("Leave your email if we may follow up about your experience with MEX. Your details are sent through Web3Forms, separately from usage telemetry.");
-    const answer = (await rl.question("  May we contact you? [y/N] ")).trim().toLowerCase();
-    if (answer !== "y" && answer !== "yes") {
-      await rememberContactPreference({ status: "skipped" });
-      return;
-    }
-    const email = (await rl.question("  Email (leave empty to skip): ")).trim();
-    if (!email) { await rememberContactPreference({ status: "skipped" }); return; }
-    const name = (await rl.question("  Name (optional): ")).trim();
-    const { SetupContactRequestSchema } = await import("@mex/hub-contracts/setup");
-    const parsed = SetupContactRequestSchema.safeParse({ email, name });
-    if (!parsed.success) { warn("The contact details were not valid, so nothing was sent. Setup is complete."); return; }
-    const result = await submitSetupContact(parsed.data);
-    if (result.ok) ok(result.message); else warn(result.message);
-  } catch {
-    warn("The optional contact step could not finish. Setup is complete; you can continue using MEX.");
-  } finally { rl.close(); }
-}
-
-function printNextSteps(globalInstalled: boolean) {
-  header("What's next");
-  console.log();
-  info("Verify — start a fresh session and ask:");
-  console.log('    "Read .mex/ROUTER.md and tell me what you know about this project."');
-  console.log();
-
-  if (globalInstalled) {
-    info("Ongoing commands:");
-    console.log("    mex check              Drift score — are scaffold files still accurate?");
-    console.log("    mex check --quiet      One-liner drift score");
-    console.log("    mex sync               Fix drift — AI updates only what's broken");
-    console.log("    mex watch              Auto-check drift after every commit");
-  } else {
-    info("Ongoing commands (via npx):");
-    console.log(`    npx mex-agent@${VERSION} check                Drift score — are scaffold files still accurate?`);
-    console.log(`    npx mex-agent@${VERSION} check --quiet        One-liner drift score`);
-    console.log(`    npx mex-agent@${VERSION} sync                 Fix drift — AI updates only what's broken`);
-    console.log(`    npx mex-agent@${VERSION} watch                Auto-check drift after every commit`);
-    console.log();
-    info("Or install globally to use the shorter `mex` command:");
-    console.log(`    npm install -g mex-agent@${VERSION}`);
-  }
-  console.log();
 }

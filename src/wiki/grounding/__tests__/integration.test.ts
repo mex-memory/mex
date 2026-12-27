@@ -22,10 +22,11 @@
  * for the wrong reason if resolution were built the obvious way.
  */
 
+import { currentGraphPath } from "../../../graph/storage.js";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createGraphEngine } from "../../../graph/engine-impl.js";
 import { openGraphDatabase } from "../../../graph/db/database.js";
 import { FingerprintStore } from "../../../graph/fingerprint-store.js";
@@ -57,6 +58,10 @@ export function issueAccessToken(subject: string): string {
 `;
 
 const roots: string[] = [];
+
+// These fixtures write to the schema v4 backing tables.
+beforeEach(() => vi.stubEnv("MEX_GRAPH_STORAGE", "v4"));
+afterEach(() => vi.unstubAllEnvs());
 
 afterEach(() => {
   for (const root of roots.splice(0)) {
@@ -104,12 +109,12 @@ async function buildGraph(project: Project): Promise<void> {
 
 /** Open the graph and hand the callback a live grounding seam. */
 function withGraph<T>(project: Project, body: (graph: GroundingGraph, db: ReturnType<typeof openGraphDatabase>) => T): T {
-  const dbPath = join(project.root, ".mex", "graph.db");
-  const engine = createGraphEngine({ rootDir: project.root, dbPath });
+  const dbPath = currentGraphPath(project.root);
+  const engine = createGraphEngine({ rootDir: project.root });
   const db = openGraphDatabase(dbPath);
   try {
     const reconciler = new MinHashReconciler(new FingerprintStore(db));
-    return body(createGroundingGraph(engine, reconciler, db), db);
+    return body(createGroundingGraph(engine, reconciler, db, { projectRoot: project.root }), db);
   } finally {
     engine.close();
     db.close();
@@ -117,7 +122,7 @@ function withGraph<T>(project: Project, body: (graph: GroundingGraph, db: Return
 }
 
 function nodeIdOf(project: Project, name: string): string {
-  const engine = createGraphEngine({ rootDir: project.root, dbPath: join(project.root, ".mex", "graph.db") });
+  const engine = createGraphEngine({ rootDir: project.root });
   try {
     const node = engine.searchNodes(name).find((entry) => entry.kind === "function");
     if (node === undefined) throw new Error(`no function node named ${name}`);
@@ -142,6 +147,7 @@ function writeEntity(project: Project, grounding: WikiGrounding, status = "promo
       `## Refresh tokens rotate hourly\n\nThe rotation window is one hour.\n`,
     "utf-8",
   );
+  if (grounding.bodyHash) withGraph(project, (graph) => graph.rememberBody?.(grounding.node, grounding.bodyHash!));
 }
 
 /** The groundings the entity declares, read back out of Markdown via the index. */

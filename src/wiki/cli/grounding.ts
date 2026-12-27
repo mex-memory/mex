@@ -6,7 +6,7 @@
  * health, and `wiki migrate` never backfilled a `bodyHash` — each degrading
  * silently in a checkout with a fresh `graph.db`.
  *
- * The graph is reached here exactly as the Project Hub reaches it: through the
+ * The graph is reached here exactly as the dashboard reaches it: through the
  * repository graph port's fresh, revocable snapshot, which re-proves database
  * and source freshness before anything derived from it escapes. A Wiki command
  * never opens `graph.db` itself, never sees a stale snapshot, and never
@@ -35,7 +35,7 @@ export interface WikiCliPreparedPublication<T> {
  * composes the real port in.
  */
 export interface WikiCliGroundingBridge {
-  withFreshGroundingSnapshot<T>(callback: (snapshot: GroundingGraph) => T | Promise<T>): Promise<T>;
+  withFreshGroundingSnapshot<T>(callback: (snapshot: GroundingGraph) => T | Promise<T>, options?: { sourceScope?: Set<string> }): Promise<T>;
   withFreshGroundingPublication<T>(
     prepare: (snapshot: GroundingGraph) => WikiCliPreparedPublication<T> | Promise<WikiCliPreparedPublication<T>>,
   ): Promise<T>;
@@ -65,7 +65,7 @@ const REASONS: Partial<Record<string, CodeGraphUnavailableReason>> = {
 };
 
 /** The reason a graph refusal names, or null for an error that is not a refusal. */
-function unavailableReason(error: unknown): CodeGraphUnavailableReason | null {
+export function graphUnavailableReason(error: unknown): CodeGraphUnavailableReason | null {
   if (!(error instanceof MexPortError)) return null;
   return REASONS[error.problem.code] ?? null;
 }
@@ -85,6 +85,7 @@ class WorkFailure {
 export async function readWithGraph<T>(
   bridge: WikiCliGroundingBridge | null | undefined,
   work: (graph: GroundingGraph | null) => T,
+  options?: { sourceScope?: Set<string> },
 ): Promise<WithGraphResult<T>> {
   if (bridge === null || bridge === undefined) return { value: work(null), unavailable: "not_supplied" };
   try {
@@ -94,11 +95,16 @@ export async function readWithGraph<T>(
       } catch (error) {
         throw new WorkFailure(error);
       }
-    });
+    }, options);
     return { value, unavailable: null };
   } catch (error) {
-    if (error instanceof WorkFailure) throw error.cause;
-    const reason = unavailableReason(error);
+    if (error instanceof WorkFailure) {
+      if (options?.sourceScope && error.cause instanceof MexPortError && error.cause.problem.code === "INDEX_STALE") {
+        return { value: work(null), unavailable: "stale" };
+      }
+      throw error.cause;
+    }
+    const reason = graphUnavailableReason(error);
     if (reason === null) throw error;
     return { value: work(null), unavailable: reason };
   }
@@ -116,6 +122,7 @@ export async function readWithGraph<T>(
 export async function writeWithGraph<T>(
   bridge: WikiCliGroundingBridge | null | undefined,
   work: (graph: GroundingGraph | null) => T,
+  options?: { sourceScope?: Set<string> },
 ): Promise<WithGraphResult<T>> {
   if (bridge === null || bridge === undefined) return { value: work(null), unavailable: "not_supplied" };
   let completed: { value: T } | null = null;
@@ -127,11 +134,16 @@ export async function writeWithGraph<T>(
       } catch (error) {
         throw new WorkFailure(error);
       }
-    });
+    }, options);
     return { value, unavailable: null };
   } catch (error) {
-    if (error instanceof WorkFailure) throw error.cause;
-    const reason = unavailableReason(error);
+    if (error instanceof WorkFailure) {
+      if (options?.sourceScope && completed === null && error.cause instanceof MexPortError && error.cause.problem.code === "INDEX_STALE") {
+        return { value: work(null), unavailable: "stale" };
+      }
+      throw error.cause;
+    }
+    const reason = graphUnavailableReason(error);
     if (reason === null) throw error;
     const done = completed as { value: T } | null;
     if (done !== null) return { value: done.value, unavailable: "changed" };
@@ -172,7 +184,7 @@ export async function publishWithGraph<T>(
     return { value, unavailable: null };
   } catch (error) {
     if (error instanceof WorkFailure) throw error.cause;
-    const reason = unavailableReason(error);
+    const reason = graphUnavailableReason(error);
     if (reason === null) throw error;
     return withoutGraph(reason);
   }

@@ -1,9 +1,12 @@
+import { cloneGraph, discardGraphTemporary, finalizeGraph, graphLocation, graphTemporary, publishGraph, readGraphPointer } from "./storage.js";
+import { currentGraphPath } from "./storage.js";
+import { committedReferenceLookup, type GroundingDocumentReader, type GroundingFailureKind } from "./grounding-failures.js";
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, readSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { globSync } from "glob";
 import type { MexConfig, Grounding } from "../types.js";
-import { extractGroundings, findMexAnchors, rewriteMexAnchor, writeGroundings } from "../markdown.js";
+import { extractGroundings, fillMissingFingerprints, findMexAnchors, rewriteMexAnchor, writeGroundings } from "../markdown.js";
 import { createGroundingChecker, type GroundingChecker, type GroundedSource } from "./grounding.js";
 import {
   committedBaselines,
@@ -14,10 +17,9 @@ import {
   type SourceDriftResolution,
 } from "../drift/checkers/grounding.js";
 import { codeHash, codeHashOfBody, formatCommittedCodeHash, prepareCodeHashing } from "./code-hash.js";
-import { createGraphEngine } from "./engine-impl.js";
 import type { GraphEngine } from "./engine.js";
-import { detectLanguage, extractFile, loadGrammars } from "./extraction/index.js";
-import type { CompilerSourceLanguage } from "./extraction/compiler.js";
+import { detectLanguage, loadGrammars } from "./extraction/grammars.js";
+import { isEcmaScriptLanguage } from "./engine-languages.js";
 import type { GraphNode, Language } from "./types.js";
 import {
   GRAPH_CORPUS_GLOB_OPTIONS,
@@ -29,7 +31,6 @@ import { openGraphDatabase } from "./db/database.js";
 import type { SqliteDatabase } from "./db/sqlite.js";
 import { FingerprintStore } from "./fingerprint-store.js";
 import { deserializeFingerprint, sameFingerprint, serializeFingerprint } from "./fingerprint.js";
-import { acquireGraphMaintenanceLease } from "./maintenance.js";
 import { MinHashReconciler } from "./reconcile-engine.js";
 import type { Fingerprint, Reconciler } from "./reconcile.js";
 import {
@@ -56,7 +57,21 @@ export interface GroundingRuntime {
   close(): void;
 }
 
+export interface GroundingBaselineFailure {
+  file: string;
+  node: string;
+  reason: string;
+  entity: string | null;
+  /** `new` may be repaired or dropped by setup; `drift` is recorded knowledge whose code changed and is never touched by it. */
+  kind: GroundingFailureKind;
+  contentHash?: string;
+}
+
 export interface GroundingBaselineCaptureResult {
+  /** Bounded exact failures; omitted when there are none. Additional failures are returned by the next capture after dropping a batch. */
+  failures?: GroundingBaselineFailure[];
+  /** Exact number of unverifiable references that are drift (a subset of `skipped`), however many `failures` the bound kept. */
+  driftCount?: number;
   captured: number;
   skipped: number;
 }
@@ -65,6 +80,8 @@ export interface GroundingBaselineCaptureOptions {
   /** Renew only these explicitly reviewed entries, after revalidating their exact facts. */
   acceptedGroundings?: readonly GroundingBaselineAcceptance[];
   warn?: (message: string) => void;
+  /** Wiki structure (block-entity groundings, entity ownership); supplied by the Wiki. */
+  documentReader?: GroundingDocumentReader;
 }
 
 /** An in-process review bound to one document revision and one exact graph fact. */
@@ -85,16 +102,21 @@ export interface GroundingBaselineReview {
 
 const GROUNDING_REVIEW_MAX_BYTES = 64 * 1024;
 const GROUNDING_REVIEW_MAX_ENTRIES = 64;
+/** Most failures of each kind one capture reports. */
+const GROUNDING_FAILURE_BOUND = 1024;
 
 export interface ReadOnlyGroundingRuntimeResult {
   graphStatus: GraphStatus;
   runtime: GroundingRuntime | null;
   /**
-   * True when `runtime` is bound to a stale snapshot whose only fault is
-   * changed source (#228). Its checker never reconciles and reports what it
-   * cannot settle as GROUNDING_UNVERIFIED. Only set under `allowSourceDrift`.
+   * True when `runtime` is bound to a snapshot whose only faults are changed
+   * source (#228) or incompletely parsed files. Its checker never reconciles
+   * and reports what it cannot settle as GROUNDING_UNVERIFIED. Only set under
+   * `allowSourceDrift`.
    */
   sourceDrift?: boolean;
+  /** Set with `sourceDrift` when incompletely parsed files are among those faults. */
+  parseDegraded?: boolean;
 }
 
 export interface LoadReadOnlyGroundingRuntimeOptions {
@@ -105,9 +127,10 @@ export interface LoadReadOnlyGroundingRuntimeOptions {
   /** Inspect status without opening graph readers when grounding is irrelevant. */
   loadRuntime?: boolean;
   /**
-   * Also bind a stale snapshot when changed source is its only shortfall, and
-   * check groundings against it (#228). Every other non-fresh store still
-   * returns no runtime. Opt-in, because the caller owns labelling the result.
+   * Also bind a snapshot whose only shortfalls are changed source (#228) or
+   * incompletely parsed files, and check groundings against it. Every other
+   * non-fresh store still returns no runtime. Opt-in, because the caller owns
+   * labelling the result.
    */
   allowSourceDrift?: boolean;
 }
@@ -141,12 +164,17 @@ type LoadReadOnlyGroundingRuntimeInternalOptions = LoadReadOnlyGroundingRuntimeO
  * an unchanged file; a node in an edited file is re-derived from that file by
  * the same extractor and body hash a refresh would use, or reported
  * unverified. Nothing about staleness is hidden: the status stays `stale`.
+ *
+ * A snapshot with incompletely parsed files is bound the same way. Every node
+ * in a fully parsed file is as exact as a fresh graph's; a node in a partial
+ * or failed file, or one the snapshot lacks, is unverified, because a parse
+ * gap can hide a definition. Nothing is reconciled across that gap.
  */
 export async function loadReadOnlyGroundingRuntime(
   config: MexConfig,
   options: LoadReadOnlyGroundingRuntimeOptions = {},
 ): Promise<ReadOnlyGroundingRuntimeResult> {
-  const dbPath = resolve(config.projectRoot, ".mex", "graph.db");
+  const dbPath = currentGraphPath(config.projectRoot);
   const internal = (options as LoadReadOnlyGroundingRuntimeInternalOptions).__internal;
   const statusOptions = { projectRoot: config.projectRoot, dbPath };
   const inspectBase = options.inspectStatus
@@ -155,11 +183,11 @@ export async function loadReadOnlyGroundingRuntime(
         freshObservation: null,
       })
     : internal?.inspectObservation ?? inspectGraphStatusWithFreshObservation;
-  // The read-session loader would also adopt config drift and parse health.
-  // Grounding accepts neither, so hide every degraded observation except the
-  // one whose sole shortfall is changed source; the rest behave as before.
+  // The read-session loader would also adopt config drift. Grounding does not
+  // accept it, so hide every degraded observation except those whose only
+  // shortfalls are changed source or incomplete parses.
   const inspectObservation: typeof inspectGraphStatusWithFreshObservation = options.allowSourceDrift
-    ? async (inspectOptions) => onlySourceDrift(await inspectBase(inspectOptions))
+    ? async (inspectOptions) => onlyGroundableDegradation(await inspectBase(inspectOptions))
     : inspectBase;
   const loaded = await loadFreshGraphReadSession(config.projectRoot, {
     dbPath,
@@ -198,12 +226,16 @@ export async function loadReadOnlyGroundingRuntime(
         ];
       },
     };
+    const parseDegraded = session.degradations.includes("parse-degraded");
     const sourceDrift = session.degradations.length > 0
       ? await prepareSourceDriftGrounding(
           config.projectRoot,
           session.graph,
           session.driftedSources,
           loaded.graphStatus.changes.modified,
+          parseDegraded
+            ? (session.graph.getIndexedFiles?.() ?? []).filter((file) => file.parseStatus !== "ok").map((file) => file.path)
+            : [],
         )
       : undefined;
     await prepareGroundingCodeHashing();
@@ -225,6 +257,7 @@ export async function loadReadOnlyGroundingRuntime(
       // before candidate publication").
       runtime: { ...runtime, close: () => session.close() },
       ...(sourceDrift ? { sourceDrift: true } : {}),
+      ...(sourceDrift && parseDegraded ? { parseDegraded: true } : {}),
     };
   } catch {
     session.close();
@@ -252,10 +285,16 @@ export async function loadReadOnlyGroundingRuntime(
  * workflows. Ordinary reads must use {@link loadReadOnlyGroundingRuntime}.
  */
 export async function loadGroundingRuntime(config: MexConfig): Promise<GroundingRuntime | null> {
+  const [{ acquireGraphMaintenanceLease }, { createGraphEngine }] = await Promise.all([
+    import("./maintenance.js"),
+    import("./engine-impl.js"),
+  ]);
   const lease = acquireGraphMaintenanceLease(config.projectRoot, "refresh");
   let priorSession: InternalGraphReadSession | null = null;
   let graph: GraphEngine | null = null;
   let db: SqliteDatabase | null = null;
+  const storage = graphLocation(config.projectRoot);
+  const draft = graphTemporary(storage);
   try {
     // Preserve fingerprints for inline ids before refresh can replace them.
     // The maintenance lease prevents a cooperating publisher from changing the
@@ -265,9 +304,12 @@ export async function loadGroundingRuntime(config: MexConfig): Promise<Grounding
     priorSession.close();
     priorSession = null;
 
-    await lease.refresh();
-    graph = createGraphEngine({ rootDir: config.projectRoot, dbPath: lease.databasePath });
-    db = openGraphDatabase(lease.databasePath);
+    // The writable grounding runtime clones one full database, so it needs a base, not an overlay.
+    await lease.refresh({ __internal: { publishAsBase: true } } as Parameters<typeof lease.refresh>[0]);
+    const pointer = readGraphPointer(storage)!;
+    cloneGraph(lease.databasePath, draft);
+    graph = createGraphEngine({ rootDir: config.projectRoot, dbPath: draft, readOnly: true });
+    db = openGraphDatabase(draft, { allowV5ContinuityWrites: true });
     const fingerprints = new FingerprintStore(db);
     await prepareGroundingCodeHashing();
     const assembled = assembleGroundingRuntime(config.projectRoot, graph, db, fingerprints, anchorFingerprints);
@@ -281,7 +323,10 @@ export async function loadGroundingRuntime(config: MexConfig): Promise<Grounding
         closed = true;
         try {
           assembled.close();
+          finalizeGraph(draft);
+          publishGraph(storage, draft, pointer);
         } finally {
+          discardGraphTemporary(draft);
           lease.release();
         }
       },
@@ -290,6 +335,7 @@ export async function loadGroundingRuntime(config: MexConfig): Promise<Grounding
     try { priorSession?.close(); } catch { /* preserve the maintenance failure */ }
     try { graph?.close(); } catch { /* preserve the maintenance failure */ }
     try { db?.close(); } catch { /* preserve the maintenance failure */ }
+    discardGraphTemporary(draft);
     lease.release();
     throw error;
   }
@@ -526,6 +572,7 @@ function assembleGroundingRuntime(
       const node = graph.getNode(nodeId);
       return node ? codeHashOfBody(node.filePath, body) : null;
     },
+    recallBody: (bodyHash) => fingerprints.sourceByBodyHash(bodyHash),
   };
   const rawChecker = createGroundingChecker(graph, checkerReconciler, sourceDrift, codeHashing);
   const checker: GroundingChecker = guard
@@ -562,31 +609,14 @@ function assembleGroundingRuntime(
   };
 }
 
-/** Keep a degraded observation only when changed source is the store's sole shortfall. */
-function onlySourceDrift(inspection: InternalGraphStatusInspection): InternalGraphStatusInspection {
+/** Keep a degraded observation only when changed source or incomplete parses are its sole shortfalls. */
+function onlyGroundableDegradation(inspection: InternalGraphStatusInspection): InternalGraphStatusInspection {
   const degraded = inspection.degradedObservation ?? null;
   if (!degraded) return inspection;
-  const sourceOnly = inspection.graphStatus.status === "stale"
-    && degraded.degradations.length === 1
-    && degraded.degradations[0] === "source-drift";
-  return sourceOnly ? inspection : { ...inspection, degradedObservation: null };
-}
-
-/**
- * Compiler-extracted languages. Their spans and identities come from a whole
- * TypeScript program, so one edited file cannot be re-derived exactly without
- * a refresh. The `Record` makes a new compiler language a compile error here
- * rather than a silent tree-sitter approximation of a compiler span.
- */
-const COMPILER_SOURCE_LANGUAGES: Readonly<Record<CompilerSourceLanguage, true>> = {
-  typescript: true,
-  tsx: true,
-  javascript: true,
-  jsx: true,
-};
-
-function isCompilerSourceLanguage(language: Language): boolean {
-  return Object.hasOwn(COMPILER_SOURCE_LANGUAGES, language);
+  const groundable = (inspection.graphStatus.status === "stale" || inspection.graphStatus.status === "degraded")
+    && degraded.degradations.length > 0
+    && degraded.degradations.every((reason) => reason === "source-drift" || reason === "parse-degraded");
+  return groundable ? inspection : { ...inspection, degradedObservation: null };
 }
 
 /**
@@ -600,21 +630,32 @@ function isCompilerSourceLanguage(language: Language): boolean {
  *   refresh uses (`extractFile`) over the current, contained read of that
  *   file, find the node by its Tier-1 id (path, kind, qualified name), and
  *   hash its line span with the graph's own body normalization.
- * - Everything else — a deleted file, an edited compiler-language file, a
+ * - Everything else — a deleted file, an edited TypeScript or JavaScript file, a
  *   node the extractor no longer emits under that id, a file that cannot be
  *   read within the corpus limits — is unverified. None of it is reported
  *   gone or moved: those need the whole refreshed corpus.
+ * - A node in a file that did not parse completely, or any node the snapshot
+ *   lacks while such a file exists, is unverified and names those files.
  */
 async function prepareSourceDriftGrounding(
   projectRoot: string,
   graph: GraphEngine,
   driftedSources: readonly string[],
   modifiedSources: readonly string[],
+  parseGaps: readonly string[] = [],
 ): Promise<SourceDriftGrounding> {
   const drifted = new Set(driftedSources);
+  const gaps = new Set(parseGaps);
+  const gapList = [...gaps].sort();
+  const gapNames = `${gapList.slice(0, 8).join(", ")}${gapList.length > 8 ? ", …" : ""}`.slice(0, 1_024);
+  const gapRemedy = "fix or exclude them, then run `mex graph`";
   const modified = new Set(modifiedSources.filter((path) => drifted.has(path)));
   const treeLanguages = [...new Set([...modified].map((path) => detectLanguage(path)))]
-    .filter((language) => !isCompilerSourceLanguage(language));
+    .filter((language) => !isEcmaScriptLanguage(language));
+  // Fresh checks use stored spans. Node's extractors cannot reproduce the engine's ECMAScript spans.
+  const extractFile = treeLanguages.length > 0
+    ? (await import("./extraction/index.js")).extractFile
+    : undefined;
   // A grammar that fails to load leaves `extractFile` returning null, which
   // resolves to unverified below; it never fails the check.
   try { await loadGrammars(treeLanguages); } catch { /* unverified, not fatal */ }
@@ -625,7 +666,7 @@ async function prepareSourceDriftGrounding(
     let nodes: Map<string, Rederived> | null = null;
     try {
       const source = readContainedRepositorySource(projectRoot, filePath);
-      const extraction = extractFile(filePath, source);
+      const extraction = extractFile?.(filePath, source);
       if (extraction) {
         // Same span, same normalization as the graph's `bodyHash`.
         const lines = source.split("\n");
@@ -644,16 +685,22 @@ async function prepareSourceDriftGrounding(
     return nodes;
   };
   const unverified = (reason: string): SourceDriftResolution => ({ kind: "unverified", reason });
+  const gap = (reason: string): SourceDriftResolution => ({ kind: "unverified", reason, until: "while the graph has incomplete parses" });
   return {
     resolve(nodeId) {
       const node = graph.getNode(nodeId);
-      if (!node) return unverified("not in the last graph snapshot");
+      if (!node) {
+        return gaps.size > 0
+          ? gap(`not in the graph, which could not fully parse ${gapNames}; ${gapRemedy}`)
+          : unverified("not in the last graph snapshot");
+      }
+      if (gaps.has(node.filePath)) return gap(`${node.filePath} did not parse completely; ${gapRemedy}`);
       if (!drifted.has(node.filePath)) {
         return { kind: "current", bodyHash: node.bodyHash, codeHash: () => currentNodeCodeHash(projectRoot, node) };
       }
       if (!modified.has(node.filePath)) return unverified(`${node.filePath} was deleted`);
-      if (isCompilerSourceLanguage(node.language) || isCompilerSourceLanguage(detectLanguage(node.filePath))) {
-        return unverified(`${node.filePath} changed; its compiler-derived span needs a refresh`);
+      if (isEcmaScriptLanguage(node.language) || isEcmaScriptLanguage(detectLanguage(node.filePath))) {
+        return unverified(`${node.filePath} changed; refresh the graph to verify its span`);
       }
       const current = rederive(node.filePath)?.get(nodeId);
       if (!current || current.kind !== node.kind) {
@@ -701,14 +748,71 @@ export function refreshGroundingBaselines(
   }
   let captured = 0;
   let skipped = 0;
+  const failures: GroundingBaselineFailure[] = [];
+  let driftCount = 0;
+  const kept = { new: 0, drift: 0 };
+  // Each kind has its own bound, so a mass of drifted facts cannot hide a new mistake.
+  const failed = (file: string, node: string, reason: string, entity: string | null, contentHash: string, kind: GroundingFailureKind) => {
+    if (kind === "drift") driftCount += 1;
+    if (kept[kind] < GROUNDING_FAILURE_BOUND) {
+      kept[kind] += 1;
+      failures.push({ file, node, reason, entity, kind, contentHash });
+    }
+  };
   for (const filePath of scaffoldFiles) {
     const readLimit = accepted === undefined ? GRAPH_CORPUS_LIMITS.maxSourceFileBytes : GROUNDING_REVIEW_MAX_BYTES;
-    const content = readBoundedText(filePath, readLimit);
-    const groundings = extractGroundings(content);
-    const anchors = findMexAnchors(content);
-    if (groundings.length === 0 && anchors.length === 0) continue;
+    // `original` is what is on disk and what a concurrent edit is judged against;
+    // `content` is that text once any grounding written as a node id alone has
+    // its fingerprint from the graph. A selected renewal fills nothing.
+    const original = readBoundedText(filePath, readLimit);
+    let content = original;
     const scaffoldFile = relative(config.projectRoot, filePath).replaceAll("\\", "/");
     let dirty = false;
+    // Nodes written as an id alone that the graph cannot answer. They are
+    // reported once, below; while any remain the file is verified but never rewritten.
+    const unresolvedNodes = new Set<string>();
+    const reader = options.documentReader;
+    const committed = committedReferenceLookup(config.projectRoot, filePath, reader);
+    if (accepted === undefined) {
+      const fill = fillMissingFingerprints(original, (nodeId) => graphFingerprint(runtime, nodeId));
+      if (fill.unresolved.length > 0) {
+        const entityFor = reader?.failureEntities(original) ?? (() => null);
+        const contentHash = hashText(original);
+        for (const nodeId of fill.unresolved) {
+          unresolvedNodes.add(nodeId);
+          skipped += 1;
+          // A node-only grounding carries no recorded baseline, so it is new
+          // unless the committed file already named it.
+          const kind: GroundingFailureKind = committed(nodeId) !== false ? "drift" : "new";
+          failed(scaffoldFile, nodeId, "Node is unavailable or has no verifiable body.", entityFor(nodeId), contentHash, kind);
+          options.warn?.(kind === "drift"
+            ? `Preserved changed grounding ${nodeId} in ${scaffoldFile}; explicit review is required.`
+            : `Skipped grounding baseline for unavailable node ${nodeId} in ${scaffoldFile}.`);
+        }
+        // The rest of the file is still verified: one unresolved reference
+        // must not hide a broken grounding, anchor or block grounding beside it.
+        // A store holding a node-only entry cannot be read as a whole, so the
+        // unresolved entries get a stand-in fingerprint in this in-memory copy
+        // (never published, and skipped below). If the file cannot take it,
+        // only the unresolved references are reported, as before.
+        const readable = fillMissingFingerprints(original, (nodeId) =>
+          unresolvedNodes.has(nodeId) ? UNRESOLVED_FINGERPRINT : graphFingerprint(runtime, nodeId));
+        if (readable.unresolved.length === 0) content = readable.content;
+      } else {
+        content = fill.content;
+        dirty = fill.filled > 0;
+      }
+    }
+    const groundings = extractGroundings(content);
+    const anchors = findMexAnchors(content);
+    // Block entities keep their groundings in their own metadata; they are
+    // verified, never captured or rewritten here (the Wiki owns their baselines).
+    const blockGroundings = accepted === undefined ? reader?.blockGroundings(content) ?? [] : [];
+    if (groundings.length === 0 && anchors.length === 0 && blockGroundings.length === 0) continue;
+    const entityFor = reader?.failureEntities(content) ?? (() => null);
+    // A failure names the document as it is on disk, which is what a later
+    // repair or drop judges a concurrent edit against.
+    const contentHash = hashText(original);
     const pendingBaselines: GroundedSource[] = [];
     const groundingByNode = new Map(groundings.map((grounding) => [grounding.node, grounding]));
     const nodeIds = new Set([
@@ -716,11 +820,20 @@ export function refreshGroundingBaselines(
       ...anchors.map((anchor) => anchor.nodeId),
     ]);
     for (const nodeId of nodeIds) {
+      if (unresolvedNodes.has(nodeId)) continue;
       const acceptance = accepted?.find((entry) => entry.scaffoldFile === scaffoldFile && entry.nodeId === nodeId);
       // A selected renewal must not initialize or change any unselected entry.
       if (accepted !== undefined && acceptance === undefined) continue;
       const grounding = groundingByNode.get(nodeId);
       const previous = runtime.fingerprints.getGroundedSource(scaffoldFile, nodeId);
+      // Recorded knowledge is never an authoring mistake: a body or code hash
+      // in the Markdown, a cached baseline, or the reference already being in
+      // the committed file. A bare fingerprint does not count, since setup
+      // agents copy one from the graph into every reference they write.
+      let kindCache: GroundingFailureKind | undefined;
+      const kindOf = (): GroundingFailureKind => kindCache ??= grounding?.bodyHash !== undefined
+        || grounding?.codeHash !== undefined || previous !== null || committed(nodeId) !== false
+        ? "drift" : "new";
       if (accepted === undefined && grounding && grounding.bodyHash === undefined && previous) {
         // Legacy backfill preserves the historical baseline, even if code has changed.
         grounding.bodyHash = previous.bodyHash;
@@ -730,6 +843,7 @@ export function refreshGroundingBaselines(
       const node = runtime.graph.getNode(nodeId);
       if (!fingerprint || node?.id !== nodeId || !node.bodyHash) {
         skipped += 1;
+        failed(scaffoldFile, nodeId, "Node is unavailable or has no verifiable body.", entityFor(nodeId), contentHash, kindOf());
         options.warn?.(`Skipped grounding baseline for unavailable node ${nodeId} in ${scaffoldFile}.`);
         continue;
       }
@@ -741,6 +855,7 @@ export function refreshGroundingBaselines(
           || !sameFingerprint(acceptance.fingerprint, serialized)
           || acceptance.bodyHash !== node.bodyHash) {
           skipped += 1;
+          failed(scaffoldFile, nodeId, "Grounding review changed; explicit review is required.", entityFor(nodeId), contentHash, kindOf());
           options.warn?.(`Grounding review changed for ${nodeId} in ${scaffoldFile}; review it again.`);
           continue;
         }
@@ -749,6 +864,7 @@ export function refreshGroundingBaselines(
         if ((grounding && !sameFingerprint(grounding.fingerprint, serialized))
           || (baselineHash !== undefined && baselineHash !== node.bodyHash)) {
           skipped += 1;
+          failed(scaffoldFile, nodeId, "Fingerprint or body baseline differs from the current graph; explicit review is required.", entityFor(nodeId), contentHash, kindOf());
           options.warn?.(`Preserved changed grounding ${nodeId} in ${scaffoldFile}; explicit review is required.`);
           continue;
         }
@@ -759,6 +875,7 @@ export function refreshGroundingBaselines(
       const baseline = currentBaseline(config, scaffoldFile, nodeId, serialized, runtime);
       if (baseline === null) {
         skipped += 1;
+        failed(scaffoldFile, nodeId, "Node has no verifiable source body.", entityFor(nodeId), contentHash, kindOf());
         options.warn?.(`Skipped grounding baseline for non-body node ${nodeId} in ${scaffoldFile}.`);
         continue;
       }
@@ -783,7 +900,34 @@ export function refreshGroundingBaselines(
         }
       }
     }
-    if (readBoundedText(filePath, readLimit) !== content) {
+    for (const { entity, grounding: block } of blockGroundings) {
+      const node = runtime.graph.getNode(block.node);
+      const fingerprint = runtime.reconciler.getFingerprint(block.node);
+      const baseline = runtime.fingerprints.getBaseline({ kind: "entity", id: entity }, block.node);
+      let reason: string | null = null;
+      if (!fingerprint || node?.id !== block.node || !node.bodyHash) reason = "Node is unavailable or has no verifiable body.";
+      else {
+        const baselineHash = block.bodyHash ?? baseline?.bodyHash;
+        if (!sameFingerprint(block.fingerprint, serializeFingerprint(fingerprint))
+          || (baselineHash !== undefined && baselineHash !== node.bodyHash)) {
+          reason = "Fingerprint or body baseline differs from the current graph; explicit review is required.";
+        }
+      }
+      if (reason === null) continue;
+      if (failures.some((f) => f.file === scaffoldFile && f.node === block.node && f.entity === entity)) continue;
+      skipped += 1;
+      const kind: GroundingFailureKind = block.bodyHash !== undefined || block.codeHash !== undefined
+        || baseline !== null || committed(block.node) !== false ? "drift" : "new";
+      failed(scaffoldFile, block.node, reason, entity, contentHash, kind);
+      options.warn?.(kind === "drift"
+        ? `Preserved changed grounding ${block.node} of entity ${entity} in ${scaffoldFile}; explicit review is required.`
+        : `Skipped unverifiable grounding ${block.node} of entity ${entity} in ${scaffoldFile}.`);
+    }
+    if (unresolvedNodes.size > 0) {
+      // Nothing is captured or rewritten while a reference is unresolved.
+      continue;
+    }
+    if (readBoundedText(filePath, readLimit) !== original) {
       skipped += pendingBaselines.length;
       options.warn?.(`Grounding document ${scaffoldFile} changed during capture; review it again.`);
       continue;
@@ -793,12 +937,15 @@ export function refreshGroundingBaselines(
       options.warn?.(`Grounding source changed during capture for ${scaffoldFile}; review it again.`);
       continue;
     }
-    if (readBoundedText(filePath, readLimit) !== content) {
+    if (readBoundedText(filePath, readLimit) !== original) {
       skipped += pendingBaselines.length;
       options.warn?.(`Grounding document ${scaffoldFile} changed before publication; review it again.`);
       continue;
     }
-    if (dirty) replaceGroundingDocument(config, filePath, content, writeGroundings(content, groundings), readLimit);
+    const published = dirty ? writeGroundings(content, groundings) : original;
+    if (dirty) replaceGroundingDocument(config, filePath, original, published, readLimit);
+    const publishedHash = hashText(published);
+    for (const failure of failures) if (failure.file === scaffoldFile) failure.contentHash = publishedHash;
     // Markdown is authoritative. A failed document publication leaves its old
     // cache untouched; a cache failure after publication cannot erase history.
     for (const baseline of pendingBaselines) {
@@ -809,7 +956,22 @@ export function refreshGroundingBaselines(
     }
     captured += pendingBaselines.length;
   }
-  return { captured, skipped };
+  return { captured, skipped, ...(driftCount ? { driftCount } : {}), ...(failures.length ? { failures } : {}) };
+}
+
+/** Stands in for the fingerprint of a reference the graph cannot answer, in a copy that is only read. */
+const UNRESOLVED_FINGERPRINT = "unresolved";
+
+/**
+ * What the graph says a node looks like, serialized for `grounds_to`.
+ * Null for an id the graph does not hold exactly (an alias is not the node) or
+ * a node with no body to baseline, the two cases a baseline is skipped for.
+ */
+function graphFingerprint(runtime: GroundingRuntime, nodeId: string): string | null {
+  const fingerprint = runtime.reconciler.getFingerprint(nodeId);
+  const node = runtime.graph.getNode(nodeId);
+  if (!fingerprint || node?.id !== nodeId || !node.bodyHash) return null;
+  return serializeFingerprint(fingerprint);
 }
 
 /** Produce a bounded review from current graph facts without changing a baseline. */

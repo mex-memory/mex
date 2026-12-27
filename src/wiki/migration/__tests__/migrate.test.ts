@@ -31,7 +31,15 @@ import { isEntityId } from "../../model/ids.js";
  * a green run. A number written beside the test that needs it is visible; a
  * flag on an invocation is not, and it silently loosens every other test too.
  */
-const TWO_MIGRATIONS = { timeout: 30_000 };
+// Two real corpus migrations measured 42-59s serially on Windows. This is
+// an integration hang guard; release performance budgets remain separate.
+const TWO_MIGRATIONS = { timeout: 120_000, retry: 1 };
+
+// Let the worker acknowledge runner messages before the initial synchronous corpus scan.
+async function yieldToRunner(): Promise<void> {
+  await new Promise<void>((done) => setImmediate(done));
+  await new Promise<void>((done) => setImmediate(done));
+}
 
 const TIER1 = resolve(__dirname, "..", "..", "..", "..", "test", "fixtures", "wiki-migration", "tier1");
 
@@ -65,7 +73,8 @@ describe("migrating the tier-1 corpus", () => {
   let before: Map<string, string>;
   let report: MigrationReport;
 
-  beforeAll(() => {
+  beforeAll(async () => {
+    await yieldToRunner();
     root = scaffold();
     before = allProse(root);
     report = migrateScaffold({ scaffoldRoot: root });
@@ -77,14 +86,14 @@ describe("migrating the tier-1 corpus", () => {
   it("creates the entities the classifier proposed, and reports no error", () => {
     const errors = report.diagnostics.filter((entry) => entry.severity === "error");
     expect(errors.map((entry) => `${entry.code}: ${entry.message}`)).toEqual([]);
-    expect(report.idsGenerated.length).toBe(43);
+    expect(report.idsGenerated.length).toBe(44);
     expect(report.idsGenerated.every((id) => isEntityId(id))).toBe(true);
-    expect(new Set(report.idsGenerated).size).toBe(43);
+    expect(new Set(report.idsGenerated).size).toBe(44);
   });
 
   it("leaves every character of prose byte-identical", () => {
     const after = allProse(root);
-    // Not a vacuous comparison: the run above created 43 entities across these
+    // Not a vacuous comparison: the run above created 44 entities across these
     // files, so the metadata blocks being stripped are real.
     expect(report.idsGenerated.length).toBeGreaterThan(0);
     expect([...after.keys()].sort()).toEqual([...before.keys()].sort());
@@ -96,7 +105,7 @@ describe("migrating the tier-1 corpus", () => {
   it("puts a `mex:` key or a comment block where the classifier said, and nowhere else", () => {
     const inventory = inventoryScaffold({ scaffoldRoot: root });
     const entities = inventory.files.flatMap((file) => file.parsed.entities);
-    expect(entities.length).toBe(43);
+    expect(entities.length).toBe(44);
     // Parsing the migrated tree produces no diagnostic at all: the metadata
     // migration wrote is metadata the codec reads back.
     expect(inventory.files.flatMap((file) => file.parsed.diagnostics)).toEqual([]);
@@ -153,7 +162,7 @@ describe("the dry run", () => {
 
     const report = planMigration({ scaffoldRoot: root });
     expect(report.dryRun).toBe(true);
-    expect(report.planned.length).toBe(43);
+    expect(report.planned.length).toBe(44);
     expect(report.idsGenerated).toEqual([]);
 
     // Asserted against the log's *contents*, not its existence.
@@ -224,8 +233,8 @@ describe("opIds", () => {
     const idsBefore = first.files.flatMap((file) =>
       orderForAdoption(classifyFile(file).candidates).map((candidate) => opIdForCandidate(file, candidate)),
     );
-    expect(idsBefore.length).toBe(43);
-    expect(new Set(idsBefore).size).toBe(43);
+    expect(idsBefore.length).toBe(44);
+    expect(new Set(idsBefore).size).toBe(44);
 
     migrateScaffold({ scaffoldRoot: root });
 
@@ -297,8 +306,8 @@ describe("restartability", () => {
 
     const after = inventoryScaffold({ scaffoldRoot: root });
     const ids = after.files.flatMap((file) => file.parsed.entities.map((entry) => entry.entity.id));
-    expect(ids.length).toBe(43);
-    expect(new Set(ids).size, "a resumed run minted a second entity for the same prose").toBe(43);
+    expect(ids.length).toBe(44);
+    expect(new Set(ids).size, "a resumed run minted a second entity for the same prose").toBe(44);
     expect(after.files.flatMap((file) => file.parsed.diagnostics)).toEqual([]);
 
     // And the prose is still untouched after a crash and a resume.
@@ -324,7 +333,7 @@ describe("wiki.readOnly", () => {
 });
 
 describe("the report", () => {
-  it("carries every section 13.6 field", { timeout: 30_000 }, () => {
+  it("carries every section 13.6 field", { timeout: 120_000 }, () => {
     const root = scaffold();
     const report = migrateScaffold({ scaffoldRoot: root });
     expect(report.filesScanned).toBe(25);

@@ -78,7 +78,7 @@ const EXACT_TABLES = undefined;
  * and file mtimes and path-dependent metadata belong to its own directory.
  */
 const CROSS_TREE_TABLES: (keyof GraphDump)[] = [
-  "fileContents", "nodes", "edges", "importBindings", "unresolvedRefs", "fingerprints",
+  "fileContents", "coverage", "nodes", "edges", "importBindings", "unresolvedRefs", "fingerprints",
   "lshBuckets", "sourceChunks", "rowDigests", "extractionCache", "sourceChunksFts", "nodesFts",
 ];
 
@@ -111,7 +111,7 @@ async function startHarness(fixture: Fixture): Promise<Harness> {
 }
 
 async function step(harness: Harness, edit: Edit, context: string): Promise<void> {
-  // Each refresh is long synchronous compiler work; let the test worker answer
+  // Each refresh includes synchronous staging work; let the test worker answer
   // its runner between steps.
   await new Promise((resolve) => setImmediate(resolve));
   edit.apply(harness.root);
@@ -198,10 +198,9 @@ describe("incremental refresh converges with the full-restage oracle", () => {
 });
 
 // Written before the optimisation landed (issue #209): the incremental path is
-// actually taken where it is safe, and the conservative fallbacks (a global
-// declaration, any config change) report themselves.
+// actually taken where it is safe, and config changes that invalidate the cache report themselves.
 describe("incremental refresh reports its mode", () => {
-  it("takes the incremental path for safe edits and the full path for config or global changes", async () => {
+  it("takes the incremental path for source edits and the full path for config changes", async () => {
     const harness = await startHarness(TS_FIXTURE);
     for (const [index, edit] of TS_FIXTURE.edits.entries()) {
       await step(harness, edit, `mode step ${index + 1} (${edit.name})`);

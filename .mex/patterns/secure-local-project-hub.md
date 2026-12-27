@@ -11,12 +11,12 @@ edges:
     condition: "when persisting a Hub job or migrating team.db"
   - target: "context/architecture.md"
     condition: "when wiring a real Graph or Wiki adapter"
-last_updated: 2026-09-11
+last_updated: 2026-10-28
 mex:
   id: mx_01M1M0CJQ2BSV71G1C7TXZD9RH
   type: pattern
   status: promoted
-  revision: 10
+  revision: 13
   title: secure-local-project-hub
   grounds_to:
     - node: function:188820af31f0d74c6518f6926f559877
@@ -76,6 +76,36 @@ preview/apply services.
 
 ## Gotchas
 
+- State diagrams use the private `@mex/hub-contracts/statechart` leaf. Keep its
+  schemas and graph layout runtime out of shell/Home closures; scoped-only component
+  data words must not emit global Tailwind utilities. The managed helper is
+  minified to fit the existing setup diff limits, and setup review derives its
+  selected skill roots from the shared official-skill list.
+- The diagram canvas uses React/SVG nodes with button semantics and explicit
+  SVG presentation attributes,
+  matching the Context graph. Hub's `style-src 'self'` blocks Mermaid's generated
+  embedded stylesheet, leaving curved paths filled black. Keep Mermaid in the
+  export/generation workflow; never relax CSP to display it. Verify the built
+  viewer through the real Hub headers (`diagrams-production.spec.ts`), as the
+  Vite fixture server alone cannot catch this failure. Keep transition identities,
+  independent-region containers and ordered trace overlays intact. Dense charts
+  reveal events on selection; all events remain available through the toggle,
+  keyboard focus and accessible lists. Fade lines/orbs rather than label opacity
+  so selection does not remove readable text contrast.
+- Diagram `record.md` owns saved claims and hashes; exclude its entire bundle
+  from Wiki discovery and protect Wiki writes independently of configurable
+  defaults. Preview reads never create or clean the store. Expiry/eviction is
+  an explicit registration write; Save uses a bounded process-local exact
+  revision review and publishes a new immutable bundle. Keep model checking,
+  source mapping, reproduction and freshness separate in every projection.
+
+- Setup failures need a browser-safe explanation at the producer. Use the
+  internal `SetupError.userMessage` contract for expected failures; retain raw
+  filesystem, Git, worker, and database diagnostics in `message`/`cause` only.
+  Classify maintenance codes and use registry-owned Wiki remediation rather
+  than forwarding exception text. Keep both run error fields within 512
+  characters, preserve cancellation precedence, and test the real runner's
+  failure and retry path as well as mocked error projection.
 - WHATWG URL construction normalizes traversal and backslashes; native request
   targets need their own pre-normalization gate.
 - A HEAD request may be routed through a GET handler. Reject it before reserving
@@ -154,6 +184,12 @@ preview/apply services.
   carry no output backlog. Never put the transcript into repeated run snapshots.
   Browser retention is independently bounded, with a limited text/row window,
   literal selectable text, stable scrollback, and explicit Follow latest.
+- Allocate a setup transcript identity only after the first retained agent
+  output, then announce it on the run snapshot. Starting or checking setup can
+  skip the agent entirely; commit checks, manual population, and finalization
+  must not fabricate an empty session. Show real startup activity until output
+  arrives, and retain actual session history through finalization and commit
+  review. Verify both the absent-session path and replay after a page refresh.
 - Cap individual provider records, tool correlation, and SSE cadence; discard
   malformed/oversized records and require recognized terminal success. Claude
   partial/final text, Codex cumulative assistant text, and tool lifecycle
@@ -181,6 +217,14 @@ preview/apply services.
   optional follow-up) from the browser to `https://api.web3forms.com`. CSP
   `connect-src` names that host only; Hub must not proxy repo, path, graph, or
   machine data, and page load must not initiate that request.
+- Reused cards own their styles and keep page-only hooks outside the shared
+  module. A Home stylesheet import carries its full CSS and class map into
+  Setup and Relays even when the dialog stays lazy. Check every affected route
+  against the unchanged deterministic asset budgets.
+- Co-mounted setup and invitation forms share one contact preference. Let setup
+  own the query and pass its state into the card; submitting or skipping either
+  form updates both views before navigation. Independent mount-time reads can
+  leave a second contact request active after a successful submission.
 - Keep optional Home dialogs and their styles behind an explicit open-on-demand
   import; even shared dialog controls can exceed Home's frozen asset budget.
   Bound external submissions across both the request and response-body read,
@@ -210,3 +254,8 @@ preview/apply services.
 
 - [ ] Update `.mex/ROUTER.md` when a real Hub capability lands
 - [ ] Record any new security, packaging, or job-lifecycle trap here
+
+Installed official skill runtimes under `.claude/skills/` and `.agents/skills/`
+are tooling, not project setup subsystems. The setup planner uses the shared
+managed-skill registry to exclude those roots from ranking and size targets; a
+Git file listing can otherwise include hidden helpers that Graph/tree walks omit.
