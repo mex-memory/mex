@@ -13,10 +13,7 @@ import {
   graphCorpusPolicyHash,
   isPerFileCorpusLimitError,
   readConfiguredGraphIgnoreGlobs,
-  addGraphCompilerSourceBytes,
   addGraphCorpusBytes,
-  addGraphSemanticInput,
-  createGraphSemanticInputLedger,
   discoverBoundedGraphPaths,
 } from "../corpus-policy.js";
 
@@ -60,39 +57,9 @@ describe("graph corpus policy", () => {
       GRAPH_CORPUS_LIMITS.maxSourceBytes,
       1,
       "source",
-    )).toThrow(GraphCorpusLimitError);
-    expect(() => addGraphCompilerSourceBytes(
-      GRAPH_CORPUS_LIMITS.maxCompilerSourceBytes,
-      1,
-    )).toThrow("maxCompilerSourceBytes");
-  });
-
-  it("shares hard path and byte ceilings for indirect compiler inputs", () => {
-    const byteLedger = createGraphSemanticInputLedger();
-    const fullFiles = GRAPH_CORPUS_LIMITS.maxSemanticInputBytes
-      / GRAPH_CORPUS_LIMITS.maxSourceFileBytes;
-    for (let index = 0; index < fullFiles; index += 1) {
-      addGraphSemanticInput(
-        byteLedger,
-        `config/${index}.json`,
-        GRAPH_CORPUS_LIMITS.maxSourceFileBytes,
-      );
-    }
-    expect(() => addGraphSemanticInput(byteLedger, "config/next.json", 1))
-      .toThrow("maxSemanticInputBytes");
-
-    const pathLedger = createGraphSemanticInputLedger();
-    for (let index = 0; index < GRAPH_CORPUS_LIMITS.maxSemanticInputFiles; index += 1) {
-      addGraphSemanticInput(pathLedger, `missing/${index}.json`, null);
-    }
-    expect(() => addGraphSemanticInput(pathLedger, "missing/overflow.json", null))
-      .toThrow("maxSemanticInputFiles");
-
-    const coveredProbeLedger = createGraphSemanticInputLedger();
-    for (let index = 0; index <= GRAPH_CORPUS_LIMITS.maxSemanticInputFiles; index += 1) {
-      addGraphSemanticInput(coveredProbeLedger, `missing/${index}.ts`, null, false);
-    }
-    expect(coveredProbeLedger.semanticPaths.size).toBe(0);
+    )).toThrow("Source files exceed the 536,870,912-byte total limit. Add folders to graph.ignore in .mex/config.json.");
+    expect(() => addGraphCorpusBytes(GRAPH_CORPUS_LIMITS.maxConfigBytes, 1, "config"))
+      .toThrow("Config files exceed the 67,108,864-byte total limit. Add folders to graph.ignore in .mex/config.json.");
   });
 });
 
@@ -109,15 +76,13 @@ describe("per-file corpus limits", () => {
   });
 
   it("names the observed size and the limit on the first line", () => {
-    // The source and config per-file ceilings are numerically identical, so
-    // the limit cannot be recovered by comparing byte values.
-    expect(GRAPH_CORPUS_LIMITS.maxSourceFileBytes)
-      .toBe(GRAPH_CORPUS_LIMITS.maxConfigFileBytes);
+    // The limit is named, not recovered from byte values: per-file ceilings
+    // can be numerically identical.
     expect(new GraphCorpusLimitError("maxSourceFileBytes", 34_380_944).message)
       .toBe("The graph corpus exceeded the configured maxSourceFileBytes safety bound: "
-        + "34380944 bytes against a 2097152-byte limit.");
+        + "34380944 bytes against a 4194304-byte limit.");
     expect(() => addGraphCorpusBytes(0, GRAPH_CORPUS_LIMITS.maxSourceFileBytes + 1, "source"))
-      .toThrow(/maxSourceFileBytes safety bound: 2097153 bytes/u);
+      .toThrow(/maxSourceFileBytes safety bound: 4194305 bytes/u);
   });
 });
 

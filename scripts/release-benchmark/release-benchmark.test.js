@@ -1,3 +1,5 @@
+import { MachineHomeSchema, MachineKnowledgeRulesSchema } from "../../packages/hub-contracts/src/machine.ts";
+import { dashboardRoutes, routePattern } from "../../packages/hub-web/src/machine/routes.ts";
 import {
   chmodSync,
   existsSync,
@@ -8,19 +10,17 @@ import {
   writeFileSync,
 } from "node:fs";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Ajv2020 from "ajv/dist/2020.js";
 import addFormats from "ajv-formats";
 import { describe, expect, it, vi } from "vitest";
-import { assertNoForbiddenWorkbench, assertSetupManifestBoundary, evaluateAssetBudgets, evaluateSetupAssetBudget, measureBuiltAssets, measureSetupAssets } from "./assets.mjs";
+import { evaluateAssetBudgets, measureBuiltAssets } from "./assets.mjs";
 import { assertReleaseRouteReady } from "./browser.mjs";
 import {
   releaseWorkbenchPaths,
   RELEASE_ROUTE_KEYS,
   RELEASE_ROUTE_PATTERNS,
-  RELEASE_ROUTE_REDIRECTS,
 } from "./routes.mjs";
 import { createBenchmarkEnvironment } from "./environment.mjs";
 import {
@@ -30,9 +30,9 @@ import {
   snapshotReleaseReadState,
 } from "./fixtures.mjs";
 import {
-  assertInboxFixturePage,
-  assertRelayFixturePage,
-  releaseCommonReadPaths,
+  homeOverviewReady,
+  knowledgeRulesSnapshotReady,
+  RELEASE_COMMON_READ_PATHS,
   startHub,
 } from "./hub.mjs";
 import { enforceWithConfirmation } from "./enforce.mjs";
@@ -49,120 +49,80 @@ const budgets = JSON.parse(readFileSync(new URL("./budgets.json", import.meta.ur
 const budgetsSchema = JSON.parse(readFileSync(new URL("./budgets.schema.json", import.meta.url), "utf8"));
 const packageJson = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8"));
 const reportSchema = JSON.parse(readFileSync(new URL("./report.schema.json", import.meta.url), "utf8"));
-const FROZEN_NON_OVERVIEW_UX_BUDGETS_SHA256 = "e970dea48bdaffd3ca258ce62dd56327a7692f89fd0e740c72bca61092ea10d8";
-const FROZEN_PRE_GRAPH_TIMING_BUDGETS_SHA256 = "d4209e5549ed49c37dcd4e4814eab0ceb7640124d75bdf433347ea9de1514c80";
-const PRE_GRAPH_TIMING_LIMITS = {
-  small: { graph_refresh: 984, graph_rebuild: 496 },
-  medium: { graph_refresh: 1237, graph_rebuild: 743 },
-  large: { graph_rebuild: 1229 },
-};
-
-const PRE_SETTINGS_ROUTE_JS_BYTES = 8035;
-
-function withoutStatechartBudgets(value) {
-  const result = structuredClone(value);
-  delete result.assets.routes.diagrams; delete result.assets.routes.diagramDetail;
-  for (const profile of ["small", "medium", "large"]) { delete result.runtime.browserHeapBytes[profile].diagrams; delete result.runtime.browserHeapBytes[profile].diagramDetail; }
-  return result;
-}
-
-// Restores the Settings route JS limit that PR #195 recalibrated, so every
-// earlier frozen-budget guard keeps hashing its original state.
-function beforeSettingsRouteJsCalibration(value) {
-  const projected = withoutStatechartBudgets(value);
-  projected.calibration.status = "pinned-A-G-Settings-34286120355-Graph-timing-34288560611";
-  projected.assets.routes.settings.jsBytes = PRE_SETTINGS_ROUTE_JS_BYTES;
-  return projected;
-}
-
-function beforeGraphTimingCalibration(value) {
-  const projected = beforeSettingsRouteJsCalibration(value);
-  projected.calibration.status = "pinned-checkpoints-A-G-and-Settings-34286120355";
-  for (const [profile, operations] of Object.entries(PRE_GRAPH_TIMING_LIMITS)) {
-    Object.assign(projected.runtime.maintenanceMs[profile], operations);
-  }
-  return projected;
-}
-
-function frozenAllowedCalibrationProjection(value) {
-  const projected = beforeGraphTimingCalibration(value);
-  delete projected.assets.routes.diagrams; delete projected.assets.routes.diagramDetail;
-  for (const profile of ["small", "medium", "large"]) { delete projected.runtime.browserHeapBytes[profile].diagrams; delete projected.runtime.browserHeapBytes[profile].diagramDetail; }
-  projected.calibration.status = "__RELAY_CALIBRATION_STATUS__";
-  projected.assets.maxJsChunkBytes = "__OVERVIEW_INITIAL_JS_CALIBRATION__";
-  projected.assets.initial.jsBytes = "__OVERVIEW_INITIAL_JS_CALIBRATION__";
-  projected.assets.routes.home.jsBytes = "__OVERVIEW_HOME_JS_CALIBRATION__";
-  projected.assets.routes.home.cssBytes = "__OVERVIEW_HOME_CSS_CALIBRATION__";
-  projected.assets.routes.relays = { jsBytes: 0, cssBytes: 0, fontBytes: 0 };
-  projected.assets.routes.members.cssBytes = "__MEMBERS_CSS_CALIBRATION__";
-  projected.assets.routes.activity.jsBytes = "__ACTIVITY_JS_CALIBRATION__";
-  projected.assets.routes.activity.cssBytes = "__ACTIVITY_CSS_CALIBRATION__";
-  delete projected.assets.routes.catchUp;
-  delete projected.assets.routes.settings;
-  for (const profile of ["small", "medium", "large"]) {
-    delete projected.runtime.apiLatencyMs[profile].relayDrafts;
-    delete projected.runtime.apiLatencyMs[profile].relays;
-    projected.runtime.browserHeapBytes[profile].home = 0;
-    projected.runtime.browserHeapBytes[profile].members = 0;
-    projected.runtime.browserHeapBytes[profile].relays = 0;
-    delete projected.runtime.browserHeapBytes[profile].catchUp;
-    delete projected.runtime.browserHeapBytes[profile].settings;
-  }
-  return projected;
-}
+const previousCalibration = JSON.parse(readFileSync(new URL("../../docs/design/release-0.9-calibration.json", import.meta.url), "utf8"));
 
 describe("release benchmark contract", () => {
-  it("binds diagram route limits to retained pinned measurements without changing unrelated budgets", () => {
-    const record = JSON.parse(readFileSync(new URL("../../docs/design/state-diagrams-calibration.json", import.meta.url), "utf8"));
-    expect(record.source.environment).toEqual({ ...budgets.environment, pinnedBudgetEnvironment: true });
-    expect(createHash("sha256").update(JSON.stringify(withoutStatechartBudgets(budgets))).digest("hex"))
-      .toBe(record.unownedBudgetSha256);
-    for (const route of ["diagrams", "diagramDetail"]) {
-      expect(budgets.assets.routes[route]).toEqual(record.assets[route].limits);
-      for (const field of ["jsBytes", "cssBytes", "fontBytes"]) {
-        expect(record.assets[route].limits[field]).toBe(assetBudgetCandidate(record.assets[route].measured[field]));
-      }
-      for (const profile of ["small", "medium", "large"]) {
-        const measured = record.heap[profile][route];
-        expect(measured.samples).toHaveLength(budgets.samples.idleMemory);
-        expect(measured.p95).toBe(Math.max(...measured.samples));
-        expect(budgets.runtime.browserHeapBytes[profile][route]).toBe(runtimeBudgetCandidate(measured.p95));
-      }
+  it("retains the pinned runtime limits and uses existing caps for provisional machine Hub metrics", () => {
+    const previous = candidateRuntimeBudgets(previousCalibration.measured.profiles);
+    expect(previousCalibration.source.environment).toEqual({ ...budgets.environment, pinnedBudgetEnvironment: true });
+    expect(budgets.samples).toEqual(previousCalibration.samples);
+    expect(budgets.provisional).toBe(true);
+    expect(budgets.calibration).toEqual({
+      status: "machine-hub-assets-measured-runtime-provisional",
+      runtimeFormula: previousCalibration.runtimeFormula,
+      assetFormula: previousCalibration.assetFormula,
+      provisionalRuntimeMetrics: [
+        "coldHubReadyMs", "idleRssBytes", "idleCpuMs", "apiLatencyMs",
+        "maintenanceMs", "maintenancePeakRssBytes", "browserHeapBytes",
+      ],
+    });
+    for (const metric of ["coldHubReadyMs", "idleRssBytes", "idleCpuMs", "maintenanceMs",
+      "maintenancePeakRssBytes", "databaseToInputRatio"]) {
+      expect(budgets.runtime[metric]).toEqual(previous[metric]);
     }
-  });
-  it("composes owned Graph timing calibration with the original frozen budget guard", () => {
-    const digest = (value) => createHash("sha256")
-      .update(JSON.stringify(frozenAllowedCalibrationProjection(value)))
-      .digest("hex");
-    expect(digest(budgets)).toBe(FROZEN_NON_OVERVIEW_UX_BUDGETS_SHA256);
-
-    const allowed = structuredClone(budgets);
-    allowed.calibration.status = "calibrated-from-pinned-run-example";
-    allowed.assets.routes.relays = { jsBytes: 123, cssBytes: 45, fontBytes: 0 };
-    allowed.assets.routes.settings = { jsBytes: 123, cssBytes: 45, fontBytes: 0 };
-    allowed.assets.routes.members.cssBytes += 1;
-    allowed.assets.routes.activity.jsBytes += 1;
-    allowed.assets.routes.activity.cssBytes += 1;
-    allowed.assets.maxJsChunkBytes += 1;
-    allowed.assets.initial.jsBytes += 1;
-    allowed.assets.routes.home.jsBytes += 1;
-    allowed.assets.routes.home.cssBytes += 1;
-    for (const profile of ["small", "medium", "large"]) {
-      allowed.runtime.apiLatencyMs[profile].relayDrafts = 3;
-      allowed.runtime.apiLatencyMs[profile].relays = 4;
-      allowed.runtime.browserHeapBytes[profile].home += 1;
-      allowed.runtime.browserHeapBytes[profile].members += 1;
-      allowed.runtime.browserHeapBytes[profile].relays += 1;
-      allowed.runtime.browserHeapBytes[profile].settings = 123;
+    for (const profile of Object.keys(RELEASE_FIXTURE_PROFILES)) {
+      const cap = Math.min(...Object.values(previous.apiLatencyMs[profile]));
+      const { session, projects, home, jobs, knowledge, knowledgeLanding, knowledgeRules, review, reviewDetail, agents, agentDetail, settings, uninstallPreview, setup: setupIndex, setupDetail } = budgets.runtime.apiLatencyMs[profile];
+      expect({ session, projects }).toEqual({ session: cap, projects: cap });
+      expect(home).toBeGreaterThan(0);
+      expect(jobs).toBeGreaterThan(0);
+      expect(knowledge).toBeGreaterThan(0);
+      expect(knowledgeLanding).toBeGreaterThan(0);
+      expect(knowledgeRules).toBe(knowledge);
+      expect(review).toBeGreaterThan(0);
+      expect(reviewDetail).toBeGreaterThan(0);
+      expect([agents, agentDetail, settings, uninstallPreview, setupIndex, setupDetail]).toEqual(Array(6).fill(review));
+      expect(budgets.runtime.browserHeapBytes[profile]).toEqual({
+        home: previous.browserHeapBytes[profile].home,
+        repo: Math.min(...Object.values(previous.browserHeapBytes[profile])),
+      });
     }
-    expect(digest(allowed)).toBe(FROZEN_NON_OVERVIEW_UX_BUDGETS_SHA256);
-
-    const forbidden = structuredClone(allowed);
-    forbidden.runtime.apiLatencyMs.small.search += 1;
-    expect(digest(forbidden)).not.toBe(FROZEN_NON_OVERVIEW_UX_BUDGETS_SHA256);
+    const assetGroup = (group) => Object.fromEntries(
+      Object.entries(group).map(([field, bytes]) => [field, assetBudgetCandidate(bytes)]),
+    );
+    // First-load JS and CSS still fit the previous ceilings, including the largest chunk.
+    const measuredInitial = { jsBytes: 456856, cssBytes: 61599, fontBytes: 78696 };
+    const home = { jsBytes: 142891, cssBytes: 31531, fontBytes: 0 };
+    const sessions = { jsBytes: 19726, cssBytes: 5138, fontBytes: 0 };
+    const jobs = { jsBytes: 86618, cssBytes: 6708, fontBytes: 0 };
+    const usage = { jsBytes: 13662, cssBytes: 2404, fontBytes: 0 };
+    const knowledge = { jsBytes: 165539, cssBytes: 42674, fontBytes: 0 };
+    const review = { jsBytes: 107263, cssBytes: 13545, fontBytes: 0 };
+    const agents = { jsBytes: 152345, cssBytes: 25231, fontBytes: 0 };
+    const settings = { jsBytes: 99230, cssBytes: 19387, fontBytes: 0 };
+    // Storage, Health and Uninstall load their own chunks so Settings stays small.
+    const storage = { jsBytes: 89185, cssBytes: 19387, fontBytes: 0 };
+    const health = { jsBytes: 91020, cssBytes: 19387, fontBytes: 0 };
+    const uninstall = { jsBytes: 95856, cssBytes: 23870, fontBytes: 0 };
+    const setup = { jsBytes: 93603, cssBytes: 19313, fontBytes: 0 };
+    const intro = { jsBytes: 3649, cssBytes: 3463, fontBytes: 0 };
+    const setupSteps = { jsBytes: 37527, cssBytes: 13285, fontBytes: 0 };
+    const deepOffer = { jsBytes: 21960, cssBytes: 11358, fontBytes: 0 };
+    const deep = { jsBytes: 77771, cssBytes: 4342, fontBytes: 0 };
+    expect(budgets.assets).toEqual({
+      maxJsChunkBytes: assetBudgetCandidate(measuredInitial.jsBytes),
+      initial: assetGroup(measuredInitial),
+      routes: {
+        home: assetGroup(home), repo: assetGroup(home), sessions: assetGroup(sessions), jobs: assetGroup(jobs),
+        usage: assetGroup(usage), knowledge: assetGroup(knowledge),
+        review: assetGroup(review), agents: assetGroup(agents), settings: assetGroup(settings),
+        storage: assetGroup(storage), health: assetGroup(health), uninstall: assetGroup(uninstall), setup: assetGroup(setup),
+        intro: assetGroup(intro), setupSteps: assetGroup(setupSteps), deepOffer: assetGroup(deepOffer), deep: assetGroup(deep),
+      },
+    });
   });
 
-  it("locks the sample counts and deterministic route budget surface", () => {
+  it("locks sample counts, frozen fixtures, and the machine Hub route budget surface", () => {
     expect(budgets.schemaVersion).toBe(1);
     expect(budgets.samples).toEqual({ timing: 10, idleMemory: 5 });
     expect(RELEASE_FIXTURE_PROFILES).toEqual({
@@ -170,333 +130,172 @@ describe("release benchmark contract", () => {
       medium: { sourceFiles: 16, wikiEntities: 16, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 16 },
       large: { sourceFiles: 48, wikiEntities: 48, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 48 },
     });
-    // Settings assets use the deterministic build; heap limits come from the
-    // retained pinned Linux report, with every unrelated limit still frozen.
-    expect(Object.keys(budgets.assets.routes)).toEqual(RELEASE_ROUTE_KEYS);
-    expect(budgets.assets.routes.settings).toEqual({ jsBytes: 8978, cssBytes: 2910, fontBytes: 0 });
-    expect(Object.keys(releaseWorkbenchPaths({
-      knowledgeEntityId: "mx_knowledge",
-      specEntityId: "mx_spec",
-      codeSymbolId: "symbol/release",
-    }))).toEqual(RELEASE_ROUTE_KEYS);
-    const appRoutes = readFileSync(
-      new URL("../../packages/hub-web/src/app/App.tsx", import.meta.url),
-      "utf8",
-    );
-    const registeredPatterns = [...appRoutes.matchAll(/<Route\s+(index|path="([^"]+)")\s+element=/gu)]
-      .map((match) => match[1] === "index" ? "(index)" : match[2]);
-    expect(registeredPatterns.filter((pattern) => !Object.hasOwn(RELEASE_ROUTE_REDIRECTS, pattern)))
-      .toEqual(Object.values(RELEASE_ROUTE_PATTERNS));
-    const redirects = [...appRoutes.matchAll(/<Route\s+path="([^"]+)"\s+element=\{<Navigate\s+to="([^"]+)"\s+replace\s*\/>\}\s*\/>/gu)]
-      .map((match) => [match[1], match[2]]);
-    expect(redirects).toEqual(Object.entries(RELEASE_ROUTE_REDIRECTS));
-    for (const pattern of Object.keys(RELEASE_ROUTE_REDIRECTS)) {
-      expect(registeredPatterns.filter((registered) => registered === pattern)).toEqual([pattern]);
+    expect(Object.keys(budgets.assets.routes)).toEqual([...RELEASE_ROUTE_KEYS, "sessions", "jobs", "usage", "knowledge", "review", "agents", "settings", "storage", "health", "uninstall", "setup",
+      "intro", "setupSteps", "deepOffer", "deep"]);
+    const projectId = "g-0123456789abcdef01234567";
+    expect(releaseWorkbenchPaths({ projectId })).toEqual({ home: "/", repo: "/repos/" + projectId });
+    expect(() => releaseWorkbenchPaths({ projectId: "../outside" })).toThrow(/machine project ID/u);
+    const main = readFileSync(new URL("../../packages/hub-web/src/main.tsx", import.meta.url), "utf8");
+    expect(main).toContain("<MachineHub />");
+    // Every page needs a size budget above, so a new one has to show up here.
+    expect(Object.keys(dashboardRoutes).map((page) => routePattern(page))).toEqual([
+      "/", "/knowledge", "/knowledge/items/:entryKey?", "/knowledge/review/:cardKey?", "/knowledge/rule-files",
+      "/knowledge/brief", "/activity/sessions/:sessionId?", "/activity/jobs", "/activity/usage",
+      "/settings/repo", "/settings/general", "/settings/agents/:agent?", "/settings/privacy", "/settings/storage", "/settings/health",
+      "/settings/uninstall", "/setup",
+      "/setup/quick", "/setup/questions", "/setup/deep-analysis", "/setup/done", "/activity/deep-analysis",
+    ]);
+    expect(RELEASE_COMMON_READ_PATHS).toEqual({
+      session: "/api/v1/session", projects: "/api/v1/projects", home: "/api/v1/home", jobs: "/api/v1/jobs",
+      knowledge: "/api/v1/knowledge", knowledgeLanding: "/api/v1/knowledge/landing",
+      knowledgeRules: "/api/v1/knowledge/rules?repo=:repo&checkout=:checkout",
+      review: "/api/v1/review", reviewDetail: "/api/v1/review/cards/:key",
+      agents: "/api/v1/agents", agentDetail: "/api/v1/agents/claude-code",
+      hookGuard: "/api/v1/hook-guard", hookProblems: "/api/v1/hook-problems",
+      settings: "/api/v1/settings", uninstallPreview: "/api/v1/settings/uninstall",
+      setup: "/api/v1/setup", setupDetail: "/api/v1/setup?repo=:repo",
+    });
+    for (const profile of Object.keys(RELEASE_FIXTURE_PROFILES)) {
+      expect(Object.keys(budgets.runtime.browserHeapBytes[profile])).toEqual(RELEASE_ROUTE_KEYS);
+      expect(Object.keys(budgets.runtime.apiLatencyMs[profile])).toEqual(Object.keys(RELEASE_COMMON_READ_PATHS));
     }
-    for (const profile of ["small", "medium", "large"]) {
-      expect(Object.keys(budgets.runtime.browserHeapBytes[profile]))
-        .toEqual(RELEASE_ROUTE_KEYS);
-    }
-    expect({
-      small: {
-        inboxDrafts: budgets.runtime.apiLatencyMs.small.inboxDrafts,
-        inboxProposals: budgets.runtime.apiLatencyMs.small.inboxProposals,
-      },
-      medium: {
-        inboxDrafts: budgets.runtime.apiLatencyMs.medium.inboxDrafts,
-        inboxProposals: budgets.runtime.apiLatencyMs.medium.inboxProposals,
-      },
-      large: {
-        inboxDrafts: budgets.runtime.apiLatencyMs.large.inboxDrafts,
-        inboxProposals: budgets.runtime.apiLatencyMs.large.inboxProposals,
-      },
-    }).toEqual({
-      small: { inboxDrafts: 7, inboxProposals: 6 },
-      medium: { inboxDrafts: 7, inboxProposals: 6 },
-      large: { inboxDrafts: 7, inboxProposals: 6 },
-    });
-    expect({
-      assets: budgets.assets.routes.relays,
-      api: Object.fromEntries(["small", "medium", "large"].map((profile) => [profile, {
-        relayDrafts: budgets.runtime.apiLatencyMs[profile].relayDrafts,
-        relays: budgets.runtime.apiLatencyMs[profile].relays,
-      }])),
-      heap: Object.fromEntries(["small", "medium", "large"].map((profile) => [
-        profile,
-        budgets.runtime.browserHeapBytes[profile].relays,
-      ])),
-    }).toEqual({
-      assets: { jsBytes: 200128, cssBytes: 12285, fontBytes: 0 },
-      api: {
-        small: { relayDrafts: 5, relays: 15 },
-        medium: { relayDrafts: 3, relays: 12 },
-        large: { relayDrafts: 4, relays: 13 },
-      },
-      heap: { small: 7753875, medium: 7754561, large: 7748627 },
-    });
-    expect(budgets.assets.routes.members).toEqual({
-      jsBytes: 93022,
-      cssBytes: 12640,
-      fontBytes: 0,
-    });
-    expect(budgets.assets.routes.code).toEqual(budgets.assets.routes.search);
-    expect(budgets.assets.routes.catchUp).toEqual(budgets.assets.routes.playbooks);
-    for (const profile of ["small", "medium", "large"]) {
-      expect(budgets.runtime.browserHeapBytes[profile].catchUp)
-        .toBe(budgets.runtime.browserHeapBytes[profile].playbooks);
-    }
-    expect(budgets.provisional).toBe(false);
-    expect(budgets.calibration).toEqual({
-      status: "pinned-A-G-Settings-34286120355-Graph-timing-34288560611-Settings-JS-34739467180",
-      runtimeFormula: "ceil(measured p95 * 1.15)",
-      assetFormula: "ceil(built bytes * 1.05)",
-    });
-    expect(packageJson.scripts["benchmark:release"]).toContain(
-      "scripts/release-benchmark/enforce.mjs",
-    );
+
+    expect(packageJson.scripts["benchmark:release"]).toContain("scripts/release-benchmark/enforce.mjs");
     expect(reportSchema.$defs.runtimeConfirmation.properties.status.enum).toEqual([
-      "not_required",
-      "skipped_immediate_failure",
-      "passed",
-      "failed",
-      "operational_failure",
+      "not_required", "skipped_immediate_failure", "passed", "failed", "operational_failure",
     ]);
-    expect(reportSchema.$defs.runtimeConfirmation.required).not.toContain("advisoryAssessments");
-    expect(reportSchema.$defs.runtimeConfirmation.required).not.toContain("materialAssessments");
-    expect(reportSchema.$defs.runtimeConfirmation.required).not.toContain("runnerAllocations");
-    expect(reportSchema.$defs.runtimeConfirmation.properties).toHaveProperty("advisoryAssessments");
-    expect(reportSchema.$defs.runtimeConfirmation.properties).toHaveProperty("materialAssessments");
-    expect(reportSchema.$defs.runtimeConfirmation.properties).toHaveProperty("runnerAllocations");
-    expect(reportSchema.$defs.profile.properties.fixture.required).toContain("workstreams");
-    expect(reportSchema.$defs.profile.properties.fixture.required).not.toContain("inboxDrafts");
-    expect(reportSchema.$defs.profile.properties.fixture.required).not.toContain("inboxProposals");
-    expect(reportSchema.$defs.profile.properties.fixture.required).not.toContain("members");
-    expect(reportSchema.$defs.profile.properties.fixture.required).not.toContain("relayDrafts");
-    expect(reportSchema.$defs.profile.properties.fixture.required).not.toContain("relays");
-    expect(reportSchema.$defs.profile.properties.fixture.properties.workstreams).toEqual({
-      type: "integer",
-      minimum: 1,
-    });
-    expect(reportSchema.$defs.readSummaries.required).toEqual([
-      "search",
-      "code",
-      "knowledge",
-      "activity",
-    ]);
-    expect(Object.keys(releaseCommonReadPaths("symbol/release"))).toEqual([
-      "search",
-      "code",
-      "knowledge",
-      "activity",
-      "inboxDrafts",
-      "inboxProposals",
-      "relayDrafts",
-      "relays",
-    ]);
-    expect(releaseCommonReadPaths("symbol/release").knowledge).toBe("/api/v1/wiki/graph");
-    expect(budgetsSchema.$defs.readBudgets.properties).toEqual(expect.objectContaining({
-      inboxDrafts: { $ref: "#/$defs/nonNegativeNumber" },
-      inboxProposals: { $ref: "#/$defs/nonNegativeNumber" },
-      relayDrafts: { $ref: "#/$defs/nonNegativeNumber" },
-      relays: { $ref: "#/$defs/nonNegativeNumber" },
-    }));
+    for (const field of ["advisoryAssessments", "materialAssessments", "runnerAllocations"]) {
+      expect(reportSchema.$defs.runtimeConfirmation.required).not.toContain(field);
+      expect(reportSchema.$defs.runtimeConfirmation.properties).toHaveProperty(field);
+    }
     const validateBudgets = new Ajv2020({ strict: true }).compile(budgetsSchema);
     expect(validateBudgets(budgets), JSON.stringify(validateBudgets.errors)).toBe(true);
   });
 
-  it.each(["ready", "canvas unavailable", "fixture node missing"])(
-    "accepts only a populated Context graph before heap measurement: %s",
-    async (state) => {
-      const waitForNode = vi.fn(async () => {
-        if (state === "fixture node missing") throw new Error("Fixture node is not visible.");
-      });
-      const graph = {
-        waitFor: vi.fn(async () => {
-          if (state === "canvas unavailable") throw new Error("Context graph is unavailable.");
-        }),
-        getByRole: vi.fn(() => ({ waitFor: waitForNode })),
-      };
-      const page = { getByLabel: vi.fn(() => graph) };
-      const ready = assertReleaseRouteReady(page, "knowledge", {});
-
-      if (state === "ready") {
-        await expect(ready).resolves.toBeUndefined();
-        expect(waitForNode).toHaveBeenCalledWith({ state: "visible", timeout: 30_000 });
-      } else {
-        await expect(ready).rejects.toThrow(state === "canvas unavailable"
-          ? "Context graph is unavailable." : "Fixture node is not visible.");
-      }
-      expect(page.getByLabel).toHaveBeenCalledWith("Context graph", { exact: true });
-      if (state === "canvas unavailable") expect(graph.getByRole).not.toHaveBeenCalled();
-    },
-  );
-
-  it.each(["ready", "preferences unavailable", "selection missing"])(
-    "measures Settings only after its preference form has loaded: %s",
-    async (state) => {
-      const selected = { waitFor: vi.fn(async () => {
-        if (state === "selection missing") throw new Error("No current preference.");
-      }) };
-      const group = { waitFor: vi.fn(async () => {}), locator: vi.fn(() => selected) };
-      const heading = { waitFor: vi.fn(async () => {
-        if (state === "preferences unavailable") throw new Error("Preferences unavailable.");
-      }) };
-      const page = { getByRole: vi.fn((role) => role === "heading" ? heading : group) };
-      const ready = assertReleaseRouteReady(page, "settings", {});
-      if (state === "ready") {
-        await expect(ready).resolves.toBeUndefined();
-        expect(page.getByRole).toHaveBeenCalledWith("heading", { name: "Agent logging", exact: true });
-        expect(page.getByRole).toHaveBeenCalledWith("group", { name: "When to write notes", exact: true });
-        expect(selected.waitFor).toHaveBeenCalledWith({ state: "visible", timeout: 30_000 });
-      } else {
-        await expect(ready).rejects.toThrow(state === "preferences unavailable" ? "Preferences unavailable." : "No current preference.");
-      }
-    },
-  );
-
-  it("pins Settings heap to retained runner samples without changing existing budgets", () => {
-    const evidence = JSON.parse(readFileSync(new URL("../../docs/design/settings-heap-calibration.json", import.meta.url), "utf8"));
-    expect(evidence.environment).toEqual({ ...budgets.environment, pinnedBudgetEnvironment: true });
-    expect(evidence.formula).toBe(budgets.calibration.runtimeFormula);
-    expect(evidence.sampleCount).toBe(budgets.samples.idleMemory);
-    const beforeSettings = beforeGraphTimingCalibration(budgets);
-    beforeSettings.calibration.status = evidence.previousCalibrationStatus;
-    for (const profile of ["small", "medium", "large"]) {
-      const measured = evidence.profiles[profile];
-      expect(summarize(measured.samples, evidence.sampleCount).p95).toBe(measured.p95);
-      expect(runtimeBudgetCandidate(measured.p95)).toBe(measured.budgetBytes);
-      expect(budgets.runtime.browserHeapBytes[profile].settings).toBe(measured.budgetBytes);
-      delete beforeSettings.runtime.browserHeapBytes[profile].settings;
-    }
-    expect(createHash("sha256").update(JSON.stringify(beforeSettings)).digest("hex"))
-      .toBe(evidence.unownedBudgetSha256);
+  it("treats a completed Rule files snapshot as ready and rejects stale or incomplete reads", () => {
+    const liveRules = MachineKnowledgeRulesSchema.parse({
+      refreshKey: "a".repeat(64),
+      files: [{ path: "AGENTS.md", rules: 1, findings: [] }],
+      generated: [],
+      conflicts: [],
+    });
+    expect(knowledgeRulesSnapshotReady(liveRules)).toBe(true);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      files: [{ path: "AGENTS.md", rules: 1, findings: [] }],
+      generated: [],
+      conflicts: [],
+    }))).toBe(true);
+    expect(knowledgeRulesSnapshotReady({
+      cache: { state: "current", files: [{ path: "AGENTS.md" }] },
+    })).toBe(false);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      files: [], generated: [], conflicts: [],
+    }))).toBe(false);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      files: [{ path: "CLAUDE.md", rules: 1, findings: [] }],
+      generated: [],
+      conflicts: [],
+    }))).toBe(false);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      ...liveRules,
+      updatingSince: "2026-08-01T00:00:00.000Z",
+    }))).toBe(true);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      files: [], generated: [], conflicts: [],
+      updatingSince: "2026-08-01T00:00:00.000Z",
+    }))).toBe(false);
+    expect(knowledgeRulesSnapshotReady(MachineKnowledgeRulesSchema.parse({
+      ...liveRules,
+      issue: "Rule files couldn’t be read.",
+    }))).toBe(false);
   });
 
-  it("pins Settings route JS to the retained runner build without changing existing budgets", () => {
-    const evidence = JSON.parse(readFileSync(new URL("../../docs/design/settings-route-js-calibration.json", import.meta.url), "utf8"));
-    expect(evidence.environment).toEqual({ ...budgets.environment, pinnedBudgetEnvironment: true });
-    expect(evidence.formula).toBe(budgets.calibration.assetFormula);
-    expect(evidence.metric).toBe("assets.routes.settings.jsBytes");
-    expect(evidence.previousBudgetBytes).toBe(PRE_SETTINGS_ROUTE_JS_BYTES);
-    expect(evidence.files.reduce((total, file) => total + file.bytes, 0)).toBe(evidence.measuredBytes);
-    expect(assetBudgetCandidate(evidence.measuredBytes)).toBe(evidence.budgetBytes);
-    expect(budgets.assets.routes.settings.jsBytes).toBe(evidence.budgetBytes);
-    const beforeSettings = withoutStatechartBudgets(budgets);
-    beforeSettings.calibration.status = evidence.previousCalibrationStatus;
-    delete beforeSettings.assets.routes.settings.jsBytes;
-    expect(createHash("sha256").update(JSON.stringify(beforeSettings)).digest("hex"))
-      .toBe(evidence.unownedBudgetSha256);
+  it("treats a populated seven-day Home overview as ready and rejects the empty async snapshot", () => {
+    const repoId = `g-${"a".repeat(24)}`;
+    const activity = Array.from({ length: 7 }, (_, index) => ({
+      day: `2026-08-0${index + 1}`, sessions: 0, gave: 0, heldBack: 0,
+    }));
+    const knowledge = {
+      upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 1, total: 1, onlyYou: 1, team: 0, byKind: {},
+    };
+    const liveHome = MachineHomeSchema.parse({
+      activity, agents: [], generatedAt: "2026-08-07T00:00:00.000Z", activityReady: true,
+      byRepo: { [repoId]: { activity, agents: [], setUpAt: "2026-08-01T00:00:00.000Z" } },
+      needs: [], needsCount: {}, knowledge: { [repoId]: knowledge },
+    });
+    expect(homeOverviewReady(liveHome, repoId)).toBe(true);
+    expect(homeOverviewReady(MachineHomeSchema.parse({
+      activity, agents: [], generatedAt: "2026-08-07T00:00:00.000Z",
+      pending: true, activityReady: false, activityUpdating: true,
+      byRepo: {}, needs: [], needsCount: {}, knowledge: {},
+    }), repoId)).toBe(false);
+    expect(homeOverviewReady({ ...liveHome, pending: true }, repoId)).toBe(false);
+    expect(homeOverviewReady({ ...liveHome, activityUpdating: true }, repoId)).toBe(false);
+    expect(homeOverviewReady({
+      ...liveHome,
+      knowledge: { [repoId]: { ...knowledge, updatingSince: "2026-08-01T00:00:00.000Z" } },
+    }, repoId)).toBe(false);
+    expect(homeOverviewReady({ ...liveHome, byRepo: {} }, repoId)).toBe(false);
   });
 
-  it("permits exactly five Graph timing leaves while freezing every other current budget", () => {
-    const digest = (value) => createHash("sha256")
-      .update(JSON.stringify(beforeGraphTimingCalibration(value)))
-      .digest("hex");
-    expect(digest(budgets)).toBe(FROZEN_PRE_GRAPH_TIMING_BUDGETS_SHA256);
-    const allowed = structuredClone(budgets);
-    allowed.calibration.status = "another-calibration-reference";
-    for (const [profile, operations] of Object.entries(PRE_GRAPH_TIMING_LIMITS)) {
-      for (const operation of Object.keys(operations)) allowed.runtime.maintenanceMs[profile][operation] += 1;
-    }
-    expect(digest(allowed)).toBe(FROZEN_PRE_GRAPH_TIMING_BUDGETS_SHA256);
-    for (const path of [
-      ["runtime", "maintenanceMs", "large", "graph_refresh"],
-      ["runtime", "maintenanceMs", "small", "wiki_rebuild"],
-      ["runtime", "maintenancePeakRssBytes", "small", "graph_refresh"],
-      ["runtime", "browserHeapBytes", "small", "settings"],
-      ["runtime", "apiLatencyMs", "small", "search"],
-      ["assets", "initial", "jsBytes"],
-    ]) {
-      const forbidden = structuredClone(allowed);
-      const parent = path.slice(0, -1).reduce((value, key) => value[key], forbidden);
-      parent[path.at(-1)] += 1;
-      expect(digest(forbidden), path.join(".")).not.toBe(FROZEN_PRE_GRAPH_TIMING_BUDGETS_SHA256);
+  it.each([
+    ["home", true], ["home", false], ["repo", true], ["repo", false],
+  ])("waits for populated %s content before measuring heap (visible: %s)", async (route, populated) => {
+    const project = releaseReadyProject();
+    const { page, waits } = mockReleaseRoutePage(releaseReadySignals(route, project, { knowledgeReady: populated }));
+    const measured = assertReleaseRouteReady(page, route, project);
+    if (populated) await expect(measured).resolves.toBeUndefined();
+    else await expect(measured).rejects.toThrow("region:What mex knows >> list:Knowledge status totals is not ready.");
+    expect(page.getByRole).toHaveBeenCalledWith("heading", {
+      name: route === "home" ? "Workspace" : project.name, exact: true, level: 1,
+    });
+    expect(page.getByRole).toHaveBeenCalledWith("region", { name: "What mex knows", exact: true });
+    expect(page.getByRole).toHaveBeenCalledWith("button", {
+      name: route === "home" ? "Repo switcher: Workspace" : `Repo switcher: ${project.name}`, exact: true,
+    });
+    expect(waits.length).toBeGreaterThan(0);
+    for (const wait of waits) expect(wait.options).toEqual({ state: "visible", timeout: 30_000 });
+    if (populated) {
+      expect(waits.map(({ key }) => key)).toEqual(expect.arrayContaining([
+        `heading:${route === "home" ? "Workspace" : project.name}`,
+        "region:What mex knows",
+        "region:What mex knows >> list:Knowledge status totals",
+        `button:${route === "home" ? "Repo switcher: Workspace" : `Repo switcher: ${project.name}`}`,
+        `region:What mex knows >> a[href="${route === "home" ? "/knowledge" : `/repos/${project.id}/knowledge`}"]`,
+        ...(route === "home" ? ["table:Repositories", `table:Repositories >> link:${project.name}`] : []),
+      ]));
     }
   });
 
-  it("pins Graph timing to the first corrected runner and retains independent confirmation", () => {
-    const evidence = JSON.parse(readFileSync(new URL("../../docs/design/graph-maintenance-timing-calibration.json", import.meta.url), "utf8"));
-    expect(evidence.environment).toEqual({ ...budgets.environment, pinnedBudgetEnvironment: true });
-    expect(evidence.configuration.fixtureProfiles).toEqual(RELEASE_FIXTURE_PROFILES);
-    expect(evidence.configuration.samples).toEqual(budgets.samples);
-    expect(evidence.configuration).toMatchObject({ maintenanceObservation: "job-event-stream", runtimeBudgetsEnforced: true, assetBudgetsEnforced: true, provisionalBudgets: false });
-    expect(evidence.formula).toBe(budgets.calibration.runtimeFormula);
-    expect(evidence.sampleCount).toBe(budgets.samples.timing);
-    expect(evidence.previousCalibrationStatus).toBe(beforeGraphTimingCalibration(budgets).calibration.status);
-    expect(evidence.unownedBudgetSha256).toBe(FROZEN_PRE_GRAPH_TIMING_BUDGETS_SHA256);
-    expect(evidence.source.primaryAttempt).toBe("first");
-    expect(evidence.source.pullRequestHead).toBe("4d6683eec1a0bdcafe99d7b431d84cde7f02864d");
-    expect(evidence.source.repositoryHead).toBe("6d92bb04d757c8a00693ef679d1f4281669a9b57");
-    expect(evidence.attempts.map(({ role }) => role)).toEqual(["primary", "confirmation"]);
-    expect(evidence.attempts.map(({ manifest }) => manifest.rawReportSha256)).toEqual([
-      "fec98eae2728a017fcaf3480d275d47180d88740b248468d69a6fa858768c9b3",
-      "732d2b897b4592ba7e89d9fedb508c0c86027ae7cb239580ed51aa5a9de9efb9",
-    ]);
-    const [primary, confirmation] = evidence.attempts;
-    expect(primary.manifest.runnerAllocation.job).not.toBe(confirmation.manifest.runnerAllocation.job);
-    expect(primary.manifest.runnerAllocation.runnerName).not.toBe(confirmation.manifest.runnerAllocation.runnerName);
-    for (const attempt of evidence.attempts) {
-      expect(attempt.manifest).toMatchObject({
-        repositoryHead: evidence.source.repositoryHead,
-        github: { runId: "34288560611", runAttempt: "1", sha: evidence.source.repositoryHead },
-        runnerAllocation: { runnerOs: "Linux", runnerArch: "X64" },
-      });
-      for (const profile of ["small", "medium", "large"]) {
-        for (const operation of ["graph_refresh", "graph_rebuild"]) {
-          for (const [metric, summary] of Object.entries(attempt.graph[profile][operation])) {
-            expect(summary).toEqual(summarize(summary.samples, metric === "peakRssBytes" ? budgets.samples.idleMemory : budgets.samples.timing));
-          }
-        }
-      }
-    }
-    const expectedMetrics = Object.entries(PRE_GRAPH_TIMING_LIMITS).flatMap(([profile, operations]) =>
-      Object.keys(operations).map((operation) => `runtime.maintenanceMs.${profile}.${operation}`));
-    expect(evidence.calibratedLeaves.map(({ metric }) => metric)).toEqual(expectedMetrics);
-    expect(evidence.confirmedMaterialAssessments.map(({ metric }) => metric)).toEqual(expectedMetrics);
-    for (const [index, leaf] of evidence.calibratedLeaves.entries()) {
-      const [, , profile, operation] = leaf.metric.split(".");
-      const first = primary.graph[profile][operation].elapsedMs;
-      const second = confirmation.graph[profile][operation].elapsedMs;
-      expect(leaf.previousBudgetMs).toBe(PRE_GRAPH_TIMING_LIMITS[profile][operation]);
-      expect(leaf.primaryP95Ms).toBe(first.p95);
-      expect(leaf.budgetMs).toBe(runtimeBudgetCandidate(first.p95));
-      expect(budgets.runtime.maintenanceMs[profile][operation]).toBe(leaf.budgetMs);
-      // Reconstruct the historical assessment using the old budget, not the newly calibrated policy.
-      const threshold = Math.round((leaf.previousBudgetMs + Math.max(leaf.previousBudgetMs * 0.15, 50)) * 1000) / 1000;
-      const firstSupport = first.samples.filter((sample) => sample > threshold).length;
-      const secondSupport = second.samples.filter((sample) => sample > threshold).length;
-      expect(firstSupport).toBeGreaterThanOrEqual(2);
-      expect(secondSupport).toBeGreaterThanOrEqual(2);
-      expect(evidence.confirmedMaterialAssessments[index]).toEqual({
-        metric: leaf.metric, category: "maintenance_ms", classification: "material", reason: "repeated_material_threshold",
-        budget: leaf.previousBudgetMs, relativeExcessRatio: 0.15, minimumExcess: 50, materialThreshold: threshold,
-        firstMeasured: first.p95, secondMeasured: second.p95, requiredSupportingSamples: 2,
-        firstSampleCount: 10, firstSupportingSamples: firstSupport, secondSampleCount: 10, secondSupportingSamples: secondSupport,
-      });
-    }
-    expect(evidence.unchangedLargeGraphRefreshMs).toBe(1812);
-    expect(budgets.runtime.maintenanceMs.large.graph_refresh).toBe(evidence.unchangedLargeGraphRefreshMs);
+  it.each(["home", "repo"])("rejects %s heap readiness on the other Home route", async (route) => {
+    const project = releaseReadyProject();
+    const other = route === "home" ? "repo" : "home";
+    const { page } = mockReleaseRoutePage(releaseReadySignals(other, project));
+    await expect(assertReleaseRouteReady(page, route, project)).rejects.toThrow(
+      `heading:${route === "home" ? "Workspace" : project.name} is not ready.`,
+    );
   });
 
-  it("still fails closed if a Settings heap budget is missing", () => {
-    const profiles = Object.fromEntries(["small", "medium", "large"].map((profile) => [
+  it.each(["home", "repo"])("rejects %s heap readiness while Home knowledge is still unloaded", async (route) => {
+    const project = releaseReadyProject();
+    const { page } = mockReleaseRoutePage(releaseReadySignals(route, project, { knowledgeReady: false }));
+    await expect(assertReleaseRouteReady(page, route, project)).rejects.toThrow(
+      "region:What mex knows >> list:Knowledge status totals is not ready.",
+    );
+  });
+
+  it("fails closed if a Repo heap budget is missing", () => {
+    const profiles = Object.fromEntries(Object.keys(RELEASE_FIXTURE_PROFILES).map((profile) => [
       profile,
-      { ...runtimeProfile(100), browserHeap: { outboundRequestCount: 0, routes: { settings: { p95: 123 } } } },
+      { ...runtimeProfile(100), browserHeap: { outboundRequestCount: 0, routes: { repo: { p95: 123 } } } },
     ]));
     const missing = structuredClone(budgets.runtime);
-    for (const profile of ["small", "medium", "large"]) delete missing.browserHeapBytes[profile].settings;
-    const violations = evaluateRuntimeBudgets(profiles, missing)
-      .filter(({ metric }) => metric.endsWith(".settings"));
-    expect(violations).toEqual(["small", "medium", "large"].map((profile) => ({
-      metric: `runtime.browserHeapBytes.${profile}.settings`, measured: 123, budget: null, reason: "budget_missing",
+    for (const profile of Object.keys(profiles)) delete missing.browserHeapBytes[profile].repo;
+    const violations = evaluateRuntimeBudgets(profiles, missing).filter(({ metric }) => metric.endsWith(".repo"));
+    expect(violations).toEqual(Object.keys(profiles).map((profile) => ({
+      metric: "runtime.browserHeapBytes." + profile + ".repo", measured: 123, budget: null, reason: "budget_missing",
     })));
     expect(classifyRuntimeViolations(violations)).toEqual({ confirmable: [], immediate: violations });
-    expect(RELEASE_ROUTE_KEYS).toContain("settings");
-    expect(releaseWorkbenchPaths({ knowledgeEntityId: "knowledge", specEntityId: "spec", codeSymbolId: "code" }).settings).toBe("/settings");
-    expect(reportSchema.$defs.routeSummaries.properties.settings).toEqual({ $ref: "#/$defs/summary5" });
-    expect(reportSchema.$defs.routeSummaries.required).not.toContain("settings");
-    expect(budgetsSchema.$defs.routeBudgets.properties.settings).toEqual({ $ref: "#/$defs/nonNegativeNumber" });
-    expect(budgetsSchema.$defs.routeBudgets.required).not.toContain("settings");
   });
 
   it("uses nearest-rank p95 and rejects the wrong sample count", () => {
@@ -579,7 +378,7 @@ describe("release benchmark contract", () => {
       knowledge: summary,
       activity: summary,
     }), JSON.stringify(validateReads.errors)).toBe(true);
-    const metric = "runtime.apiLatencyMs.small.code";
+    const metric = "runtime.apiLatencyMs.small.session";
     const legacyReport = representativeReleaseReport({
       runtimeViolations: [],
       passed: true,
@@ -592,16 +391,36 @@ describe("release benchmark contract", () => {
       },
     });
     expect(validate(legacyReport), JSON.stringify(validate.errors)).toBe(true);
+    legacyReport.assets.routes = Object.fromEntries(Object.entries(previousCalibration.measured.assets.routes)
+      .map(([route, group]) => [route, { jsBytes: group.jsBytes, cssBytes: group.cssBytes, fontBytes: group.fontBytes, files: [] }]));
     delete legacyReport.assets.routes.settings;
     expect(validate(legacyReport), JSON.stringify(validate.errors)).toBe(true);
 
-    const firstAdvisory = runtimeViolation(metric, 53);
-    const secondAdvisory = runtimeViolation(metric, 58);
+    const machineReport = representativeReleaseReport({ runtimeViolations: [], passed: true });
+    machineReport.assets.routes.setup = { jsBytes: 3, cssBytes: 3, fontBytes: 0, files: [] };
+    const memory = summarize([1, 1, 1, 1, 1], 5);
+    const database = { databaseBytes: 1, inputBytes: 1, ratio: 1 };
+    machineReport.profiles.small = {
+      fixture: generatedFixture, coldHubReadyMs: summary,
+      idle: { rssBytes: memory, cpuMs: memory, cpuPercent: memory, windowMs: 2_000 },
+      apiLatencyMs: { session: summary, projects: summary, home: summary, jobs: summary },
+      browserHeap: { routes: { home: memory, repo: memory }, outboundRequestCount: 0, observedLoopbackRequests: [] },
+      maintenance: null, database: { graph: database, wiki: database },
+    };
+    expect(validate(machineReport), JSON.stringify(validate.errors)).toBe(true);
+    delete machineReport.profiles.small.apiLatencyMs.projects;
+    expect(validate(machineReport)).toBe(false);
+
+    const { budget, materialThreshold } = runtimeMaterialityPolicy(metric);
+    const firstAdvisory = runtimeViolation(metric, budget + 2);
+    const secondAdvisory = runtimeViolation(metric, budget + 7);
+    const firstMaterial = runtimeViolation(metric, materialThreshold + 1);
+    const secondMaterial = runtimeViolation(metric, materialThreshold + 4);
     const advisoryAssessment = materialityAssessment({
       classification: "advisory",
       reason: "below_material_threshold",
-      firstMeasured: 53,
-      secondMeasured: 58,
+      firstMeasured: firstAdvisory.measured,
+      secondMeasured: secondAdvisory.measured,
     });
     const advisoryReport = representativeReleaseReport({
       runtimeViolations: [],
@@ -642,13 +461,13 @@ describe("release benchmark contract", () => {
       confirmation: {
         status: "passed",
         repositoryHead: "a".repeat(40),
-        firstPassViolations: [runtimeViolation(metric, 67)],
+        firstPassViolations: [firstMaterial],
         secondPassViolations: [],
         confirmedViolations: [],
         advisoryAssessments: [materialityAssessment({
           classification: "advisory",
           reason: "insufficient_sample_support",
-          firstMeasured: 67,
+          firstMeasured: firstMaterial.measured,
           secondMeasured: null,
           requiredSupportingSamples: 2,
           firstSampleCount: 10,
@@ -662,13 +481,11 @@ describe("release benchmark contract", () => {
       .advisoryAssessments[0].firstSampleCount = 6;
     expect(validate(supportedAdvisory)).toBe(false);
 
-    const firstMaterial = runtimeViolation(metric, 67);
-    const secondMaterial = runtimeViolation(metric, 70);
     const materialAssessment = materialityAssessment({
       classification: "material",
       reason: "repeated_material_threshold",
-      firstMeasured: 67,
-      secondMeasured: 70,
+      firstMeasured: firstMaterial.measured,
+      secondMeasured: secondMaterial.measured,
     });
     const materialReport = representativeReleaseReport({
       runtimeViolations: [secondMaterial],
@@ -710,348 +527,75 @@ describe("release benchmark contract", () => {
     }]);
   });
 
-  it("enforces the additive setup asset limit from retained deterministic build bytes", () => {
-    const calibration = JSON.parse(readFileSync(new URL("./setup-asset-budget.json", import.meta.url), "utf8"));
-    expect(calibration.schemaVersion).toBe(1);
-    expect(calibration.formula).toBe("ceil(built bytes * 1.05)");
-    expect(calibration.limits).toEqual({ jsBytes: 81866, cssBytes: 25146, fontBytes: 0 });
-    const record = JSON.parse(readFileSync(new URL("../../docs/design/setup-progress-asset-calibration.json", import.meta.url), "utf8"));
-    expect(record.previousLimits).toEqual({ jsBytes: 80646, cssBytes: 25146, fontBytes: 0 });
-    expect(record.measured).toEqual(calibration.measured);
-    expect(record.limits).toEqual(calibration.limits);
-    expect(record.files).toEqual(calibration.files);
-    // Preserve the exact earlier operational file after removing only the two
-    // additive diagram leaves. This keeps the setup calibration's frozen hash.
-    const budgetsText = readFileSync(new URL("./budgets.json", import.meta.url), "utf8")
-      .replace(/\r\n/gu, "\n")
-      .replace(/^      "(?:diagrams|diagramDetail)": [^\n]*\n/gmu, "")
-      .replace(/, "diagrams": (?:null|[0-9]+), "diagramDetail": (?:null|[0-9]+)/gu, "");
-    expect(JSON.parse(budgetsText)).toEqual(withoutStatechartBudgets(budgets));
-    expect(createHash("sha256").update(budgetsText).digest("hex"))
-      .toBe(record.unchangedOperationalBudgetsSha256);
-    for (const [field, extension] of [["jsBytes", ".js"], ["cssBytes", ".css"], ["fontBytes", ".woff2"]]) {
-      expect(calibration.files.filter(({ file }) => file.endsWith(extension)).reduce((total, { bytes }) => total + bytes, 0))
-        .toBe(calibration.measured[field]);
-      expect(assetBudgetCandidate(calibration.measured[field])).toBe(calibration.limits[field]);
-    }
-    for (const file of calibration.files) expect(file.sha256).toMatch(/^[a-f0-9]{64}$/u);
-    expect(evaluateSetupAssetBudget(calibration.limits)).toEqual([]);
-    for (const field of ["jsBytes", "cssBytes", "fontBytes"]) {
-      expect(evaluateSetupAssetBudget({ ...calibration.limits, [field]: calibration.limits[field] + 1 }))
-        .toEqual([{ metric: `assets.setup.${field}`, measured: calibration.limits[field] + 1,
-          budget: calibration.limits[field], reason: "budget_exceeded" }]);
-    }
-    expect(evaluateSetupAssetBudget(calibration.measured, {})).toHaveLength(3);
-    expect(Object.keys(budgets.assets.routes)).toEqual(RELEASE_ROUTE_KEYS);
-    expect(Object.keys(budgets.assets.routes)).not.toContain("setup");
-  });
-
-  it("measures the default Context graph separately from its lazy knowledge list and detail", () => {
-    const output = mkdtempSync(join(tmpdir(), "mex-context-assets-"));
+  it("counts eager JS, CSS and built fonts once, with no incremental route bytes", () => {
+    const output = mkdtempSync(join(tmpdir(), "mex-release-assets-"));
     try {
-      mkdirSync(join(output, ".vite"));
-      mkdirSync(join(output, "assets"));
-      const pages = ["HomePage", "SearchPage", "ContextPage", "KnowledgePage", "SymbolPage",
-        "CapabilityPage", "WorkstreamsPage", "DiagramsPage", "StatechartCanvas", "SpecsPage", "InboxPage", "RelayPage",
-        "MembersPage", "ActivityPage", "JobsPage", "HealthPage", "SettingsPage", "SetupPage"];
-      const manifest = {
-        "index.html": { file: "assets/index.js", isEntry: true, dynamicImports: pages },
-        "graph-runtime": { file: "assets/graph.js" },
-        "record-runtime": { file: "assets/record.js" },
-        "../hub-contracts/dist/setup.js": {
-          file: "assets/setup.js", src: "../hub-contracts/dist/setup.js", isDynamicEntry: true,
-        },
-        "../hub-contracts/dist/contact.js": {
-          file: "assets/contact.js", src: "../hub-contracts/dist/contact.js", isDynamicEntry: true,
-        },
-      };
-      for (const page of pages) {
-        manifest[page] = {
-          file: `assets/${page}.js`,
-          src: `src/pages/${page}.tsx`,
-          isDynamicEntry: true,
-        };
+      const manifest = writeAssetFixture(output);
+      writeAssetManifest(output, manifest);
+      const measured = measureBuiltAssets(output, budgets.assets);
+      expect(measured.initial).toMatchObject({ jsBytes: 10, cssBytes: 5, fontBytes: 4 });
+      expect(measured.largestJsChunk).toEqual({ file: "assets/index.js", bytes: 10 });
+      for (const route of RELEASE_ROUTE_KEYS) {
+        expect(measured.routes[route]).toEqual({ jsBytes: 0, cssBytes: 0, fontBytes: 0, files: [] });
       }
-      manifest.ContextPage.imports = ["graph-runtime"];
-      manifest.ContextPage.dynamicImports = ["KnowledgePage"];
-      manifest.KnowledgePage.imports = ["record-runtime"];
-      writeFileSync(join(output, ".vite", "manifest.json"), JSON.stringify(manifest));
-      for (const record of Object.values(manifest)) {
-        writeFileSync(join(output, record.file), `// ${record.file}\n`);
-      }
-
-      const measurement = measureBuiltAssets(output, budgets.assets);
-
-      expect(measurement.routes.knowledge.files.map(({ file }) => file)).toEqual([
-        "assets/ContextPage.js", "assets/graph.js",
-      ]);
-      expect(measurement.routes.knowledgeDetail.files.map(({ file }) => file)).toEqual([
-        "assets/KnowledgePage.js", "assets/record.js",
-      ]);
-      expect(measurement.initial.files.map(({ file }) => file)).toEqual(["assets/index.js"]);
-      expect(measurement.routes.home.files.map(({ file }) => file)).toEqual(["assets/HomePage.js"]);
-      expect(measurement.routes.settings.files.map(({ file }) => file)).toEqual(["assets/SettingsPage.js"]);
-      expect(measureSetupAssets(output).files.map(({ file }) => file)).toEqual([
-        "assets/SetupPage.js", "assets/contact.js", "assets/setup.js",
-      ]);
-      const setupPage = join(output, "assets/SetupPage.js");
-      const originalSetup = readFileSync(setupPage, "utf8");
-      const setupLimit = JSON.parse(readFileSync(new URL("./setup-asset-budget.json", import.meta.url), "utf8")).limits.jsBytes;
-      writeFileSync(setupPage, "x".repeat(setupLimit + 1));
-      expect(measureBuiltAssets(output, budgets.assets).violations).toEqual([
-        expect.objectContaining({ metric: "assets.setup.jsBytes", reason: "budget_exceeded" }),
-      ]);
-      writeFileSync(setupPage, originalSetup);
-      const contactContract = join(output, "assets/contact.js");
-      const originalContact = readFileSync(contactContract, "utf8");
-      writeFileSync(contactContract, "x".repeat(setupLimit + 1));
-      expect(measureBuiltAssets(output, budgets.assets).violations).toEqual([
-        expect.objectContaining({ metric: "assets.setup.jsBytes", reason: "budget_exceeded" }),
-      ]);
-      writeFileSync(contactContract, originalContact);
-
-      manifest.HomePage.imports = ["SettingsPage"];
-      writeFileSync(join(output, ".vite", "manifest.json"), JSON.stringify(manifest));
-      expect(() => measureBuiltAssets(output, budgets.assets)).toThrow("Home workbench still includes SettingsPage.");
-      delete manifest.HomePage.imports;
-      manifest["index.html"].imports = ["SettingsPage"];
-      writeFileSync(join(output, ".vite", "manifest.json"), JSON.stringify(manifest));
-      expect(() => measureBuiltAssets(output, budgets.assets)).toThrow("initial application shell still includes SettingsPage.");
-      delete manifest["index.html"].imports;
-      for (const setupKey of ["SetupPage", "../hub-contracts/dist/setup.js"]) {
-        manifest.HomePage.imports = [setupKey];
-        writeFileSync(join(output, ".vite", "manifest.json"), JSON.stringify(manifest));
-        expect(() => measureBuiltAssets(output, budgets.assets)).toThrow(/Home workbench still includes .*setup/iu);
-        delete manifest.HomePage.imports;
-        manifest["index.html"].imports = [setupKey];
-        writeFileSync(join(output, ".vite", "manifest.json"), JSON.stringify(manifest));
-        expect(() => measureBuiltAssets(output, budgets.assets)).toThrow(/initial application shell still includes .*setup/iu);
-        delete manifest["index.html"].imports;
-      }
+      expect(measured.budgetCandidates.initial).toEqual({ jsBytes: 11, cssBytes: 6, fontBytes: 5 });
+      expect(measured.violations).toEqual([]);
     } finally {
       rmSync(output, { recursive: true, force: true });
     }
   });
 
-  it("permits only the lazy browser setup page and contract chunks, including opaque manifest keys", () => {
-    const manifest = {
-      "_opaque-page.js": { file: "assets/opaque-page.js", src: "src/pages/SetupPage.tsx", isDynamicEntry: true },
-      "_opaque-contract.js": { file: "assets/opaque-contract.js", src: "../hub-contracts/dist/setup.js", isDynamicEntry: true },
-    };
-    expect(() => assertSetupManifestBoundary(manifest)).not.toThrow();
-    for (const key of Object.keys(manifest)) {
-      const eager = structuredClone(manifest);
-      eager[key].isDynamicEntry = false;
-      expect(() => assertSetupManifestBoundary(eager)).toThrow(/unexpected or non-lazy setup/);
-      const missing = structuredClone(manifest);
-      delete missing[key];
-      expect(() => assertSetupManifestBoundary(missing)).toThrow(/must contain the lazy setup page and setup contract/);
-    }
-    for (const source of ["src/setup/headless.ts", "../hub-contracts/dist/setup-internal.js", "src/pages/setup/HiddenPage.tsx"]) {
-      const contaminated = {
-        ...manifest,
-        "_opaque-backend.js": { file: "assets/opaque.js", src: source, isDynamicEntry: true },
+  it("charges lazy workbenches and their nested imports to their own routes", () => {
+    const output = mkdtempSync(join(tmpdir(), "mex-release-assets-"));
+    try {
+      const manifest = writeAssetFixture(output);
+      manifest["index.html"].dynamicImports = ["repo-chunk", "jobs-chunk", "setup-chunk"];
+      manifest["repo-chunk"] = {
+        src: "src/machine/RepoPage.tsx", file: "assets/repo.js", isDynamicEntry: true,
+        imports: ["index.html"], dynamicImports: ["repo-detail"],
       };
-      expect(() => assertSetupManifestBoundary(contaminated)).toThrow(/unexpected or non-lazy setup/);
+      manifest["repo-detail"] = { file: "assets/detail.js", css: ["assets/detail.css"], isDynamicEntry: true };
+      manifest["jobs-chunk"] = { src: "src/machine/JobsPage.tsx", file: "assets/jobs.js", isDynamicEntry: true, imports: ["index.html"] };
+      manifest["setup-chunk"] = {
+        src: "src/machine/SetupPage.tsx", file: "assets/setup.js", css: ["assets/setup.css"], isDynamicEntry: true, imports: ["index.html"],
+      };
+      for (const file of ["repo.js", "detail.js", "detail.css", "jobs.js", "setup.js", "setup.css"]) {
+        writeFileSync(join(output, "assets", file), "123");
+      }
+      writeAssetManifest(output, manifest);
+      const measured = measureBuiltAssets(output, budgets.assets);
+      expect(measured.initial.jsBytes).toBe(10);
+      expect(measured.routes.home.jsBytes).toBe(0);
+      expect(measured.routes.repo).toMatchObject({ jsBytes: 6, cssBytes: 3, fontBytes: 0 });
+      expect(measured.routes.jobs).toMatchObject({ jsBytes: 3, cssBytes: 0, fontBytes: 0 });
+      expect(measured.routes.setup).toMatchObject({ jsBytes: 3, cssBytes: 3, fontBytes: 0 });
+      expect(measured.violations).toEqual([]);
+    } finally {
+      rmSync(output, { recursive: true, force: true });
     }
-    const misleadingSource = {
-      ...manifest,
-      "src/setup/headless.ts": { file: "assets/backend.js", src: "src/pages/SetupPage.tsx", isDynamicEntry: true },
-    };
-    expect(() => assertSetupManifestBoundary(misleadingSource)).toThrow(/unexpected or non-lazy setup/);
   });
 
-  it("rejects forbidden workbench modules hidden behind opaque chunk keys", () => {
-    const manifest = {
-      "_opaque.js": {
-        file: "assets/opaque.js",
-        src: "src/pages/ActivityPage.tsx",
-      },
-    };
-    expect(() => assertNoForbiddenWorkbench(
-      manifest,
-      new Set(["_opaque.js"]),
-      "Home workbench",
-      ["ActivityPage"],
-    )).toThrow(/Home workbench still includes ActivityPage/u);
-  });
-
-  it("keeps the Inbox workbench out of the initial and Home static closures", () => {
-    const manifest = {
-      "_inbox-opaque.js": {
-        file: "assets/inbox.js",
-        src: "src/pages/InboxPage.tsx",
-      },
-    };
-    expect(() => assertNoForbiddenWorkbench(
-      manifest,
-      new Set(["_inbox-opaque.js"]),
-      "initial application shell",
-      ["InboxPage"],
-    )).toThrow(/initial application shell still includes InboxPage/u);
-    expect(() => assertNoForbiddenWorkbench(
-      manifest,
-      new Set(["_inbox-opaque.js"]),
-      "Home workbench",
-      ["InboxPage"],
-    )).toThrow(/Home workbench still includes InboxPage/u);
-  });
-
-  it("keeps the Relay workbench out of the initial and Home static closures", () => {
-    const manifest = {
-      "_relay-opaque.js": {
-        file: "assets/relay.js",
-        src: "src/pages/RelayPage.tsx",
-      },
-    };
-    expect(() => assertNoForbiddenWorkbench(
-      manifest,
-      new Set(["_relay-opaque.js"]),
-      "initial application shell",
-      ["RelayPage"],
-    )).toThrow(/initial application shell still includes RelayPage/u);
-    expect(() => assertNoForbiddenWorkbench(
-      manifest,
-      new Set(["_relay-opaque.js"]),
-      "Home workbench",
-      ["RelayPage"],
-    )).toThrow(/Home workbench still includes RelayPage/u);
-  });
-
-  it("requires the exact one-item draft and pending proposal benchmark pages", () => {
-    const page = (item) => ({
-      items: [item],
-      nextCursor: null,
-      truncated: false,
-      sourceTruncated: false,
-      deterministicRevision: "a".repeat(64),
-      diagnostics: [],
-      diagnosticsTruncated: false,
-    });
-    expect(() => assertInboxFixturePage(page({
-      id: "inbox_fixed",
-      title: "Local fixture",
-    }), {
-      kind: "draft",
-      id: "inbox_fixed",
-      title: "Local fixture",
-    })).not.toThrow();
-    expect(() => assertInboxFixturePage(page({
-      ref: { id: "proposal_fixed" },
-      title: "Pending fixture",
-      state: "pending",
-    }), {
-      kind: "proposal",
-      id: "proposal_fixed",
-      title: "Pending fixture",
-    })).not.toThrow();
-    expect(() => assertInboxFixturePage(page({
-      ref: { id: "proposal_fixed" },
-      title: "Pending fixture",
-      state: "approved",
-    }), {
-      kind: "proposal",
-      id: "proposal_fixed",
-      title: "Pending fixture",
-    })).toThrow(/not pending/u);
-    expect(() => assertInboxFixturePage({
-      ...page({ id: "inbox_fixed", title: "Local fixture" }),
-      diagnostics: [{ code: "FIXTURE_DEGRADED" }],
-    }, {
-      kind: "draft",
-      id: "inbox_fixed",
-      title: "Local fixture",
-    })).toThrow(/diagnostic-free one-item page/u);
-    expect(() => assertInboxFixturePage({
-      ...page({ id: "inbox_fixed", title: "Local fixture" }),
-      diagnosticsTruncated: true,
-    }, {
-      kind: "draft",
-      id: "inbox_fixed",
-      title: "Local fixture",
-    })).toThrow(/diagnostic-free one-item page/u);
-    expect(() => assertInboxFixturePage({
-      ...page({ id: "inbox_fixed", title: "Local fixture" }),
-      deterministicRevision: "not-a-revision",
-    }, {
-      kind: "draft",
-      id: "inbox_fixed",
-      title: "Local fixture",
-    })).toThrow(/diagnostic-free one-item page/u);
-  });
-
-  it("requires the exact one-item local draft and published Relay benchmark pages", () => {
-    const page = (item) => ({
-      items: [item],
-      nextCursor: null,
-      truncated: false,
-      sourceTruncated: false,
-      deterministicRevision: "a".repeat(64),
-      diagnostics: [],
-      diagnosticsTruncated: false,
-    });
-    expect(() => assertRelayFixturePage(page({
-      id: "relay-draft-fixed",
-      summary: "Local Relay fixture",
-    }), {
-      kind: "draft",
-      id: "relay-draft-fixed",
-      summary: "Local Relay fixture",
-    })).not.toThrow();
-    expect(() => assertRelayFixturePage(page({
-      ref: { id: "relay_fixed" },
-      summary: "Published Relay fixture",
-      state: "published",
-      schemaVersion: 3,
-      workstream: null,
-      publishedRepoState: {
-        branch: "benchmark",
-        head: null,
-        dirty: false,
-        observedAt: "2026-08-01T00:00:00.000Z",
-      },
-    }), {
-      kind: "relay",
-      id: "relay_fixed",
-      summary: "Published Relay fixture",
-    })).not.toThrow();
-    expect(() => assertRelayFixturePage(page({
-      ref: { id: "relay_fixed" },
-      summary: "Published Relay fixture",
-      state: "acknowledged",
-      schemaVersion: 3,
-      workstream: null,
-      publishedRepoState: {
-        branch: "benchmark",
-        head: null,
-        dirty: false,
-        observedAt: "2026-08-01T00:00:00.000Z",
-      },
-    }), {
-      kind: "relay",
-      id: "relay_fixed",
-      summary: "Published Relay fixture",
-    })).toThrow(/not published/u);
-    expect(() => assertRelayFixturePage(page({
-      ref: { id: "relay_fixed" },
-      summary: "Published Relay fixture",
-      state: "published",
-      schemaVersion: 2,
-      workstream: { id: "ws_legacy", kind: "workstream" },
-      publishedRepoState: null,
-    }), {
-      kind: "relay",
-      id: "relay_fixed",
-      summary: "Published Relay fixture",
-    })).toThrow(/standalone schema-v3 publication/u);
-    expect(() => assertRelayFixturePage({
-      ...page({ id: "relay-draft-fixed", summary: "Local Relay fixture" }),
-      diagnostics: [{ code: "RELAY_PUBLISHED_AT_MISSING" }],
-    }, {
-      kind: "draft",
-      id: "relay-draft-fixed",
-      summary: "Local Relay fixture",
-    })).toThrow(/diagnostic-free one-item page/u);
+  it("rejects obsolete workbenches, unmeasured assets, and manifest paths outside the build", () => {
+    const output = mkdtempSync(join(tmpdir(), "mex-release-assets-"));
+    try {
+      const manifest = writeAssetFixture(output);
+      manifest.opaque = { file: "assets/old.js", src: "src/pages/SetupPage.tsx", isDynamicEntry: true };
+      writeAssetManifest(output, manifest);
+      expect(() => measureBuiltAssets(output, budgets.assets)).toThrow(/manifest still includes src\/pages\//u);
+      manifest.opaque.src = "src/machine/Other.tsx";
+      writeAssetManifest(output, manifest);
+      expect(() => measureBuiltAssets(output, budgets.assets)).toThrow(/unmeasured dynamic chunk/u);
+      delete manifest.opaque;
+      manifest["index.html"].css.push("../outside.css");
+      writeAssetManifest(output, manifest);
+      expect(() => measureBuiltAssets(output, budgets.assets)).toThrow(/Manifest asset is missing/u);
+      manifest["index.html"].css.pop();
+      writeAssetManifest(output, manifest);
+      writeFileSync(join(output, "assets", "unreferenced.css"), "unexpected");
+      expect(() => measureBuiltAssets(output, budgets.assets)).toThrow(/unmeasured asset/u);
+    } finally {
+      rmSync(output, { recursive: true, force: true });
+    }
   });
 
   it("keeps runtime candidates and enforcement scoped to each fixture profile", () => {
@@ -1062,9 +606,9 @@ describe("release benchmark contract", () => {
     };
     const candidates = candidateRuntimeBudgets(profiles);
     expect(candidates.apiLatencyMs).toEqual({
-      small: { search: 115 },
-      medium: { search: 230 },
-      large: { search: 345 },
+      small: { projects: 115 },
+      medium: { projects: 230 },
+      large: { projects: 345 },
     });
     expect(candidates.databaseToInputRatio).toEqual({
       small: { graph: 115, wiki: 115 },
@@ -1072,122 +616,75 @@ describe("release benchmark contract", () => {
       large: { graph: 345, wiki: 345 },
     });
     expect(evaluateRuntimeBudgets(profiles, candidates)).toEqual([]);
-    candidates.apiLatencyMs.small.search = 99;
+    candidates.apiLatencyMs.small.projects = 99;
     expect(evaluateRuntimeBudgets(profiles, candidates)).toContainEqual({
-      metric: "runtime.apiLatencyMs.small.search",
+      metric: "runtime.apiLatencyMs.small.projects",
       measured: 100,
       budget: 99,
       reason: "budget_exceeded",
     });
   });
 
-  it("keeps missing runtime budgets schema-valid and fail-closed for pinned characterization", () => {
-    const profiles = Object.fromEntries(["small", "medium", "large"].map((profile) => [
+  it("fails closed when a machine API budget is missing", () => {
+    const profiles = Object.fromEntries(Object.keys(RELEASE_FIXTURE_PROFILES).map((profile) => [
       profile,
       {
         ...runtimeProfile(100),
-        apiLatencyMs: {
-          search: { p95: 100 },
-          inboxDrafts: { p95: 2 },
-          inboxProposals: { p95: 3 },
-        },
+        apiLatencyMs: { session: { p95: 2 }, projects: { p95: 3 }, review: { p95: 4 }, reviewDetail: { p95: 5 } },
+        maintenance: null,
       },
     ]));
-    const characterizedBudgets = candidateRuntimeBudgets(profiles);
-    for (const profile of ["small", "medium", "large"]) {
-      delete characterizedBudgets.apiLatencyMs[profile].inboxDrafts;
-      delete characterizedBudgets.apiLatencyMs[profile].inboxProposals;
-    }
-    const violations = evaluateRuntimeBudgets(profiles, characterizedBudgets);
-    expect(violations).toHaveLength(6);
+    const candidate = candidateRuntimeBudgets(profiles);
+    expect(candidate.maintenanceMs).toEqual({ small: {}, medium: {}, large: {} });
+    expect(candidate.maintenancePeakRssBytes).toEqual({ small: {}, medium: {}, large: {} });
+    expect(evaluateRuntimeBudgets(profiles, candidate)).toEqual([]);
+    for (const profile of Object.keys(profiles)) candidate.apiLatencyMs[profile] = {};
+    const violations = evaluateRuntimeBudgets(profiles, candidate);
+    expect(violations).toHaveLength(12);
     expect(violations).toEqual(expect.arrayContaining([
-      {
-        metric: "runtime.apiLatencyMs.small.inboxDrafts",
-        measured: 2,
-        budget: null,
-        reason: "budget_missing",
-      },
-      {
-        metric: "runtime.apiLatencyMs.large.inboxProposals",
-        measured: 3,
-        budget: null,
-        reason: "budget_missing",
-      },
+      { metric: "runtime.apiLatencyMs.small.session", measured: 2, budget: null, reason: "budget_missing" },
+      { metric: "runtime.apiLatencyMs.large.projects", measured: 3, budget: null, reason: "budget_missing" },
+      { metric: "runtime.apiLatencyMs.small.review", measured: 4, budget: null, reason: "budget_missing" },
+      { metric: "runtime.apiLatencyMs.large.reviewDetail", measured: 5, budget: null, reason: "budget_missing" },
     ]));
-    expect(JSON.parse(JSON.stringify(violations))).toEqual(violations);
-  });
-
-  it("fails closed when the six calibrated Relay API leaves are absent", () => {
-    const profiles = Object.fromEntries(["small", "medium", "large"].map((profile) => [
-      profile,
-      {
-        ...runtimeProfile(100),
-        apiLatencyMs: {
-          search: { p95: 100 },
-          relayDrafts: { p95: 2 },
-          relays: { p95: 3 },
-        },
-      },
-    ]));
-    const missingRelayBudgets = structuredClone(budgets.runtime);
-    for (const profile of ["small", "medium", "large"]) {
-      delete missingRelayBudgets.apiLatencyMs[profile].relayDrafts;
-      delete missingRelayBudgets.apiLatencyMs[profile].relays;
-    }
-    const violations = evaluateRuntimeBudgets(profiles, missingRelayBudgets)
-      .filter(({ metric }) => metric.includes(".relay"));
-    expect(violations).toHaveLength(6);
-    expect(violations).toEqual(expect.arrayContaining([
-      {
-        metric: "runtime.apiLatencyMs.small.relayDrafts",
-        measured: 2,
-        budget: null,
-        reason: "budget_missing",
-      },
-      {
-        metric: "runtime.apiLatencyMs.large.relays",
-        measured: 3,
-        budget: null,
-        reason: "budget_missing",
-      },
-    ]));
+    expect(classifyRuntimeViolations(violations)).toEqual({ confirmable: [], immediate: violations });
     expect(JSON.parse(JSON.stringify(violations))).toEqual(violations);
   });
 
   it("retries only potentially material crossings and blocks supported repeats", () => {
-    const knowledgePolicy = runtimeMaterialityPolicy("runtime.apiLatencyMs.medium.knowledge");
-    const knowledge = runtimeViolation(
-      "runtime.apiLatencyMs.medium.knowledge",
-      knowledgePolicy.materialThreshold + 1,
+    const projectsPolicy = runtimeMaterialityPolicy("runtime.apiLatencyMs.medium.projects");
+    const projects = runtimeViolation(
+      "runtime.apiLatencyMs.medium.projects",
+      projectsPolicy.materialThreshold + 1,
     );
-    const activity = runtimeViolation("runtime.apiLatencyMs.medium.activity");
+    const session = runtimeViolation("runtime.apiLatencyMs.medium.session");
     const initial = evaluateRuntimeConfirmation(
-      [knowledge],
+      [projects],
       undefined,
-      confirmationSupport([[knowledge.metric, 2]]),
+      confirmationSupport([[projects.metric, 2]]),
     );
     expect(initial).toMatchObject({ retryRequired: true, status: "required" });
 
     expect(evaluateRuntimeConfirmation(
-      [knowledge],
-      [activity],
-      confirmationSupport([[knowledge.metric, 2]], [[activity.metric, 0]]),
+      [projects],
+      [session],
+      confirmationSupport([[projects.metric, 2]], [[session.metric, 0]]),
     )).toMatchObject({
       retryRequired: false,
       status: "passed",
       finalViolations: [],
     });
     expect(evaluateRuntimeConfirmation(
-      [knowledge],
-      [knowledge],
-      confirmationSupport([[knowledge.metric, 2]], [[knowledge.metric, 1]]),
+      [projects],
+      [projects],
+      confirmationSupport([[projects.metric, 2]], [[projects.metric, 1]]),
     )).toMatchObject({
       retryRequired: false,
       status: "passed",
       finalViolations: [],
-      confirmed: [knowledge],
+      confirmed: [projects],
       advisoryAssessments: [{
-        metric: knowledge.metric,
+        metric: projects.metric,
         classification: "advisory",
         reason: "insufficient_sample_support",
       }],
@@ -1228,18 +725,20 @@ describe("release benchmark contract", () => {
 
   it("applies every exact category policy and rejects unknown exact keys", () => {
     const policyCases = [
-      ["runtime.coldHubReadyMs.small", "cold_readiness_ms", 100, 1082.15, 10],
-      ["runtime.idleRssBytes.small", "rss_bytes", 32 * 1024 * 1024, 239304704, 5],
-      ["runtime.idleCpuMs.large", "idle_cpu_ms", 25, 37, 5],
-      ["runtime.apiLatencyMs.small.code", "api_latency_ms", 15, 66, 10],
-      ["runtime.maintenanceMs.small.wiki_rebuild", "maintenance_ms", 50, 231, 10],
-      ["runtime.maintenancePeakRssBytes.small.graph_refresh", "rss_bytes", 32 * 1024 * 1024, 541235558.4, 5],
-      ["runtime.browserHeapBytes.small.home", "browser_heap_bytes", 2 * 1024 * 1024, 7029484, 5],
+      ["runtime.coldHubReadyMs.small", "cold_readiness_ms", 100, 10],
+      ["runtime.idleRssBytes.small", "rss_bytes", 32 * 1024 * 1024, 5],
+      ["runtime.idleCpuMs.large", "idle_cpu_ms", 25, 5],
+      ["runtime.apiLatencyMs.small.session", "api_latency_ms", 15, 10],
+      ["runtime.maintenanceMs.small.wiki_rebuild", "maintenance_ms", 50, 10],
+      ["runtime.maintenancePeakRssBytes.small.graph_refresh", "rss_bytes", 32 * 1024 * 1024, 5],
+      ["runtime.browserHeapBytes.small.home", "browser_heap_bytes", 2 * 1024 * 1024, 5],
     ];
-    for (const [metric, category, minimumExcess, materialThreshold, sampleCount] of policyCases) {
+    for (const [metric, category, minimumExcess, sampleCount] of policyCases) {
       const policy = runtimeMaterialityPolicy(metric);
+      const budget = committedRuntimeBudget(metric);
+      const materialThreshold = budget + Math.max(budget * 0.15, minimumExcess);
       expect(policy).toEqual({
-        budget: committedRuntimeBudget(metric),
+        budget,
         category,
         minimumExcess,
         materialThreshold,
@@ -1259,7 +758,7 @@ describe("release benchmark contract", () => {
     }
 
     const exactMetrics = committedConfirmableRuntimeMetrics();
-    expect(exactMetrics).toHaveLength(120);
+    expect(exactMetrics).toHaveLength(90);
     for (const metric of exactMetrics) {
       expect(runtimeMaterialityPolicy(metric)).not.toBeNull();
       const violation = runtimeViolation(metric);
@@ -1276,7 +775,7 @@ describe("release benchmark contract", () => {
       ["runtime.coldHubReadyMs.small", 10],
       ["runtime.idleRssBytes.small", 5],
       ["runtime.idleCpuMs.large", 5],
-      ["runtime.apiLatencyMs.small.code", 10],
+      ["runtime.apiLatencyMs.small.session", 10],
       ["runtime.maintenanceMs.small.wiki_rebuild", 10],
       ["runtime.maintenancePeakRssBytes.small.graph_refresh", 5],
       ["runtime.browserHeapBytes.small.home", 5],
@@ -1293,10 +792,13 @@ describe("release benchmark contract", () => {
   });
 
   it("keeps small repeated API crossings advisory and blocks material ones", () => {
-    const metric = "runtime.apiLatencyMs.small.code";
+    const metric = "runtime.apiLatencyMs.small.session";
+    const budget = committedRuntimeBudget(metric);
+    expect(budget).toBeLessThan(100);
+    const threshold = budget + 15;
     const advisory = evaluateRuntimeConfirmation(
-      [runtimeViolation(metric, 53)],
-      [runtimeViolation(metric, 58)],
+      [runtimeViolation(metric, budget + 2)],
+      [runtimeViolation(metric, budget + 7)],
       confirmationSupport([[metric, 0]], [[metric, 0]]),
     );
     expect(advisory).toMatchObject({
@@ -1304,11 +806,11 @@ describe("release benchmark contract", () => {
       finalViolations: [],
       advisoryAssessments: [{
         metric,
-        budget: 51,
+        budget,
         minimumExcess: 15,
-        materialThreshold: 66,
-        firstMeasured: 53,
-        secondMeasured: 58,
+        materialThreshold: threshold,
+        firstMeasured: budget + 2,
+        secondMeasured: budget + 7,
         classification: "advisory",
         reason: "below_material_threshold",
       }],
@@ -1316,19 +818,19 @@ describe("release benchmark contract", () => {
     });
 
     const material = evaluateRuntimeConfirmation(
-      [runtimeViolation(metric, 67)],
-      [runtimeViolation(metric, 70)],
+      [runtimeViolation(metric, threshold + 1)],
+      [runtimeViolation(metric, threshold + 4)],
       confirmationSupport([[metric, 2]], [[metric, 2]]),
     );
     expect(material).toMatchObject({
       status: "failed",
-      finalViolations: [runtimeViolation(metric, 70)],
+      finalViolations: [runtimeViolation(metric, threshold + 4)],
       materialAssessments: [{
         metric,
-        budget: 51,
-        materialThreshold: 66,
-        firstMeasured: 67,
-        secondMeasured: 70,
+        budget,
+        materialThreshold: threshold,
+        firstMeasured: threshold + 1,
+        secondMeasured: threshold + 4,
         classification: "material",
         reason: "repeated_material_threshold",
         firstSupportingSamples: 2,
@@ -1336,13 +838,13 @@ describe("release benchmark contract", () => {
       }],
     });
     expect(evaluateRuntimeConfirmation(
-      [runtimeViolation(metric, 67)],
-      [runtimeViolation(metric, 60)],
+      [runtimeViolation(metric, threshold + 1)],
+      [runtimeViolation(metric, threshold - 6)],
       confirmationSupport([[metric, 2]], [[metric, 0]]),
     )).toMatchObject({ status: "passed", finalViolations: [] });
     expect(evaluateRuntimeConfirmation(
-      [runtimeViolation(metric, 66)],
-      [runtimeViolation(metric, 70)],
+      [runtimeViolation(metric, threshold)],
+      [runtimeViolation(metric, threshold + 4)],
       confirmationSupport([[metric, 0]], [[metric, 2]]),
     )).toMatchObject({ status: "passed", finalViolations: [] });
   });
@@ -1352,7 +854,7 @@ describe("release benchmark contract", () => {
       "runtime.coldHubReadyMs.small",
       "runtime.idleRssBytes.small",
       "runtime.idleCpuMs.small",
-      "runtime.apiLatencyMs.small.search",
+      "runtime.apiLatencyMs.small.projects",
       "runtime.maintenanceMs.small.graph_refresh",
       "runtime.maintenancePeakRssBytes.small.graph_refresh",
       "runtime.browserHeapBytes.small.home",
@@ -1360,7 +862,7 @@ describe("release benchmark contract", () => {
     const database = runtimeViolation("runtime.databaseToInputRatio.small.graph");
     const outbound = runtimeViolation("runtime.outboundRequestCount.small");
     const unknown = runtimeViolation("runtime.apiLatencyMs.unknown.future");
-    const mismatchedBudget = runtimeViolation("runtime.apiLatencyMs.small.code", 70, 52);
+    const mismatchedBudget = runtimeViolation("runtime.apiLatencyMs.small.session", 70, 52);
     expect(classifyRuntimeViolations([
       ...noisy,
       database,
@@ -1408,16 +910,16 @@ describe("release benchmark contract", () => {
 
   it("passes different noisy metrics across attempts and retains both raw reports", () => {
     const root = mkdtempSync(join(tmpdir(), "mex-release-confirm-different-"));
-    const knowledgeMetric = "runtime.apiLatencyMs.medium.knowledge";
-    const knowledge = runtimeViolation(
-      knowledgeMetric,
-      runtimeMaterialityPolicy(knowledgeMetric).materialThreshold + 1,
+    const projectsMetric = "runtime.apiLatencyMs.medium.projects";
+    const projects = runtimeViolation(
+      projectsMetric,
+      runtimeMaterialityPolicy(projectsMetric).materialThreshold + 1,
     );
-    const activity = runtimeViolation("runtime.apiLatencyMs.medium.activity");
+    const session = runtimeViolation("runtime.apiLatencyMs.medium.session");
     try {
       const result = runConfirmationHarness(root, [
-        benchmarkPass({ runtimeViolations: [knowledge] }),
-        benchmarkPass({ runtimeViolations: [activity] }),
+        benchmarkPass({ runtimeViolations: [projects] }),
+        benchmarkPass({ runtimeViolations: [session] }),
       ]);
       expect(result.exitCode).toBe(0);
       expect(result.calls).toBe(2);
@@ -1428,18 +930,18 @@ describe("release benchmark contract", () => {
         runtimeConfirmation: {
           status: "passed",
           repositoryHead: "a".repeat(40),
-          firstPassViolations: [knowledge],
-          secondPassViolations: [activity],
+          firstPassViolations: [projects],
+          secondPassViolations: [session],
           confirmedViolations: [],
           advisoryAssessments: [
-            { metric: knowledge.metric, reason: "not_repeated" },
-            { metric: activity.metric, reason: "not_repeated" },
+            { metric: projects.metric, reason: "not_repeated" },
+            { metric: session.metric, reason: "not_repeated" },
           ],
           materialAssessments: [],
         },
       });
-      expect(readRawAttempt(root, 1).budgetEvaluation.runtimeViolations).toEqual([knowledge]);
-      expect(readRawAttempt(root, 2).budgetEvaluation.runtimeViolations).toEqual([activity]);
+      expect(readRawAttempt(root, 1).budgetEvaluation.runtimeViolations).toEqual([projects]);
+      expect(readRawAttempt(root, 2).budgetEvaluation.runtimeViolations).toEqual([session]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1447,7 +949,7 @@ describe("release benchmark contract", () => {
 
   it("fails when the same noisy metric is material in both attempts", () => {
     const root = mkdtempSync(join(tmpdir(), "mex-release-confirm-same-"));
-    const metric = "runtime.apiLatencyMs.small.code";
+    const metric = "runtime.apiLatencyMs.small.session";
     const first = runtimeViolation(metric, 67);
     const second = runtimeViolation(metric, 70);
     try {
@@ -1484,9 +986,8 @@ describe("release benchmark contract", () => {
 
   it("passes first-pass nonmaterial crossings without paying for confirmation", () => {
     const root = mkdtempSync(join(tmpdir(), "mex-release-confirm-advisory-"));
-    const metric = "runtime.apiLatencyMs.small.code";
-    const first = runtimeViolation(metric, 53);
-    const second = runtimeViolation(metric, 58);
+    const metric = "runtime.apiLatencyMs.small.session";
+    const first = runtimeViolation(metric, committedRuntimeBudget(metric) + 2);
     try {
       const result = runConfirmationHarness(root, [
         benchmarkPass({ runtimeViolations: [first] }),
@@ -1505,7 +1006,7 @@ describe("release benchmark contract", () => {
             metric,
             classification: "advisory",
             reason: "below_material_threshold",
-            firstMeasured: 53,
+            firstMeasured: first.measured,
             secondMeasured: null,
             requiredSupportingSamples: 2,
             firstSampleCount: 10,
@@ -1563,10 +1064,10 @@ describe("release benchmark contract", () => {
 
   it("fails hard violations on either attempt without treating them as noise", () => {
     const graphRatio = runtimeViolation("runtime.databaseToInputRatio.small.graph");
-    const knowledgeMetric = "runtime.apiLatencyMs.medium.knowledge";
-    const knowledge = runtimeViolation(
-      knowledgeMetric,
-      runtimeMaterialityPolicy(knowledgeMetric).materialThreshold + 1,
+    const projectsMetric = "runtime.apiLatencyMs.medium.projects";
+    const projects = runtimeViolation(
+      projectsMetric,
+      runtimeMaterialityPolicy(projectsMetric).materialThreshold + 1,
     );
     const asset = runtimeViolation("assets.routes.home.jsBytes");
     for (const scenario of [
@@ -1585,7 +1086,7 @@ describe("release benchmark contract", () => {
       {
         name: "second-runtime",
         passes: [
-          benchmarkPass({ runtimeViolations: [knowledge] }),
+          benchmarkPass({ runtimeViolations: [projects] }),
           benchmarkPass({ runtimeViolations: [graphRatio] }),
         ],
         calls: 2,
@@ -1619,24 +1120,24 @@ describe("release benchmark contract", () => {
     }
 
     const root = mkdtempSync(join(tmpdir(), "mex-release-confirm-missing-second-"));
-    const knowledgeMetric = "runtime.apiLatencyMs.medium.knowledge";
-    const knowledge = runtimeViolation(
-      knowledgeMetric,
-      runtimeMaterialityPolicy(knowledgeMetric).materialThreshold + 1,
+    const projectsMetric = "runtime.apiLatencyMs.medium.projects";
+    const projects = runtimeViolation(
+      projectsMetric,
+      runtimeMaterialityPolicy(projectsMetric).materialThreshold + 1,
     );
     try {
       const result = runConfirmationHarness(root, [
-        benchmarkPass({ runtimeViolations: [knowledge] }),
+        benchmarkPass({ runtimeViolations: [projects] }),
         null,
       ]);
       expect(result.exitCode).toBe(2);
       expect(result.calls).toBe(2);
       expect(result.report.budgetEvaluation).toMatchObject({
-        runtimeViolations: [knowledge],
+        runtimeViolations: [projects],
         passed: false,
         runtimeConfirmation: {
           status: "operational_failure",
-          firstPassViolations: [knowledge],
+          firstPassViolations: [projects],
           secondPassViolations: [],
           confirmedViolations: [],
         },
@@ -1736,10 +1237,10 @@ describe("release benchmark contract", () => {
   });
 
   it("uses exit 2 if repository HEAD changes between or during attempts", () => {
-    const knowledgeMetric = "runtime.apiLatencyMs.medium.knowledge";
-    const knowledge = runtimeViolation(
-      knowledgeMetric,
-      runtimeMaterialityPolicy(knowledgeMetric).materialThreshold + 1,
+    const projectsMetric = "runtime.apiLatencyMs.medium.projects";
+    const projects = runtimeViolation(
+      projectsMetric,
+      runtimeMaterialityPolicy(projectsMetric).materialThreshold + 1,
     );
     for (const heads of [
       ["a".repeat(40), "b".repeat(40)],
@@ -1748,7 +1249,7 @@ describe("release benchmark contract", () => {
       const root = mkdtempSync(join(tmpdir(), "mex-release-confirm-head-change-"));
       try {
         const result = runConfirmationHarness(root, [
-          benchmarkPass({ runtimeViolations: [knowledge] }),
+          benchmarkPass({ runtimeViolations: [projects] }),
           benchmarkPass(),
         ], { heads });
         expect(result.exitCode).toBe(2);
@@ -1827,7 +1328,13 @@ describe("release benchmark contract", () => {
         GIT_DEFAULT_HASH: "sha256",
         GIT_TEMPLATE_DIR: templateRoot,
         MEX_HOOK_MARKER: hookMarker,
+        MEX_OFF: "1",
+        MEX_BACKGROUND: "1",
+        MEX_RECORD_HOME: join(root, "outside-record"),
       });
+      expect(contaminatedEnvironment.MEX_OFF).toBe("0");
+      expect(contaminatedEnvironment.MEX_BACKGROUND).toBe("0");
+      expect(contaminatedEnvironment).not.toHaveProperty("MEX_RECORD_HOME");
       writeMinimalReleaseFixture(cleanRoot);
       writeMinimalReleaseFixture(contaminatedRoot);
       const cleanHead = initializeReleaseFixtureGit(cleanRoot, cleanEnvironment);
@@ -1881,13 +1388,36 @@ describe("release benchmark contract", () => {
     }
   });
 
+  it("counts readiness only after an unauthenticated foreground hello answers", async () => {
+    const root = mkdtempSync(join(tmpdir(), "mex-release-startup-hello-"));
+    const script = join(root, "delayed-hub.mjs");
+    try {
+      writeFileSync(script, [
+        'import { createServer } from "node:http";',
+        'const server = createServer((req, res) => {',
+        '  if (req.url !== "/api/v1/hello" || req.headers.cookie) { res.writeHead(400).end("{}"); return; }',
+        '  setTimeout(() => res.end(JSON.stringify({ app: "mex-hub", homeId: "a".repeat(22), version: "test", mode: "terminal" })), 100);',
+        '});',
+        'if (!process.argv.includes("--foreground")) process.exit(1);',
+        'server.listen(0, "127.0.0.1", () => console.log("http://127.0.0.1:" + server.address().port + "/#token=test"));',
+      ].join("\n"));
+      const hub = await startHub({ projectRoot: root, cliPath: script, environment: process.env });
+      try { expect(hub.readyMs).toBeGreaterThanOrEqual(100); }
+      finally { await hub.close(); }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("terminates a Hub child that misses the readiness deadline", async () => {
     const root = mkdtempSync(join(tmpdir(), "mex-release-startup-timeout-"));
     const script = join(root, "hanging-hub.mjs");
     const terminated = join(root, "terminated");
+    const started = join(root, "started-pid");
     try {
       writeFileSync(script, [
         'import { writeFileSync } from "node:fs";',
+        'writeFileSync(process.env.MEX_PID_FILE, String(process.pid));',
         'process.on("SIGTERM", () => { writeFileSync(process.env.MEX_TERMINATION_FILE, "yes"); process.exit(0); });',
         "setInterval(() => undefined, 1_000);",
         "",
@@ -1895,21 +1425,84 @@ describe("release benchmark contract", () => {
       await expect(startHub({
         projectRoot: root,
         cliPath: script,
-        environment: { ...process.env, MEX_TERMINATION_FILE: terminated },
+        environment: { ...process.env, MEX_TERMINATION_FILE: terminated, MEX_PID_FILE: started },
         startupTimeoutMs: 1_000,
       })).rejects.toThrow(/Timed out waiting for Hub readiness/u);
-      expect(existsSync(terminated)).toBe(true);
+      const pid = Number(readFileSync(started, "utf8"));
+      expect(() => process.kill(pid, 0)).toThrowError(expect.objectContaining({ code: "ESRCH" }));
+      // Windows terminates the process without dispatching POSIX signal handlers.
+      if (process.platform !== "win32") expect(existsSync(terminated)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
 });
 
+function releaseReadyProject() {
+  return {
+    id: "g-0123456789abcdef01234567",
+    name: "release fixture",
+    checkouts: [{ path: "/test/fixture" }],
+  };
+}
+
+function releaseReadySignals(route, project, { knowledgeReady = true } = {}) {
+  const heading = route === "home" ? "Workspace" : project.name;
+  const switcher = route === "home" ? "Workspace" : project.name;
+  const knowledgeHref = route === "home" ? "/knowledge" : `/repos/${project.id}/knowledge`;
+  return new Set([
+    `heading:${heading}`,
+    "region:What mex knows",
+    ...(knowledgeReady ? ["region:What mex knows >> list:Knowledge status totals"] : []),
+    `button:Repo switcher: ${switcher}`,
+    `region:What mex knows >> a[href="${knowledgeHref}"]`,
+    ...(route === "home" ? ["table:Repositories", `table:Repositories >> link:${project.name}`] : []),
+  ]);
+}
+
+function mockReleaseRoutePage(available) {
+  const waits = [];
+  const make = (key) => ({
+    waitFor: vi.fn(async (options) => {
+      waits.push({ key, options });
+      if (!available.has(key)) throw new Error(`${key} is not ready.`);
+    }),
+    getByRole(role, options = {}) {
+      return make(`${key} >> ${role}:${options.name ?? ""}`);
+    },
+    locator(selector) {
+      return make(`${key} >> ${selector}`);
+    },
+  });
+  return {
+    waits,
+    page: {
+      getByRole: vi.fn((role, options = {}) => make(`${role}:${options.name ?? ""}`)),
+      locator: vi.fn((selector) => make(selector)),
+    },
+  };
+}
+
+function writeAssetFixture(output) {
+  mkdirSync(join(output, ".vite"));
+  mkdirSync(join(output, "assets"));
+  writeFileSync(join(output, "assets", "index.js"), "0123456789");
+  writeFileSync(join(output, "assets", "index.css"), "01234");
+  writeFileSync(join(output, "assets", "text.woff2"), "0123");
+  return {
+    "index.html": { file: "assets/index.js", css: ["assets/index.css"], isEntry: true },
+  };
+}
+
+function writeAssetManifest(output, manifest) {
+  writeFileSync(join(output, ".vite", "manifest.json"), JSON.stringify(manifest));
+}
+
 function runtimeProfile(value) {
   return {
     coldHubReadyMs: { p95: value },
     idle: { rssBytes: { p95: value }, cpuMs: { p95: value } },
-    apiLatencyMs: { search: { p95: value } },
+    apiLatencyMs: { projects: { p95: value } },
     maintenance: {
       graph_refresh: {
         elapsedMs: { p95: value },
@@ -1938,15 +1531,9 @@ function runtimeViolation(metric, measured, budget) {
 }
 
 function materialityAssessment(overrides) {
-  return {
-    metric: "runtime.apiLatencyMs.small.code",
-    category: "api_latency_ms",
-    budget: 51,
-    relativeExcessRatio: 0.15,
-    minimumExcess: 15,
-    materialThreshold: 66,
-    ...overrides,
-  };
+  const metric = "runtime.apiLatencyMs.small.session";
+  const { budget, category, minimumExcess, materialThreshold } = runtimeMaterialityPolicy(metric);
+  return { metric, category, budget, minimumExcess, materialThreshold, relativeExcessRatio: 0.15, ...overrides };
 }
 
 function representativeReleaseReport({ runtimeViolations, passed, confirmation }) {

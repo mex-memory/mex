@@ -134,10 +134,10 @@ describe("headless Claude allowlist against the prompts it serves", () => {
   it("does not let the cross-check pass vacuously", () => {
     const named = new Set(HEADLESS_PROMPTS.flatMap(([, build]) => namedMexCommands(build())));
     expect([...named]).toEqual(expect.arrayContaining([
-      "mex graph query", "mex wiki apply", "mex wiki validate", "mex setup next",
+      "mex graph query", "mex wiki apply", "mex wiki validate",
     ]));
-    // Only the one-paste loop's step is allowed; setup itself still needs a person.
-    expect(isHeadlessClaudeMexCommandAllowed("mex setup next")).toBe(true);
+    // Setup itself needs a person, in every form.
+    expect(isHeadlessClaudeMexCommandAllowed("mex setup next")).toBe(false);
     expect(isHeadlessClaudeMexCommandAllowed("mex setup")).toBe(false);
     expect(isHeadlessClaudeMexCommandAllowed("mex setup --browser")).toBe(false);
     expect(isHeadlessClaudeMexCommandAllowed("mex setup nextx")).toBe(false);
@@ -179,6 +179,11 @@ describe("headless Claude allowlist against the prompts it serves", () => {
     }
     expect(HEADLESS_CLAUDE_ALLOWED_TOOLS.join(",")).not.toMatch(/mex:\*|\(mex \*\)/);
     expect(buildAgentCommand("claude", "p", "headless")!.args).toContain(HEADLESS_CLAUDE_ALLOWED_TOOLS.join(","));
+  });
+
+  it("does not pre-approve personal note writes through note or its log alias", () => {
+    expect(isHeadlessClaudeMexCommandAllowed("mex note a personal fact")).toBe(false);
+    expect(isHeadlessClaudeMexCommandAllowed("mex log a personal fact")).toBe(false);
   });
 
   it("is told about any new caller of headless mode, whose prompts this test must then cover", () => {
