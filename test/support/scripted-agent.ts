@@ -55,7 +55,7 @@ exec '${process.execPath}' '${script}' ${provider} "$@"
 function agentScript(cli: string): string {
   return String.raw`
 import { execFileSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -156,9 +156,14 @@ function main() {
         groundsTo: [{ node: fact.id, fingerprint: fact.fingerprint }],
       },
     };
-    const file = join(mkdtempSync(join(tmpdir(), "mex-e2e-op-")), "op.json");
-    writeFileSync(file, JSON.stringify(operation), "utf8");
-    mex("wiki", "apply", file, "--apply");
+    const dir = mkdtempSync(join(tmpdir(), "mex-e2e-op-"));
+    try {
+      const file = join(dir, "op.json");
+      writeFileSync(file, JSON.stringify(operation), "utf8");
+      mex("wiki", "apply", file, "--apply");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
   log("done:fact");
   // Written last: an agent stopped earlier leaves the files unauthored, so setup must run it again.

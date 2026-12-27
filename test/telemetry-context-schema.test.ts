@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { dashboardRoutes } from "../packages/hub-web/src/machine/routes.js";
 import {
   TELEMETRY_AI_TOOLS,
+  TELEMETRY_PAGES,
   eventAttributes,
   makeEvent,
   previewEvent,
@@ -109,5 +111,21 @@ describe("optional project context in the telemetry catalog", () => {
     const attributes = { scaffold_id: SCAFFOLD_ID, configured_ai_tools: ["codex"], command: "wiki.query" };
     expect(eventAttributes("hub.session_started", attributes)).toBeUndefined();
     expect(eventAttributes("cli.command_started", { ...attributes, command: "private command" })).toBeUndefined();
+  });
+});
+
+describe("telemetry page catalog", () => {
+  it("names every dashboard page, and no 0.8 Project Hub page is accepted", () => {
+    const pageName = (path: string) => path.replace(/^\//u, "").replace(/[/-]/gu, "_") || "home";
+    const routed = [...new Set(Object.values(dashboardRoutes).map(route => pageName(route.path)))];
+    expect([...TELEMETRY_PAGES].sort()).toEqual([...routed, "intro", "not_found"].sort());
+    for (const page of TELEMETRY_PAGES) {
+      expect(page).toMatch(/^[a-z]+(?:_[a-z]+)*$/u);
+      expect(eventAttributes("hub.page_viewed", { page })).toEqual({ page });
+    }
+    for (const page of ["search", "knowledge_detail", "code", "code_symbol", "workstreams", "specs", "spec_detail", "playbooks",
+      "catch_up", "inbox", "relays", "members", "activity", "jobs", "health", "settings"]) {
+      expect(eventAttributes("hub.page_viewed", { page })).toBeUndefined();
+    }
   });
 });

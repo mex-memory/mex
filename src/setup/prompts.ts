@@ -151,9 +151,11 @@ fixtures, generated, vendored and docs folders. How many depends on size: under
 300 source files, 3 to 4; up to 3,000, 5 to 8; more, 8 to 12.
 ${subsystemSteps(false)}`;
   }
-  const basis = plan.ranking === "activity"
-    ? "recent Git activity (commits touching each folder), then size"
-    : "size, because there is no usable Git history";
+  const basis = plan.history === "unread"
+    ? "size, because Git didn't finish reading recent history"
+    : plan.ranking === "activity"
+      ? "recent Git activity (commits touching each folder), then size"
+      : "size, because there is no usable Git history";
   return `
 COVERAGE — cover the whole project, not the first files you read
 

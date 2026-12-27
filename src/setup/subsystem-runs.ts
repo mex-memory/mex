@@ -18,7 +18,7 @@
  * missing or broken agent CLI) stop the phase with a message saying a rerun of
  * `mex setup` continues. Every step is recorded, so a rerun keeps what is done.
  */
-import { execFileSync } from "node:child_process";
+import { runGit } from "../git-run.js";
 import { createScopedSourcePredicate } from "../graph/status.js";
 import { isSupportedSourceFile } from "../graph/extraction/grammars.js";
 import { freemem, totalmem } from "node:os";
@@ -74,7 +74,7 @@ export const FREE_MEMORY_FLOOR_BYTES = 2 * 1024 ** 3;
 export const SMALL_GRAPH_BUILD_RESERVE_BYTES = 2.5 * 1024 ** 3;
 /** Measured peaks grew roughly with indexed files (10.5 GB on a 9.4k-file monorepo with the automatic heap). */
 const GRAPH_RESERVE_BYTES_PER_FILE = 1.2 * 1024 ** 2;
-/** Native and compiler memory the worker uses outside its V8 heap. */
+/** Native memory the worker uses outside its V8 heap. */
 export const GRAPH_NATIVE_OVERHEAD_BYTES = 1024 ** 3;
 
 /** The heap ceiling the graph worker will get on this machine. */
@@ -248,7 +248,7 @@ export function renderPlanProgress(state: SetupPlanState): string {
   return [
     "# MEX setup progress",
     "",
-    `Written by MEX from ${".mex/local/setup-plan.json"}; do not edit. ${state.queue === undefined ? "Rerun \`mex setup\`" : "Run \`mex setup next\`"} to continue.`,
+    `Written by MEX from ${".mex/local/setup-plan.json"}; do not edit. ${state.queue === undefined ? "Rerun \`mex setup\`" : "Run \`mex\`"} to continue.`,
     "",
     line("shared files", state.shared),
     ...state.subsystems.map((unit) => line(`${folder(unit.path, unit.remainder)} -> .mex/${subsystemWikiFile(unit.slug)}`, unit)),
@@ -259,11 +259,10 @@ export function renderPlanProgress(state: SetupPlanState): string {
 
 /** One bounded Git listing per plan, never a filesystem walk of ignored folders. */
 export function discoverSkippedSourceFolders(projectRoot: string): string[] {
+  const listed = runGit({ args: ["ls-files", "-z", "--cached"], cwd: projectRoot, maxBuffer: 4 * 1024 * 1024 });
+  if (listed.kind !== "ok") return [];
   try {
-    const paths = execFileSync("git", ["ls-files", "-z", "--cached"], {
-      cwd: projectRoot, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 5_000,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).split("\0").filter((path) => isSupportedSourceFile(path)
+    const paths = listed.stdout.split("\0").filter((path) => isSupportedSourceFile(path)
       && !path.split("/").some((part) => part.startsWith(".")));
     const isScopedSource = createScopedSourcePredicate(projectRoot);
     const folders = new Set<string>();
@@ -488,6 +487,7 @@ export async function runSubsystemPopulation(options: SubsystemPopulationOptions
     try {
       const tag = unit.transcriptTag;
       const result = await launch({
+        usagePurpose: `setup.${unit.kind}.${kind}`,
         selectedTools: options.selectedTools,
         ...(options.tool === undefined ? {} : { tool: options.tool }),
         prompt,
@@ -738,7 +738,7 @@ export async function runSubsystemPopulation(options: SubsystemPopulationOptions
     // The user's cancel: every session was stopped and the progress is saved.
     if (options.signal?.aborted) throw new HeadlessPopulationError("cancelled");
     const base = stopError instanceof MissingAgentError
-      ? "No supported agent CLI is available, so MEX could not start the subsystem sessions. Install or sign in to one, or run `mex setup next` in your agent's chat."
+      ? "No supported agent CLI is available, so MEX could not start the subsystem sessions. Install or sign in to one, or run `mex` in your agent."
       : stopError instanceof Error ? stopError.message : String(stopError);
     throw new SubsystemPhaseStoppedError(
       `${base} Population stopped with ${covered} of ${total} subsystems done; rerun \`mex setup\` to continue where it stopped (done subsystems are kept).`,
