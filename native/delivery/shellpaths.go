@@ -9,6 +9,7 @@ import (
 	"github.com/mex-memory/mex/native/index"
 	"github.com/mex-memory/mex/native/index/shift"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/shellparse"
 	"github.com/mex-memory/mex/native/record/place"
 )
 
@@ -39,6 +40,7 @@ func shellTargets(ev contract.Event) (targets []string, write, bounded bool) {
 			}
 		}
 		write = true
+		start := cwd
 		dir, changeDir := cwd, false
 		for word := range shellPathWords(command) {
 			// `cd <dir> && ...` moves later relative paths. The folder it
@@ -64,6 +66,20 @@ func shellTargets(ev contract.Event) (targets []string, write, bounded bool) {
 			seen[target] = true
 			targets = append(targets, target)
 		}
+		// A quoted path with no slash (routes.json) and a writeFileSync of a
+		// bound path never survive the word scan. The parser already named
+		// the file, so it joins the same list.
+		for _, w := range shellparse.Writes(command, start) {
+			rel, ok := shellRelative(ev.Checkout, w.Path)
+			if !ok || rel == "." || seen[rel] {
+				continue
+			}
+			if len(targets) == index.MaxRecentCodeCandidates {
+				return false
+			}
+			seen[rel] = true
+			targets = append(targets, rel)
+		}
 		return true
 	}
 	if ev.Tool != nil && !add(*ev.Tool) {
@@ -75,6 +91,37 @@ func shellTargets(ev contract.Event) (targets []string, write, bounded bool) {
 		}
 	}
 	return targets, write, true
+}
+
+// explicitShellWrites is the checkout-relative files the parser says this
+// event's commands wrote. A path outside the checkout is left out.
+func explicitShellWrites(ev contract.Event) []string {
+	cwd := ev.Cwd
+	if cwd == "" {
+		cwd = ev.Checkout
+	}
+	var out []string
+	seen := map[string]bool{}
+	add := func(tool contract.Tool) {
+		if tool.Name != contract.ToolShell || tool.Output == nil || tool.Output.Interrupted || !tool.Output.OK {
+			return
+		}
+		for _, w := range shellparse.Writes(tool.Input.Command, cwd) {
+			rel, ok := shellRelative(ev.Checkout, w.Path)
+			if !ok || rel == "." || seen[rel] || strings.HasSuffix(rel, "/") {
+				continue
+			}
+			seen[rel] = true
+			out = append(out, rel)
+		}
+	}
+	if ev.Tool != nil {
+		add(*ev.Tool)
+	}
+	for _, tool := range ev.Batch[:min(len(ev.Batch), 64)] {
+		add(tool)
+	}
+	return out
 }
 
 // shellPathWords keeps quoted literals together and also sees arguments in

@@ -9,6 +9,7 @@ import { ensureBackground, queueJob } from "../record/background.js";
 import { judgeCandidates } from "./job.js";
 import { evaluate } from "./native.js";
 import { position, uncommittedRules } from "./evidence.js";
+import { checkoutKey } from "../record/project.js";
 import { pendingJudgeRequest, type JudgeParams } from "./pending.js";
 import { sessionWorkEnabled } from "./session.js";
 
@@ -106,7 +107,7 @@ export async function runJudgeSync(options: KnowledgeOptions & { dryRun?: boolea
     };
     const held = (job: JobRow) => {
       const accepted = jobParams(job);
-      if (accepted.checkout !== project.root) {
+      if (checkoutKey(accepted.checkout) !== project.root) {
         write("A knowledge judge job is unfinished in another checkout. Use `mex jobs` to finish or cancel it, then run `mex sync` here again.");
         return true;
       }
@@ -123,7 +124,7 @@ export async function runJudgeSync(options: KnowledgeOptions & { dryRun?: boolea
     if (!existing && !selectedAgent) throw new Error(currentHost()
       ? `This session needs ${currentHost()} on PATH to run its judge. Run sync from a standalone terminal to select another installed host.`
       : "The judge needs Claude Code or Codex on PATH. Install one, then run `mex sync` again.");
-    const queued = queueJob(writer, { kind: "judge", projectId: project.projectId, params });
+    const queued = queueJob(writer, { kind: "judge", projectId: project.projectId, manual: true, params });
     const row = () => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(queued.job.id) as unknown as JobRow;
     // A competing command can enqueue or change ownership after the first read.
     if (held(queued.job)) return report(row());

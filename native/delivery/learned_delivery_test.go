@@ -36,7 +36,7 @@ func (f *fixture) heldLearned(s spec) {
 	}
 	for _, item := range result.Results {
 		if item.EntryID == s.id && item.Verdict == check.Held {
-			err := h.PutVerdicts(f.project, f.root, []record.Verdict{{EntryID: s.id, Verdict: item.Verdict, InputsHash: item.EvaluationHash}})
+			err := h.PutVerdicts(f.project, f.root, []record.Verdict{{EntryID: s.id, Verdict: item.Verdict, InputsHash: check.StoredKey(item.EvaluationHash)}})
 			if err != nil {
 				f.t.Fatal(err)
 			}
@@ -84,8 +84,10 @@ func TestGoScopeLearnedDeliveryUsesIndexedCoverage(t *testing.T) {
 					call = edit(p, "newAccessor()")
 				}
 				got := f.send(f.event(contract.PostToolBatch, call))
-				if shown := strings.Contains(got, "Keep adapter errors structured."); shown == tc.broad {
-					t.Fatalf("broad=%v, shown=%v, context=%q", tc.broad, shown, got)
+				// Nothing learned loads at session start, so a rule that covers
+				// most of the code comes at the first touch like any other.
+				if !strings.Contains(got, "Keep adapter errors structured.") {
+					t.Fatalf("broad=%v, not shown at the first touch: %q", tc.broad, got)
 				}
 				if tool == "read" {
 					mustHave(t, got, "Do not edit generated files.")
@@ -95,7 +97,7 @@ func TestGoScopeLearnedDeliveryUsesIndexedCoverage(t *testing.T) {
 				} else {
 					mustHave(t, reply.Reason, "Use the structured accessor.")
 				}
-				t.Logf("prose delivered=%v, matching edit stopped=true", !tc.broad)
+				t.Logf("broad=%v, prose delivered=true, matching edit stopped=true", tc.broad)
 			})
 		}
 	}

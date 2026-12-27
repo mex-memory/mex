@@ -8,11 +8,12 @@ advisory or path-filtered workflows.
 
 | Workflow | Checks | Triggers |
 | --- | --- | --- |
-| `ci.yml` | Node 22/24 suites (two shards each), types/packages/evaluators, three-OS Go and Rust, serial portability tests, browser and workflow lint | Every PR and pushes to `next` or `main` |
-| `statechart-checker.yml` | Real TLC and packed skill on three OSes | Relevant source/skill/Hub/build/dependency PR paths; `next`/`main` pushes |
-| `release-performance.yml` | Pinned budgets and conditional fresh-runner confirmation | `next`/`main` pushes, 0.9 tags, manual; advisory; one tracking issue for red `next` results |
-| `gates.yml` | Seven release gates and three-OS `release-gates` verdict | Called by Release; manual once on `main` |
-| `release.yml` | Decisions, 12 packages, five-target registry smoke, dry/real publication | `v0.9.0*` tags, dry release-path PRs and manual runs on `main` |
+| `ci.yml` | Node 22/24 suites (two shards each), types/packages/evaluators, three-OS Go and Rust, serial portability tests, browser and workflow lint | Pull requests, and pushes to `main`, `next` and `next2` |
+| `statechart-checker.yml` | Real TLC and packed skill on three OSes | Relevant source/skill/Hub/build/dependency PR paths, and `next`/`main` pushes |
+| `release-performance.yml` | Pinned budgets and conditional fresh-runner confirmation | `next`/`main` pushes, 0.9 tags, manual. Advisory. One tracking issue for red `next` results |
+| `gates.yml` | Six release gates and three-OS `release-gates` verdict | Called by Release. Manual dispatch |
+| `release.yml` | Decisions, 13 packages, six-target registry smoke, dry/real publication | `v0.9.0*` tags, dry release-path PRs and manual runs on `main` |
+| `promote.yml` | Preview, promote npm tags and mark the GitHub release Latest, or restore the root `latest` tag. The standard release path already publishes to `latest`. Promotion remains for a later tag move or a rollback | Manual runs |
 | `setup-agent-smoke.yml` | Setup with controlled fake agents | Manual |
 
 Docs-only PRs run two small jobs: change detection (which also lints any changed
@@ -55,7 +56,7 @@ advisory on pushes/tags/manual runs, with no flake retry.
 
 ## Hook timing
 
-Local runs and release gates require p95 <=17 ms, or <=3 ms above a bare process.
+Local runs and release gates require p95 <=17 ms, or <=8 ms above a bare process.
 Ordinary CI reports shim/bare p50, p95 and max, plus the strict verdict. Its
 current per-OS p50-overhead baseline lives in
 `native/cmd/mex-hook/testdata/timing-baseline.json`; a regression exceeds
@@ -76,38 +77,56 @@ design. Neither this cost nor strict timing failures qualify for a retry.
 ## Release path
 
 PR rehearsals skip the expensive gates, prove that absent same-commit evidence
-refuses a real release, and say so in the summary. They build and smoke all 12
+refuses a real release, and say so in the summary. They build and smoke all 13
 packages, run `npm publish --dry-run` in order, then print the GitHub release
-command. No credentials or environment approval are needed.
+command. No credentials or environment approval are needed. A rehearsal also
+looks up every package name with an anonymous request. A missing name, or a
+lookup that does not succeed, is a warning in the summary. The rehearsal
+continues.
 
-The graph checks are not release-gate rows. Graph-04 measured accuracy and the
-call graph, and the suite checks that an overlay matches a fresh build. A
-strict Windows timing failure can still block a real release. A rehearsal cannot certify
-those gates. For a real release:
+The final profile requires six gates, including compiler call graph and overlay
+replay. A strict Windows timing failure can still block a real release. Pull
+request rehearsals skip those gates. A manual rehearsal with `require_gates`
+true runs those gates on the same commit.
 
-1. Commit matching root/lockfile and 11 platform manifest versions. Push the
-   matching version tag. A mismatch stops immediately. Release calls gates once
-   on that commit; every later job requires the same-commit `release-gates`
-   verdict. The current gate profiles support beta.1, beta.2 and final/rc.
-2. Linux cross-builds the six Go hook binaries. Five native runners build the
-   Rust graph binaries for Linux x64/arm64, macOS x64/arm64 and Windows x64.
+### Real release
+
+1. Commit matching root/lockfile and 12 platform manifest versions. Verify the
+   exact candidate SHA with a gated dry run before pushing the matching version
+   tag. A mismatch stops immediately. A real release also
+   checks that every package name in the plan exists on npm. The plan job
+   selects the approved `RELEASE_NOTES.md` section for that version. Release
+   calls gates once on that commit. Every later job requires the same-commit
+   `release-gates` verdict. The current gate profiles support beta.1, beta.2
+   and final/rc.
+2. Linux cross-builds the six Go hook binaries. Six native runners build the
+   Rust graph binaries for Linux, macOS and Windows, on x64 and Arm64.
    The Linux graph builds use Ubuntu 22.04 for its glibc baseline. CI builds
    the WASI module on Linux and ships it in `mex-agent`. The graph binaries
    use the same release signing policy as the hook. The release job packs
-   12 tarballs and checks their contents, checksums, versions, constraints
-   and 11 exact root optional dependencies. Each smoke runner installs
+   13 tarballs and checks their contents, checksums, versions, constraints
+   and 12 exact root optional dependencies. Each smoke runner installs
    `mex-agent@<version>` from a read-only loopback registry containing the actual
    tarballs. Public npm supplies other dependencies. The smoke checks the
    selected host packages, the hook self-test, `mex --version` and both a
    native and a WASI schema v5 graph build.
-3. A real publish waits for **`npm-publish`** environment approval. Checksum-pinned
-   npm 11.6.1 publishes the hook packages, then the graph packages, then
-   `mex-agent`, with provenance and public access. Beta and rc use `next`. `0.9.0`
-   uses `latest`. Existing versions are skipped on retry; registry/authentication
-   errors fail. Nothing is unpublished. Failed-only reruns reuse the build artifact.
-4. After npm succeeds, another job creates the GitHub pre-release (beta/rc) or
-   release, attaching 12 tarballs and checksums. It requires an existing tag
-   and completes existing assets on retry. Releases per ref queue without cancellation.
+3. The publish job uses the **`npm-publish`** GitHub environment. Before
+   tagging, verify it requires maintainer approval. After authorization, the
+   protected event and SHA check, and bundle verification, the publish job
+   looks up every exact `name@version` with
+   `npm view --json --prefer-online`. It skips a package only when the registry
+   name, version and SHA512 integrity match the local tarball bytes. A mismatch,
+   missing metadata, malformed output or any failure other than a genuine npm
+   E404 stops before the first publish and names the package. Retry with the
+   original artifact. Checksum-pinned npm 11.6.1 then publishes the hook
+   packages, then the graph packages, then `mex-agent`, with provenance and
+   public access. Every release, including beta and rc, uses `latest`.
+   Promotion stays a separate manual path. Nothing is unpublished. Failed-only
+   reruns reuse the build artifact.
+4. After npm succeeds, another job creates the GitHub release marked Latest
+   for every 0.9 version, attaching 13 tarballs and checksums. It requires an
+   existing tag and completes existing assets on retry. Releases per ref queue
+   without cancellation.
 
 Manual inputs default to `dry_run: true`, `require_gates: true`. Only dry runs
 may set `require_gates: false`; real manual runs also need the matching existing
@@ -131,22 +150,34 @@ The Node build already copies the WASI runner into `dist`.
   `mex-agent-hook-darwin-x64`, `mex-agent-hook-darwin-arm64`,
   `mex-agent-hook-windows-x64`, `mex-agent-hook-win32-arm64`; confirm publish rights
   for these and `mex-agent`.
-- Claim the five `mex-agent-graph-*` names in `npm/graph-*/package.json`.
+- Claim the six `mex-agent-graph-*` names in `npm/graph-*/package.json`.
 - Windows x64 uses the registered `mex-agent-hook-windows-x64` name after npm
   rejected `mex-agent-hook-win32-x64` as spam. Its target directory, npm `os`
   constraint and binary name remain `hook-win32-x64`, `win32` and `mex-hook.exe`.
 - Create `npm-publish` with required maintainer reviewers and release-ref restrictions.
-- Configure trusted publishing for all 12 packages in this repository with
+- A new package name has to exist before npm will link a trusted publisher.
+  Publish a placeholder version under the name, then add a trusted publisher for
+  `release.yml` in the `npm-publish` environment. A pull-request rehearsal looks
+  up every package name with an anonymous request and warns with the same
+  instructions. It does not stop the rehearsal. A real release looks up every
+  package name in the plan and lists every missing name before the gates run.
+  Any other registry or network error stops the release and names the package.
+  The same failure warns during a rehearsal and does not stop it.
+- Configure trusted publishing for all 13 packages in this repository with
   `release.yml`, environment `npm-publish`. Alternatively set an authorized
   publishing token as the environment's `NPM_TOKEN` secret (supplied as
-  `NODE_AUTH_TOKEN`). Without it npm uses OIDC. Only publish requests
-  `id-token: write`; only GitHub-release requests `contents: write`.
+  `NODE_AUTH_TOKEN`). Without it npm uses OIDC for publishing.
+  Add a second trusted publisher for `promote.yml` on the same environment
+  for each package. Enable **Allow npm dist-tag** for that connection and
+  leave **Allow npm publish** off. Promotion uses checksum-pinned npm
+  11.21.3 and requests its own OIDC identity. The protected environment
+  also needs to permit the branch used for manual promotion.
   See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) and
   [provenance](https://docs.npmjs.com/generating-provenance-statements/).
-- After all platform versions are published, commit all 11 exact root
+- After all platform versions are published, commit all 12 exact root
   `optionalDependencies` and regenerate/test the lock with npm 10 and 11. Until
   then packing stages them without changing the checkout: npm 10 omits
   unpublished entries, while npm 11 rejects that lock or creates versionless
-  placeholders. Packing always pins all 11 to the packed root's own version.
+  placeholders. Packing always pins all 12 to the packed root's own version.
 
 Keep actual tags, credentials, namespace claims and approval with the owner.

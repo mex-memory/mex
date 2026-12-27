@@ -128,16 +128,18 @@ func compactionPrompts(h *record.Hooks, env Environment, session record.Session,
 	}
 	var ask, failure string
 	var items []keepItem
-	passed := map[string]bool{}
-	for _, row := range rows { // newest first, so a later pass clears a failure
+	var passes []kindPass
+	cleared := map[string]bool{}
+	for _, row := range rows { // newest first, so a later pass clears a failure of the same kind
 		if !recoverySafe(row.Text) {
 			continue
 		}
 		if row.Kind == "command" && row.ExitCode != nil {
-			if *row.ExitCode == 0 {
-				passed[row.Text] = true
-			} else if failure == "" && !passed[row.Text] {
-				failure = row.Text
+			// An exploration command, and a chain whose failing part cannot be
+			// named, leave the line empty so an older failure of a kind that
+			// still stands can be the one named.
+			if line := compactionCommand(session.Checkout, row, cleared, &passes); failure == "" {
+				failure = line
 			}
 			continue
 		}
@@ -180,15 +182,17 @@ func compactionPrompts(h *record.Hooks, env Environment, session record.Session,
 		priority = append(priority, keepItem{"Last failing command", failure, false})
 	}
 	if ask == "" || failure == "" {
-		priority = append(priority, continuityFallback(env.RecordDirectory, session, from, until, ask == "", failure == "")...)
+		priority = append(priority, continuityFallback(env.RecordDirectory, session, from, until, ask == "", failure == "", passes)...)
 	}
 	return append(priority, items...), limited || filter.Partial || err != nil || filterErr != nil
 }
 
 // A completed capture batch may prune the journal before the host compacts.
-// The continuity snapshot already holds the short ask and unresolved failure.
+// The continuity snapshot already holds the short ask and one failure.
 // Only use observations proven to belong to this session and window.
-func continuityFallback(directory string, session record.Session, from, until time.Time, needAsk, needFailure bool) []keepItem {
+// The failure is repeated only when it is a test, a check, a build, or a
+// package script, and the journal has no later success of that same kind.
+func continuityFallback(directory string, session record.Session, from, until time.Time, needAsk, needFailure bool, passes []kindPass) []keepItem {
 	branch := capture.Branch(session.Checkout)
 	if branch == "" {
 		return nil
@@ -206,10 +210,80 @@ func continuityFallback(directory string, session record.Session, from, until ti
 		items = append(items, keepItem{"Last user request (first line)", state.LastAsk, false})
 	}
 	if needFailure && state.LastFailure != nil && inWindow(state.FailureAt) && recoverySafe(state.LastFailure.Command) &&
-		!strings.HasSuffix(state.LastFailure.Command, "…") {
+		!strings.HasSuffix(state.LastFailure.Command, "…") && standingSnapshot(session.Checkout, state.LastFailure, state.FailureAt, passes) {
 		items = append(items, keepItem{"Last failing command", state.LastFailure.Command, false})
 	}
 	return items
+}
+
+// kindPass is one success of a test, a check, a build, or a package script.
+type kindPass struct {
+	at  time.Time
+	key string
+}
+
+// compactionCommand records a success of a kind, or returns the failing part
+// worth repeating when no newer success of that kind was already seen.
+// Rows arrive newest first. The part's text is what can be named; the whole
+// line is not, when a chain hides which part exited.
+func compactionCommand(checkout string, row record.JournalEntry, cleared map[string]bool, passes *[]kindPass) string {
+	exit := 0
+	if row.ExitCode != nil {
+		exit = *row.ExitCode
+	}
+	parts := continuityParts(checkout, row.Text, exit)
+	if exit == 0 {
+		at, err := time.Parse(time.RFC3339Nano, row.TS)
+		for _, part := range parts {
+			if !part.Worth || part.Key == "" {
+				continue
+			}
+			cleared[part.Key] = true
+			if passes != nil && err == nil {
+				*passes = append(*passes, kindPass{at: at, key: part.Key})
+			}
+		}
+		return ""
+	}
+	var line string
+	for _, part := range parts {
+		if !part.Worth || part.Key == "" || cleared[part.Key] {
+			continue
+		}
+		text := strings.TrimSpace(part.Text)
+		if text == "" || !recoverySafe(text) {
+			continue
+		}
+		line = text
+	}
+	return line
+}
+
+// standingSnapshot reports a stored failure that is still worth repeating.
+// A success of the same kind at or after it, still in the journal, clears it.
+func standingSnapshot(checkout string, f *capture.Failure, failureAt string, passes []kindPass) bool {
+	if f == nil || f.Exit == 0 {
+		return false
+	}
+	at, err := time.Parse(time.RFC3339Nano, failureAt)
+	if err != nil {
+		return false
+	}
+	keys := map[string]bool{}
+	for _, part := range continuityParts(checkout, f.Command, f.Exit) {
+		if part.Worth && part.Key != "" {
+			keys[part.Key] = true
+		}
+	}
+	if len(keys) == 0 {
+		return false
+	}
+	for _, pass := range passes {
+		if keys[pass.key] && !pass.at.Before(at) {
+			return false
+		}
+	}
+	return true
 }
 
 func labeledQuote(q record.CompactionQuote) keepItem {

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/adapter"
 	"github.com/mex-memory/mex/native/internal/contract"
@@ -34,6 +35,79 @@ func (Profile) ParseInstructionLoad(nativeEvent string, raw []byte) (adapter.Ins
 		return adapter.InstructionLoad{}, true, err
 	}
 	return adapter.InstructionLoad{Event: contract.Event{Agent: Agent, SessionID: p.SessionID, AgentID: p.AgentID, Cwd: p.Cwd}, Path: absPath(p.Cwd, p.Path)}, true, nil
+}
+
+// Claude Code in VS Code puts one block of its own before the first prompt of
+// a session. The person didn't type it, so it goes before anything matches,
+// ranks or records the prompt. Only one closed block at the very start goes:
+// an unclosed or oversized one leaves the prompt as it came.
+const (
+	hostBlockOpen  = "<browser_instruction>"
+	hostBlockClose = "</browser_instruction>"
+	maxHostBlock   = 16 << 10
+)
+
+func typedPrompt(text string) string {
+	if !strings.HasPrefix(text, hostBlockOpen) {
+		return text
+	}
+	end := strings.Index(text[:min(len(text), maxHostBlock)], hostBlockClose)
+	if end < 0 {
+		return text
+	}
+	return strings.TrimLeft(text[end+len(hostBlockClose):], "\r\n")
+}
+
+// Claude Code writes some prompts itself and sends them like the person's.
+// These are every shape found in real sessions' prompts (hosts 2.1.33x–2.1.34x):
+//   - a background task's result: a <task-notification> block naming the task;
+//   - a message from a subagent (its hand-back) or from another session: an
+//     <agent-message> or <cross-session-message> block. The transcript puts a
+//     header line before it; the hook's prompt (2.1.340) starts at the block;
+//   - a notice that a watched session went idle, saying it is automated;
+//   - the turn that resumes work after a usage limit resets.
+const (
+	taskNotification = "<task-notification>"
+	peerHeader       = "Another Claude session sent a message:"
+	agentMessage     = "<agent-message from="
+	sessionMessage   = "<cross-session-message from="
+	idleNotice       = "[Cross-session idle notice] "
+	idleAutomated    = "This is an automated notice"
+	limitResumeStart = "Your "
+	limitResume      = " usage limit has reset. Continue the task you were working on when the limit was reached"
+	hostHead         = 512
+)
+
+// hostNotification reports a prompt Claude Code wrote, not the person. It is
+// the host's or an agent's text, so it is never "what the person said", a
+// control, or a prompt moment. Only the start of the prompt is read: a
+// person who quotes one of these mid-prompt is still the person speaking.
+func hostNotification(text string) bool {
+	text = strings.TrimLeft(text, " \t\r\n")
+	head := text[:min(len(text), hostHead)]
+	switch {
+	case strings.HasPrefix(head, taskNotification):
+		return strings.Contains(head, "<task-id>")
+	case strings.HasPrefix(head, peerHeader):
+		rest := strings.TrimLeft(head[len(peerHeader):], " \t\r\n")
+		return strings.HasPrefix(rest, agentMessage) || strings.HasPrefix(rest, sessionMessage)
+	case strings.HasPrefix(head, agentMessage) || strings.HasPrefix(head, sessionMessage):
+		// Without the header, the tag must stand alone on the first line, as
+		// the host writes it: a person's prompt that starts with the tag and
+		// goes on is still the person's.
+		line, _, ok := strings.Cut(head, "\n")
+		return ok && strings.HasSuffix(strings.TrimRight(line, " \t\r"), `">`)
+	case strings.HasPrefix(head, idleNotice):
+		return strings.Contains(head, idleAutomated)
+	case strings.HasPrefix(head, limitResumeStart):
+		// The plan's name sits between the two parts, on the first line.
+		line := head[:min(len(head), 160)]
+		if end := strings.IndexByte(line, '\n'); end >= 0 {
+			line = line[:end]
+		}
+		return strings.Contains(line, limitResume)
+	}
+	return false
 }
 
 var caps = adapter.Capabilities{
@@ -92,6 +166,7 @@ type payload struct {
 	ToolUseID      string          `json:"tool_use_id"`
 	ToolInput      json.RawMessage `json:"tool_input"`
 	ToolResponse   json.RawMessage `json:"tool_response"`
+	DurationMS     int64           `json:"duration_ms"`
 	Error          string          `json:"error"`
 	IsInterrupt    bool            `json:"is_interrupt"`
 	CompactSummary string          `json:"compact_summary"`
@@ -103,6 +178,9 @@ type batchCall struct {
 	ToolName     string          `json:"tool_name"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolResponse json.RawMessage `json:"tool_response"`
+	// ToolUseID is the same id PostToolUse sends for this call. The batch
+	// otherwise could not be told from another call in the same turn.
+	ToolUseID string `json:"tool_use_id"`
 }
 
 func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
@@ -133,7 +211,7 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 		ev.Source = p.Source
 	case contract.Prompt:
 		// Claude Code doesn't say whether a prompt was typed or pasted.
-		ev.Prompt = &contract.PromptIn{Text: p.Prompt, Typed: true}
+		ev.Prompt = &contract.PromptIn{Text: typedPrompt(p.Prompt), Typed: !hostNotification(p.Prompt)}
 	case contract.PreTool:
 		t := parseTool(p.ToolName, p.ToolInput, p.Cwd)
 		ev.Tool = &t
@@ -150,11 +228,16 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 		ev.Batch = make([]contract.Tool, 0, len(p.ToolCalls))
 		for _, c := range p.ToolCalls {
 			t := parseTool(c.ToolName, c.ToolInput, p.Cwd)
-			t.Output = &contract.ToolOutput{Text: responseText(c.ToolResponse), OK: true}
+			t.UseID = c.ToolUseID
+			t.Output = &contract.ToolOutput{Text: responseText(c.ToolResponse), OK: true,
+				Background: t.Name == contract.ToolShell && backgrounded(c.ToolInput, c.ToolResponse)}
 			ev.Batch = append(ev.Batch, t)
 		}
 	}
 	if ev.Tool != nil {
+		if ev.Tool.Name == contract.ToolShell && ev.Tool.Output != nil && p.DurationMS > 0 && p.DurationMS <= int64(24*time.Hour/time.Millisecond) {
+			ev.Tool.Output.Duration = time.Duration(p.DurationMS) * time.Millisecond
+		}
 		ev.Tool.UseID = p.ToolUseID
 	}
 	return ev, nil
@@ -312,8 +395,19 @@ func (pr Profile) Render(ev contract.Event, r contract.Reply) ([]byte, []string)
 			spec.PermissionDecision = "deny"
 			spec.PermissionDecisionReason = r.Reason
 		case ev.Kind == contract.Stop:
-			out.Decision = "block"
-			out.Reason = r.Reason
+			// decision "block" is a blocking error: the person sees a
+			// stop-hook problem. One more instruction before the turn ends
+			// is non-error feedback, so the reason goes to additionalContext.
+			if r.Reason != "" {
+				// The person sees this reason as "Stop hook says": its marker
+				// names what it is.
+				marked := contract.MarkAs("send-back", r.Reason)
+				if spec.AdditionalContext != "" {
+					spec.AdditionalContext += "\n\n" + marked
+				} else {
+					spec.AdditionalContext = marked
+				}
+			}
 		}
 	}
 

@@ -8,7 +8,7 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
-import { projectIdentity } from "../record/project.js";
+import { projectIdentity, UnresolvedProject } from "../record/project.js";
 
 /** Sheet 59's question, unchanged. */
 export const FOLDER_QUESTION = [
@@ -25,7 +25,9 @@ export interface FolderTurnOn { projectId: string; checkout: CheckoutRow; regist
 export function turnOnFolder(writer: RecordWriter, root: string): FolderTurnOn {
   const existing = writer.db.prepare("SELECT * FROM checkouts WHERE path=?").get(root) as unknown as CheckoutRow | undefined;
   if (existing && !existing.provisional) return { projectId: existing.project_id, checkout: existing, registered: false };
-  const project = writer.register(projectIdentity(root));
+  const identity = projectIdentity(root);
+  if (identity.kind === "unknown") throw new UnresolvedProject(identity, "turn it on");
+  const project = writer.register(identity);
   return { projectId: project.id, checkout: writer.db.prepare("SELECT * FROM checkouts WHERE path=?").get(root) as unknown as CheckoutRow, registered: true };
 }
 
@@ -68,10 +70,12 @@ export function journaledMarkers(reader: { all<T>(sql: string, ...values: (strin
 }
 
 /** Remove markers MEX wrote and still match, and the `.mex` folder MEX made if it is empty. */
-export function restoreFolderMarkers(writer: RecordWriter): { restored: string[]; conflicts: string[] } {
+export function restoreFolderMarkers(writer: RecordWriter, within?: (path: string) => boolean): { restored: string[]; conflicts: string[] } {
   const result = { restored: [] as string[], conflicts: [] as string[] };
   const rows = writer.db.prepare("SELECT id,path,old_value,new_value FROM installs WHERE key=? ORDER BY id DESC LIMIT 4096").all(MARKER_JOURNAL_KEY) as Array<{ id: number; path: string; old_value: string; new_value: string }>;
   for (const row of rows) {
+    // Removing one repo restores only the files inside its checkouts.
+    if (within && !within(row.path)) continue;
     try {
       let current: string | undefined;
       try { current = readFileSync(row.path, "utf8"); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }

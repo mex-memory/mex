@@ -31,6 +31,8 @@ export default defineConfig({
       "scripts/benchmark-telemetry.test.js",
       // Gate harness tests use node:test and run separately via gates:test.
       "scripts/gates/test/**",
+      // Replay fixture repos hold their own node:test files as subject code.
+      "scripts/gates/replay-corpus/**",
       "scripts/ci/*.test.mjs",
       "scripts/release/*.test.mjs",
       // These run through node:test in the package CI job and Windows workflow.

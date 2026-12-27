@@ -5,8 +5,9 @@ import { knowledgeProject } from "../knowledge/context.js";
 import { CEILING_WAIT, recordedModelSpend } from "../model-runner/consent.js";
 import type { ModelSetup } from "../model-runner/index.js";
 import { agentName, detectAgents, modelAgent, runnableAgents, type AgentStatus, type RunnableAgent } from "../model-runner/agents.js";
-import { ensureBackground, markPending, queueJob } from "../record/background.js";
-import { openHooksReadOnly, openRecord, openRecordReadOnly, type CheckoutRow, type RecordReader } from "../record/index.js";
+import { ensureBackground, markPending } from "../record/background.js";
+import { deferredHarvest, preferredFolders } from "./offer-plan.js";
+import { openRecord, openRecordReadOnly, recordLocation, type CheckoutRow, type RecordReader } from "../record/index.js";
 import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
@@ -18,18 +19,23 @@ import { screenMode } from "../repo-start/screen.js";
 import { startSpinner, type Spinner } from "../repo-start/spinner.js";
 import { TerminalBlock } from "../repo-start/select.js";
 import { basename } from "node:path";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
-import { PinnedTree, readRemote, repoPath, revision, type RemoteRead } from "./git.js";
+import { command, GIT_METADATA_MS, PinnedTree, readRemote, revision, type RemoteRead } from "./git.js";
 import { hosts } from "./hosts.js";
-import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
+import { LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
-import { censusLine, censusPhrase, DEFAULT_HARVEST_BUDGET, emptyCensus, estimateCensus } from "./harvest/estimate.js";
+import { censusLine, censusPhrase, estimateCensus } from "./harvest/estimate.js";
 import { procedureEstimate } from "./procedures.js";
 import { leftOutLines, mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
-import { harvestClient, savedCursor } from "./pipeline.js";
+import { harvestClient } from "./pipeline.js";
+import { savedCursor } from "./harvest/cursor.js";
+import { knownHotPaths } from "./coverage.js";
+import { dismissLearning, learningDismissed, queueLearning, saveLearningAgent } from "./queue.js";
 import { saveScreenRead } from "./screen-read.js";
+import { newestRecentPulls, recentInput, recentReservation } from "./recent-decisions.js";
 import { reviewReadNotice, startReviewRead, type ReviewProgress, type ReviewResult, type ReviewRun, type ReviewSnapshot } from "./review-read.js";
 
 /** Shown when the offer cannot become a plan and the failure is not a source error. */
@@ -145,21 +151,19 @@ export function chooseAgent(project: string): "claude" | "codex" | undefined {
 function saveAgent(agent: AgentStatus, scope: string): void {
   const writer = openRecord();
   try {
-    writer.db.prepare(`INSERT INTO settings(scope,key,value) VALUES(?,'learning.agent',?)
-      ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`).run(scope, agent.id);
+    saveLearningAgent(writer.db, scope, agent.id);
   } finally { writer.close(); }
 }
 
 /** Remembered per project so a later bare `mex` does not offer deep analysis again. */
-const SKIP_KEY = "learning.deep.skipped";
 const SKIPPED_LINE = "Deep analysis skipped · nothing spent · `mex learn` starts it any time";
 const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time";
 const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
 const NOT_STARTED = "Deep analysis not started · `mex learn` starts it any time";
 
-/** Agents with a model runner that this beta does not offer for deep analysis. */
+/** Agents with a model runner that this version does not offer for deep analysis. */
 const LATER_AGENTS = ["cursor", "antigravity", "gemini", "copilot", "opencode", "kiro", "devin"] as const;
-export const COMING_SOON = "Deep analysis with more agents comes in MEX 0.9.0.";
+export const COMING_SOON = "Deep analysis runs with Claude Code and Codex.";
 
 export function comingSoonAgent(id: string): boolean {
   return (LATER_AGENTS as readonly string[]).includes(id);
@@ -275,7 +279,7 @@ function analysisChoice(answer: AnalysisAnswer): AnalysisChoice {
 
 /** A missing or unreadable setting is not a skip, so the offer shows. */
 function savedSkip(reader: RecordReader, project: string): boolean {
-  try { return reader.setting(project, SKIP_KEY) !== undefined; }
+  try { return learningDismissed(reader, project); }
   catch { return false; }
 }
 
@@ -284,8 +288,7 @@ function saveSkip(project: string): boolean {
   try {
     const writer = openRecord();
     try {
-      writer.db.prepare(`INSERT INTO settings(scope,key,value) VALUES(?,?,?)
-        ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`).run(project, SKIP_KEY, new Date().toISOString());
+      dismissLearning(writer, project);
       return true;
     } finally { writer.close(); }
   } catch { return false; }
@@ -319,17 +322,6 @@ export function setAnalysisAgent(value: string, projectPath?: string): string {
   }
   saveAgent(agent, project?.projectId ?? "global");
   return agent.name;
-}
-
-function preferredFolders(project: string, checkout: string): string[] {
-  const hooks = openHooksReadOnly();
-  try {
-    const touched = hooks?.all<{ path: string }>(`SELECT path FROM epoch_files WHERE project_id=? AND checkout=?
-      GROUP BY path ORDER BY count(*) DESC,path LIMIT 24`, project, checkout) ?? [];
-    const folders = touched.map(row => row.path.split("/").slice(0, -1).slice(0, 2).join("/")).filter(repoPath);
-    return [...new Set(folders)].slice(0, 12);
-  } catch { return []; }
-  finally { hooks?.close(); }
 }
 
 /** Refresh usage windows so the offer can say when the agent's window needs to reset. */
@@ -394,7 +386,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !options.confirm && !options.read && !options.dryRun) return;
     const agents = detectAgents();
     if (options.agent && comingSoonAgent(options.agent)) { write(COMING_SOON); return; }
-    // Gemini CLI and Copilot CLI have runners, but this beta offers only Claude Code and Codex.
+    // Gemini CLI and Copilot CLI have runners, but this version offers only Claude Code and Codex.
     const available = runnableAgents(agents).filter(status => status.id === "claude-code" || status.id === "codex");
     const preferred = options.agent ?? configuredAgent(reader, projectId);
     let selected = available.find(status => status.id === preferred) ?? available[0];
@@ -417,6 +409,17 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     let agent: LearningPlan["agent"] = selected?.id === "claude-code" ? "claude-code" : "codex";
     const head = await revision(root);
     if (!head) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
+    // A live window can be stamped before setup finishes. A frozen window predates the process's real start.
+    const until = Date.parse(window.until);
+    if (until < performance.timeOrigin) {
+      const date = await command(root, "git", ["show", "-s", "--format=%cI", head, "--"], undefined, 64 << 10, GIT_METADATA_MS);
+      const committed = Date.parse(date?.trim() ?? "");
+      if (!Number.isFinite(committed)) { write("Deep analysis later: Git couldn't read the current commit date."); return; }
+      if (committed > until) {
+        write("Deep analysis later: the current Git commit is newer than the learning window. Use a checkout from within the window.");
+        return;
+      }
+    }
     const tree = await PinnedTree.open(root, head);
     if (!tree) { write("Deep analysis later: Git couldn't list the files in the current revision."); return; }
     const github = repo.host === "github.com";
@@ -470,6 +473,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     let access: Awaited<ReturnType<typeof hosts[typeof repo.host]["access"]>> | undefined;
     let harvest: Awaited<ReturnType<typeof previewHarvest>> | undefined;
     let snapshot: ReviewSnapshot | undefined;
+    let preview: HarvestCapture | undefined;
     let deferred = false;
     try {
       const follow = (run: ReviewRun) => waitForReview(run, progress => {
@@ -510,7 +514,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       }
       // GitLab review mining comes in 0.9.1; its repos still learn from local history and contributor docs.
       const issues = reader.setting(projectId, "learning.deep.issues") === "true";
-      const cursor = savedCursor(reader, projectId);
+      const cursor = savedCursor(reader, projectId, access.source);
       const capture: HarvestCapture = { at: "", done: false, candidates: [], cursor: { sources: {} }, gaps: [],
         descriptions: { decisions: 0, plain: 0 }, ...(snapshot ? { reviewFill: [] } : {}) };
       // GitHub quotes the review text here. The job fills in code and reviewer familiarity from the saved rows.
@@ -520,7 +524,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       if (sourceClient && !deferred) sourceClient.signal = signal;
       const harvestDeps = { client: sourceClient && !deferred ? harvestClient(sourceClient, access.source) : undefined, tree,
         signal, onProgress: github ? undefined : showProgress, censusOnly: github,
-        ...(snapshot ? { reviewItems: snapshot.items, savedChange: (key: string) => snapshot?.rows.get(key) } : {}) };
+        ...(snapshot ? { reviewItems: snapshot.items, recentHeaders: snapshot.recentHeaders, savedChange: (key: string) => snapshot?.rows.get(key) } : {}) };
       // The read has stopped moving. Counting local fixes is the gap before the offer, and part of that
       // count does not yield. A colour screen keeps one spinner line moving from a child process.
       // A plain screen prints the same words once: it never redraws.
@@ -532,13 +536,14 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
           await delay(0);
         } else screen(COUNTING_LINE);
       }
-      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues }, harvestDeps, cursor);
+      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true, budget: "unlimited" }, harvestDeps, cursor);
       if (!deferred) await endCounting();
       if (deferred) {
-        // The offer shows the fixed budget. The forecast and the empty tree scan are thrown away.
-        harvest = { ...scanned, census: emptyCensus(), estimate: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) };
+        harvest = deferredHarvest(scanned);
       } else {
-        harvest = await previewHarvest(scanned, harvestDeps, cursor, capture);
+        const knownPaths = await knownHotPaths(tree, scanned.inventory.hotPaths, recordLocation({ create: false }).home, projectId);
+        harvest = await previewHarvest(scanned, { ...harvestDeps, knownPaths }, cursor, capture);
+        preview = capture;
         if (capture.at && (!github || snapshot)) {
           kept = capture;
           keptReviewAt = snapshot?.checkedAt;
@@ -569,12 +574,29 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // `harvest` is reassigned when the runner changes. Closures keep a binding that stays defined.
     let current = harvest;
     const census = current.census!;
-    // Reprice the preview when the user chooses a different runner.
+    // A recent decision can be the only work, even with no ordinary review
+    // or document batches. Use the same evidence and reservation as previewHarvest.
+    const cursor = preview?.cursor;
+    const pullsRead = cursor?.recentPulls ?? [];
+    const prompt = preview && current.recentDecisions && recentInput(pullsRead, preview.candidates, current.until, true, true, true).prompt;
+    const reserveRecent = current.recentDecisions && (prompt || cursor?.recentRefs?.length || cursor?.recentLocal?.length);
+    // A saved coordinate can require a reread before we have a prompt. Skip
+    // expired or already loaded PRs. Contributor docs alone only supply context.
+    const pendingDecision = () => {
+      if (!reserveRecent) return false;
+      const since = reviewWindow(new Date(current.until)).since;
+      if (cursor?.recentLocal?.some(ref => ref.source !== "doc" && ref.point.at >= since && ref.point.at < current.until)) return true;
+      const seen = new Set(pullsRead.map(pull => pull.point.id));
+      return newestRecentPulls([...pullsRead, ...(cursor?.recentRefs ?? [])], current.until)
+        .some(pull => !pull.reverted && !seen.has(pull.point.id));
+    };
+    // Changing agents reprices the same work without changing coverage.
     const inventoryFor = (chosen: LearningPlan["agent"]) => {
-      const { total: estimate, ceiling } = deferred
-        ? { total: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) }
-        : estimateCensus(census, chosen);
-      return { ...current, agent: chosen, estimate, ceiling };
+      if (deferred) return deferredHarvest(current, chosen);
+      const { total, ceiling } = estimateCensus(census, chosen);
+      const recent = reserveRecent
+        ? recentReservation(chosen, prompt || undefined) : { estimate: 0, ceiling: 0 };
+      return { ...current, agent: chosen, estimate: total + recent.estimate, ceiling: ceiling + recent.ceiling };
     };
     const pulls = snapshot?.listed ?? current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
     const closedIssues = current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? band.count : 0), 0);
@@ -582,18 +604,15 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const fixes = local.revert.length + local.cause.length;
     const docs = local.adr.length + local.doc.length;
     const procedures = reader.setting(projectId, "learning.procedures") === "true";
-    const hasSources = deferred || census.triageBatches > 0 || census.docBatches > 0 || procedures;
+    const hasSources = deferred || census.triageBatches > 0 || census.docBatches > 0 || procedures || !!prompt || pendingDecision();
     const forecast = () => {
       const extra = procedures ? procedureEstimate(agent) : 0;
       return {
         estimate: hasSources ? Math.max(1, current.estimate + extra) : 0,
-        ceiling: hasSources ? Math.max(1, current.ceiling + quoteCeiling(extra)) : 0,
         gaps: deferred ? [] : mergeGapLines(current.gaps).map(gap => gap.slice(0, 180)).slice(0, 12),
       };
     };
-    let { estimate, ceiling, gaps } = forecast();
-    // Dry-run is the explicit preview, so it still prints the estimate. The offer and the no-sources note do not.
-    const estimateLine = `Estimate ${count(estimate)} tokens · ceiling ${count(ceiling)} tokens.`;
+    let { estimate, gaps } = forecast();
     const quote = [censusLine(census)];
     const gitlabUnread = repo.host === "gitlab.com" && !snapshot;
     const gitlabNote = "GitLab merge requests aren't read in this version.";
@@ -614,16 +633,16 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // The same counts on the dry run, the offer and the no-sources note.
     const readLine = snapshot && `Read ${counted(seenPulls, "pull request", "pull requests")}${upstream ? ` in the parent repo, ${upstream},` : ""} with comments or descriptions from people${omitted ? `; ${count(omitted)} more had only bot comments or nothing to read` : ""}.`;
     if (options.dryRun) {
-      if (procedures) quote.push("Includes an estimate for up to five cheap procedure calls within the 3% automatic allowance.");
+      if (procedures) quote.push("A full run can also check up to five procedures within your automatic allowance.");
       write(snapshot || current.inventory.bands.length
-        ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
-        : "Deep analysis dry run. Read local Git history. Spent no tokens.");
-      if (!selected && hasSources) write("The estimate assumes Codex because no supported model runner is installed.");
+        ? "Deep analysis dry run. Read review history and local Git history. No model calls were made."
+        : "Deep analysis dry run. Read local Git history. No model calls were made.");
+      if (!selected && hasSources) write("Install Codex or Claude Code to start analysis.");
       // The same count the offer screen shows, so a dry run says how far the read got and what it skipped.
       const reached = readLine ? [readLine] : seenPulls > 0 || botPulls > 0
         ? [`Read ${seenPulls < pulls ? "the newest " : ""}${counted(seenPulls, "pull request", "pull requests")}${botPulls ? ` and skipped ${counted(botPulls, "pull request", "pull requests")} opened by bots` : ""}.`]
         : [];
-      for (const line of [quote[0]!, estimateLine, ...quote.slice(1), ...sources, ...reached, ...leftOutLines(current.gaps, dimLabel)]) write(line);
+      for (const line of [...quote, ...sources, ...reached, ...leftOutLines(current.gaps, dimLabel)]) write(line);
       return;
     }
     if (!hasSources) {
@@ -653,20 +672,17 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       if (id === agent) return;
       agent = id;
       current = inventoryFor(agent);
-      ({ estimate, ceiling, gaps } = forecast());
+      ({ estimate, gaps } = forecast());
     };
     const detailRows = (): ReadonlyArray<readonly [string, string]> => {
       const caveat = partialReadLine(seenPulls, found, weekly);
       const reads = deferred ? "review history from the last 18 months, finishing the read first"
         : caveat ?? `${(found ? [`${counted(found, "pull request", "pull requests")} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`;
-      const minutes = estimateMinutes(estimate);
-      const duration = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
       return [
         ["What it reads", reads],
         ...(deferred ? [] : [["What it found", censusPhrase(census)] as const]),
         ["Agent", `${agentName(agent)} · ${planCost(agent === "codex" ? "codex" : "claude")}`],
-        ["Time", deferred ? "in the background, once the read is done" : `about ${duration} (estimated) · in the background`],
-        ["Rules", "each is checked against the code, then goes live in your sessions as a trial · ones agents keep ignoring are dropped · nothing is shared"],
+        ["Rules", "each is checked against the code, then goes live in your sessions · rules your agents keep ignoring are dropped · nothing is shared"],
         ["Stop it", "`mex cancel` at any time"],
       ];
     };
@@ -712,8 +728,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (deferred && reviewRun) pendingReview = { ...reviewRun.progress };
     reviewRun?.stop();
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
-      setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: options.weekly !== false,
-      gaps, estimate, ceiling, harvest: current,
+      setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: weekly,
+      gaps, estimate, ceiling: "unlimited", harvest: current,
       ...(github ? { reviewRead: true } : {}),
       ...(procedures ? { procedures: true } : {}) });
   } catch (error) {
@@ -738,23 +754,18 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (current?.path !== root || current.project_id !== projectId || !checkoutOn(current) || !automaticWorkEnabled(writer, projectId)) {
       write("Deep analysis later: MEX is off here or the checkout registration changed."); return;
     }
-    const queued = queueJob(writer, {
-      kind: LEARN_KIND, projectId, params: plan, tokensEstimate: plan.estimate,
-      seed(db, job) {
+    const queued = queueLearning(writer, projectId, plan, (db, id, createdAt) => {
         if (pendingReview) {
           db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)")
-            .run(projectId, activityKey(job.id), JSON.stringify(reviewActivity(plan.agent, job.created_at, pendingReview)));
+            .run(projectId, activityKey(id), JSON.stringify(reviewActivity(plan.agent, createdAt, pendingReview)));
         }
         if (!kept?.at) return;
-        saveScreenRead(db, projectId, job.id, {
+        saveScreenRead(db, projectId, id, {
           version: 1, at: kept.at, head: plan.head, origin: plan.origin, since: plan.since, until: plan.until,
           done: kept.done, gaps: kept.gaps, descriptions: kept.descriptions, cursor: kept.cursor,
           ...(keptReviewAt !== undefined ? { review: { checkedAt: keptReviewAt, groups: kept.reviewFill?.length ?? 0 } } : {}),
         }, kept.candidates, kept.reviewFill);
-      },
     });
-    // Starting is the decision, so a saved skip must not hide the job on the next mex.
-    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(projectId, SKIP_KEY);
     const started = ensureBackground({ home: writer.location.home });
     write(queued.existing ? "Deep analysis is already queued or running. See `mex jobs`."
       : `Deep analysis: ${!started.started && started.reason === "disabled" ? "queued · run `mex jobs run` to continue" : `started with ${agentName(plan.agent)} · in the background`}`);
@@ -770,6 +781,9 @@ async function raiseCeiling(root: string, project: string, write: Print,
     write("There's no learning job waiting for a higher ceiling here."); return;
   }
   const plan = Plan.parse(JSON.parse(job.params));
+  if (plan.ceiling === "unlimited") {
+    write("This analysis has no preset limit to raise."); return;
+  }
   const writer = openRecord();
   let spent: number;
   try { spent = recordedModelSpend(writer, job.id); } finally { writer.close(); }
@@ -780,8 +794,8 @@ async function raiseCeiling(root: string, project: string, write: Print,
     ? quoteCeiling(Math.ceil(harvestCeiling / 1.5) + (plan.procedures ? procedureEstimate(plan.agent) : 0))
     : quoteCeiling(plan.estimate);
   const ceiling = Math.max(spent, plan.ceiling) + increment;
-  const lines = [`Raise the learning ceiling from ${count(plan.ceiling)} to ${count(ceiling)} tokens?`,
-    `This job has already used or reserved ${count(spent)} tokens. It will continue from its saved batch.`];
+  const lines = [`Allow Deep analysis to use more of your ${agentName(plan.agent)} plan?`,
+    "This adds another allowance the size of the original run and resumes from the saved batch."];
   // Tests pass approve so this never reads the terminal. Enter here resumes paid work.
   if (!(approve ? await approve(lines, []) : await askEnter(lines, [], write))) return;
   await import("./job.js");
@@ -811,7 +825,7 @@ export async function runLearnCommand(options: {
     if (!reader?.get("SELECT 1 FROM checkouts WHERE path=? AND project_id=?", project.root, project.projectId)) throw new Error("Run `mex` here to register this repo first.");
   } finally { reader?.close(); }
   if (options.raiseCeiling) {
-    if (options.dryRun || options.sessions !== undefined || options.weekly === false || options.agent) throw new Error("Use --raise-ceiling by itself to approve a higher token ceiling for the waiting job.");
+    if (options.dryRun || options.sessions !== undefined || options.weekly === false || options.agent) throw new Error("Use --raise-ceiling by itself to approve a higher limit for the waiting job.");
     if (!interactive && !options.approveCeiling) { console.log("Run `mex learn --raise-ceiling` in a terminal to review and approve a new limit."); return; }
     await raiseCeiling(project.root, project.projectId, console.log, options.approveCeiling);
   } else {

@@ -1,8 +1,23 @@
 import { beforeEach, afterEach, expect, it, vi } from "vitest";
 const fake = vi.hoisted(() => ({ calls: [] as Array<{ executable: string; args: string[]; env: NodeJS.ProcessEnv }>, replies: [] as Array<string | Error> }));
-vi.mock("node:child_process", () => ({ execFile: (executable: string, args: string[], options: { env: NodeJS.ProcessEnv }, done: (error: Error | null, stdout: string) => void) => {
-  fake.calls.push({ executable, args, env: options.env }); const reply = fake.replies.shift(); done(reply instanceof Error ? reply : null, typeof reply === "string" ? reply : "");
-} }));
+vi.mock("node:child_process", () => {
+  const take = (executable: string, args: string[], env: NodeJS.ProcessEnv | undefined) => {
+    fake.calls.push({ executable, args, env: env ?? {} });
+    return fake.replies.shift();
+  };
+  return {
+    execFile: (executable: string, args: string[], options: { env?: NodeJS.ProcessEnv }, done: (error: Error | null, stdout: string) => void) => {
+      const reply = take(executable, args, options.env);
+      done(reply instanceof Error ? reply : null, typeof reply === "string" ? reply : "");
+    },
+    // The remote read goes through the shared git runner, which uses the synchronous call.
+    execFileSync: (executable: string, args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+      const reply = take(executable, args, options?.env);
+      if (reply instanceof Error) throw reply;
+      return typeof reply === "string" ? reply : "";
+    },
+  };
+});
 import { repositoryPolicy } from "../repository.js";
 beforeEach(() => { fake.calls = []; fake.replies = []; });
 afterEach(() => vi.unstubAllEnvs());

@@ -7,6 +7,9 @@ import { openRecordReadOnly } from "../record/index.js";
 import { latestBuildUsage } from "../record/build-usage.js";
 import { readGraphState } from "./jobs.js";
 import { graphEngineStatusLabel } from "./engine-languages.js";
+import { readStoredGraphCoverage } from "./coverage.js";
+import { uncoveredCodeMapSentence } from "./coverage-line.js";
+
 /** Graph health and freshness. Reads only, apart from collecting unreferenced graph files. */
 export async function runGraphStatus(options: GraphCommandOptions = {}): Promise<void> {
   const rootDir = options.root ?? process.cwd();
@@ -19,6 +22,12 @@ export async function runGraphStatus(options: GraphCommandOptions = {}): Promise
   if (options.json) console.log(JSON.stringify({ ...status, stores, ...(usage ? { usage } : {}), ...(warm ? { warm } : {}) }, null, 2));
   else {
     printStatus(status);
+    // Stored counts only. Verifying them would stat every directory on a read.
+    if (status.status === "fresh" && status.inspected !== false) {
+      const coverage = await readStoredGraphCoverage(rootDir, false);
+      const sentence = uncoveredCodeMapSentence(status.parseHealth.total, coverage?.histogram);
+      if (sentence) console.log(sentence);
+    }
     if (warm?.warm === "off") {
       console.log(`WARNING GRAPH_WARM_PATH_OFF: on ${warm.checkedAt.slice(0, 10)} a full rebuild differed from the graph in ${warm.differing?.length ?? 0} file(s); edits refresh cold until a weekly check matches.`);
     } else if (warm) console.log(`Full-rebuild check: matched on ${warm.checkedAt.slice(0, 10)}`);
@@ -57,7 +66,8 @@ function printStores(stores: ReturnType<typeof whatMexStores>, current: string):
 }
 
 function printStatus(status: GraphStatus): void {
-  const repoUnavailable = status.diagnostics.some(diagnostic => diagnostic.code === "GRAPH_REPO_STATE_UNAVAILABLE");
+  const pathTooLong = status.diagnostics.some(diagnostic => diagnostic.code === "GRAPH_REPO_PATH_TOO_LONG");
+  const repoUnavailable = pathTooLong || status.diagnostics.some(diagnostic => diagnostic.code === "GRAPH_REPO_STATE_UNAVAILABLE");
   const branch = status.currentRepo.branch ?? "detached/no branch";
   const head = status.currentRepo.head?.slice(0, 12) ?? "no HEAD";
   const changes = status.changes;
@@ -66,7 +76,8 @@ function printStatus(status: GraphStatus): void {
   if (engine) console.log(`Graph engine: ${engine}`);
   console.log(repoUnavailable ? "Repository: Git state unavailable"
     : `Repository: ${branch} @ ${head}${status.currentRepo.dirty ? " (dirty)" : ""}`);
-  if (status.inspected === false) {
+  // A path git refused was not inspected. A zero change count would look like an empty repository.
+  if (status.inspected === false || pathTooLong) {
     console.log("Last successful index: not inspected");
     console.log("Sources: not inspected");
     console.log("Parse health: not inspected");

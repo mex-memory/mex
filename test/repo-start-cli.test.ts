@@ -6,6 +6,8 @@ import { join, resolve } from "node:path";
 import { realPath } from "../src/record/project.js";
 import { KILL_AT_VARIABLE, KILL_POINTS } from "../src/repo-start/command.js";
 import { AGENT_VARIABLES } from "../src/repo-start/caller.js";
+import { note } from "../src/knowledge/store.js";
+import { openRecord } from "../src/record/index.js";
 
 const cli = resolve("dist/cli.js"), temps: string[] = [];
 afterEach(() => { for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -79,6 +81,8 @@ describe("bare mex in a repository", () => {
 
   it("gives agent callers the short next step", () => {
     const f = fixture();
+    // The dashboard is the default; this checks terminal setup, the saved ui=terminal choice.
+    expect(f.run(["config", "set", "ui", "terminal"]).status).toBe(0);
     const result = f.run([], { env: { CLAUDECODE: "1" } });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Saved notes reach new sessions; mex note "<fact>" adds one.');
@@ -113,7 +117,9 @@ describe("bare mex in a repository", () => {
     expect(setup).toMatchObject({ version: 1, caller: "script", exclude: { file: f.exclude, block: true } });
     expect(Number.isInteger(setup.ms)).toBe(true);
 
-    // `mex setup` is an alias; a second run journals nothing new.
+    // `mex setup` is an alias; a second run journals nothing new. An agent gets the dashboard
+    // unless terminal setup is the saved choice.
+    expect(f.run(["config", "set", "ui", "terminal"]).status).toBe(0);
     const again = f.run(["setup"], { env: { CLAUDECODE: "1" } });
     expect(again.status, again.stderr).toBe(0);
     expect(again.stdout.split("\n")[0]).toBe("MEX - repo");
@@ -287,6 +293,7 @@ describe("bare mex in a repository", () => {
     expect(folder.status).toBe(0);
     // Shown as the folder is spelled on disk, even where MEX compares paths lowercased (Windows).
     expect(folder.stdout).toBe(`${realpathSync.native(plain)} isn't a git repo, so MEX didn't turn it on. To turn it on for this folder, run: mex --folder\n`);
+    expect(folder.stdout).not.toContain("Git didn't answer");
     expect(existsSync(join(f.home, "record.db"))).toBe(false);
     expect(existsSync(join(plain, ".mex"))).toBe(false);
   });
@@ -319,28 +326,23 @@ describe("bare mex in a repository", () => {
     expect(existsSync(join(plain, ".mex"))).toBe(false);
   });
 
-  it("hands the folder question to an agent through `mex setup next`", () => {
+  it("points the removed `mex setup next` to plain `mex` and sets nothing up", () => {
     const f = fixture();
     const plain = join(f.base, "plain"); mkdirSync(plain);
     const result = f.run(["setup", "next"], { cwd: plain, env: { CLAUDECODE: "1" } });
-    expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain('Ask the person: "Not a git repo. MEX can remember notes, rules and recipes for agents here, but can\'t learn from history, index code by git, or share. Turn on here?"');
-    expect(result.stdout).toContain("On yes, run: mex --folder");
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr).toBe("mex setup next was removed in 0.9; run mex in a repo. The page opens for the person.\n");
     expect(existsSync(join(f.home, "record.db"))).toBe(false);
   });
 
-  it("never starts a paid offer for an agent or a script; it prints the command and `setup next` hands it over", () => {
+  it("never starts a paid offer for an agent or a script; it prints the command", () => {
     const f = fixture();
     const started = join(f.base, "offer-started");
     const script = f.run([], { env: { MEX_TEST_FAKE_OFFER: started } });
     expect(script.status, script.stderr).toBe(0);
     expect(script.stdout).toContain("Learn this repo more deeply from its history? (about $0.10 (test)). Nothing paid was started; to start it, run: mex test-fake-offer --start");
-    const agent = f.run(["setup", "next"], { env: { MEX_TEST_FAKE_OFFER: started, CLAUDECODE: "1" } });
-    expect(agent.stdout).toContain('Ask the person: "Learn this repo more deeply from its history?" (about $0.10 (test))');
-    expect(agent.stdout).toContain("On yes, run: mex test-fake-offer --start");
     expect(existsSync(started)).toBe(false);
-    const quiet = f.run(["setup", "next"], { env: { CLAUDECODE: "1" } });
-    expect(quiet.stdout.trimEnd().split("\n").at(-1)).toBe("Nothing to ask; MEX is on here.");
     expect(f.status()).toBe("");
   });
 
@@ -362,5 +364,93 @@ describe("bare mex in a repository", () => {
     expect(f.status()).toBe("");
     expect(f.run(["uninstall"]).status).toBe(0);
     expect(readFileSync(f.exclude).equals(before)).toBe(true);
+  });
+});
+
+describe("cleaning up moved personal rules", () => {
+  it.each(["off", "uninstall"])("mex %s removes generated files and restores the exclude file byte for byte", command => {
+    const f = fixture();
+    const area = join(f.root, "src/original");
+    mkdirSync(area, { recursive: true });
+    mkdirSync(join(f.root, ".codex"));
+    writeFileSync(join(area, "model.ts"), "export const value = 1;\n");
+    git(f.root, "add", "src/original/model.ts");
+    git(f.root, "commit", "-qm", "Add a scoped source file.");
+
+    const beforeRules = Buffer.from("# Own ignores\r\n*.log");
+    writeFileSync(f.exclude, beforeRules);
+    const options = { projectPath: f.root, home: f.home };
+    openRecord(options).close();
+    note({ text: "Keep generated models consistent with the schema.", scope: ["src/original/**"] }, options);
+    note({ text: "Use small commits so they are easier to review." }, options);
+    const run = (...args: string[]) => {
+      const result = f.run(args, { env: { MEX_SETUP_BACKGROUND_AGENTS: "0" } });
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+    };
+    run("rules", "--write", "--now");
+    expect(existsSync(join(area, "AGENTS.md"))).toBe(true);
+    expect(existsSync(join(f.root, "AGENTS.md"))).toBe(true);
+    git(f.root, "mv", "src/original", "src/moved");
+    git(f.root, "add", "-A");
+    expect(git(f.root, "diff", "--cached", "--name-only").split("\n")).toEqual(["src/moved/model.ts"]);
+
+    run(command);
+    expect(existsSync(join(f.root, "src/moved/AGENTS.md"))).toBe(false);
+    expect(existsSync(join(f.root, "src/moved/.gitignore"))).toBe(false);
+    expect(existsSync(join(f.root, "AGENTS.md"))).toBe(false);
+    expect(readFileSync(f.exclude)).toEqual(beforeRules);
+  });
+
+  it.each(["off", "uninstall"])("mex %s removes a generated ignore file, leaves an existing one, and restores exclude bytes", command => {
+    const f = fixture();
+    git(f.root, "config", "core.autocrlf", "false");
+    const trackedIgnore = Buffer.from("# Tracked\r\n*.log");
+    const looseIgnore = Buffer.from("# Loose\r\n*.tmp");
+    mkdirSync(join(f.root, "src/tracked"), { recursive: true });
+    mkdirSync(join(f.root, "src/loose"), { recursive: true });
+    mkdirSync(join(f.root, "src/clean"), { recursive: true });
+    mkdirSync(join(f.root, ".codex"));
+    writeFileSync(join(f.root, "src/tracked/.gitignore"), trackedIgnore);
+    writeFileSync(join(f.root, "src/loose/.gitignore"), looseIgnore);
+    git(f.root, "add", "src/tracked/.gitignore");
+    git(f.root, "commit", "-qm", "Track one scope ignore.");
+    const beforeRules = Buffer.from("# Own ignores\r\n*.log");
+    writeFileSync(f.exclude, beforeRules);
+    const options = { projectPath: f.root, home: f.home };
+    openRecord(options).close();
+    note({ text: "Keep the tracked scope consistent.", scope: ["src/tracked/**"] }, options);
+    note({ text: "Keep the loose scope consistent.", scope: ["src/loose/**"] }, options);
+    note({ text: "Keep the clean scope consistent.", scope: ["src/clean/**"] }, options);
+    const run = (...args: string[]) => {
+      const result = f.run(args, { env: { MEX_SETUP_BACKGROUND_AGENTS: "0" } });
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      return result;
+    };
+    const wrote = run("rules", "--write", "--now");
+    expect(wrote.stdout).not.toContain("needs its own Git ignore file");
+    expect(wrote.stdout).not.toContain("personal rules were not written");
+    for (const area of ["src/tracked", "src/loose", "src/clean"]) expect(existsSync(join(f.root, area, "AGENTS.md"))).toBe(true);
+    expect(existsSync(join(f.root, "src/clean/.gitignore"))).toBe(true);
+    expect(readFileSync(join(f.root, "src/tracked/.gitignore"))).toEqual(trackedIgnore);
+    expect(readFileSync(join(f.root, "src/loose/.gitignore"))).toEqual(looseIgnore);
+    const exclude = readFileSync(f.exclude, "utf8");
+    expect(exclude).toContain("\n/src/tracked/AGENTS.md\n");
+    expect(exclude).toContain("\n/src/loose/AGENTS.md\n");
+    expect(exclude).not.toContain("/src/clean/AGENTS.md");
+    git(f.root, "add", "-A");
+    const staged = git(f.root, "diff", "--cached", "--name-only").split("\n").filter(Boolean);
+    expect(staged).not.toContain("src/tracked/AGENTS.md");
+    expect(staged).not.toContain("src/loose/AGENTS.md");
+    expect(staged).not.toContain("src/clean/AGENTS.md");
+    expect(staged).not.toContain("src/clean/.gitignore");
+    expect(staged).toContain("src/loose/.gitignore");
+    expect(staged).not.toContain("src/tracked/.gitignore");
+
+    run(command);
+    for (const area of ["src/tracked", "src/loose", "src/clean"]) expect(existsSync(join(f.root, area, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(f.root, "src/clean/.gitignore"))).toBe(false);
+    expect(readFileSync(join(f.root, "src/tracked/.gitignore"))).toEqual(trackedIgnore);
+    expect(readFileSync(join(f.root, "src/loose/.gitignore"))).toEqual(looseIgnore);
+    expect(readFileSync(f.exclude)).toEqual(beforeRules);
   });
 });

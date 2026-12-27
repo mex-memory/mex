@@ -12,8 +12,8 @@ export function shareRepo(): { root: string; git: (...args: string[]) => string 
   const base = mkdtempSync(join(tmpdir(), "mex-share-"));
   dirs.push(base);
   const root = join(base, "repo");
-  execFileSync("git", ["init", "-q", "-b", "main", "repo"], { cwd: base });
-  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
+  execFileSync("git", ["init", "-q", "-b", "main", "repo"], { cwd: base, windowsHide: true });
+  const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", windowsHide: true }).trim();
   git("config", "user.email", "t@example.test"); git("config", "user.name", "T");
   writeFileSync(join(root, "README.md"), "# Demo\n");
   git("add", "."); git("commit", "-qm", "base");

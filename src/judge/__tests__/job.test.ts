@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import crossSpawn from "cross-spawn";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -9,10 +10,11 @@ import { enqueueJob, registerJobKind, runOneBatch, requeueReadyJobs, requestJob,
 import { runModel, ModelRunError, ModelWaitError, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { REFERENCE_BATCH } from "../../model-runner/budget-prices.js";
-import { parseEntry, serializeEntry, type EntryCheck } from "../../knowledge/entry.js";
+import { parseEntry, serializeEntry, type EntryCheck, type KnowledgeEntry } from "../../knowledge/entry.js";
+import { reportHoldKey } from "../../knowledge/upkeep.js";
 import { entry } from "../../knowledge/__tests__/fixtures.js";
 import type { NativeReport } from "../../knowledge/check.js";
-import { createJudgeKind, readJudgement, type JudgeDependencies } from "../job.js";
+import { createJudgeKind, judgeCandidates, readJudgement, type JudgeDependencies } from "../job.js";
 import { entryFiles, hash, nextBatch, position, uncommittedRules, type Candidate } from "../evidence.js";
 import { realPath, shortHash } from "../../record/project.js";
 
@@ -199,6 +201,100 @@ describe("judge job and queue", () => {
     const id = queue(); await run(id);
     expect(row(id).results).toBe(0); expect(readJudgement(writer, projectId, root, "mx_index00")).toBeUndefined();
   });
+  it("withholds a conflicted claim without buying another confirmation", async () => {
+    add("mx_clash00");
+    report.items![0]!.conflict = "repository instructions withdraw this guidance in AGENTS.md";
+    await finish(queue());
+    expect(deps.model).not.toHaveBeenCalled();
+  });
+  it("skips spare work for an unchanged pinned Setup command only", () => {
+    const path = add("mx_setupabcdef", "package.json", "held", "complete");
+    source("package.json", JSON.stringify({ scripts: { test: "vitest" }, version: "2" }));
+    const check: EntryCheck = { kind: "command", role: "complete", target: { file: "package.json", pointer: "/scripts/test",
+      run: "npm run test", checkScript: true }, saw: { exists: true, hash: hash("vitest") }, files: { "package.json": hash("old") } };
+    writeFileSync(path, serializeEntry(entry("mx_setupabcdef", { kind: "recipe", checks: [check], one_line: "Test with npm run test.",
+      source: { type: "config", ref: "package.json", producer: "setup-recipe" } }, "Test with npm run test.")));
+    report.items![0]!.kind = "recipe";
+    report.results![0]!.checks[0]!.kind = "command";
+    const pending = () => judgeCandidates(evaluated(), { checkout: root, agent: "claude", near: [] }, home, projectId, writer);
+    expect(pending()).toHaveLength(0);
+    report.items![0]!.verdict = "changed";
+    report.results![0]!.checks[0]!.status = "fail";
+    expect(pending()).toHaveLength(1);
+  });
+  describe("a generated CI procedure after an unrelated workflow edit", () => {
+    const id = `mx_fact${"a".repeat(32)}`, file = ".github/workflows/ci.yml", run = "npm run test";
+    const workflow = `on: push\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - run: ${run}\n`;
+    const manifest = JSON.stringify({ name: "demo", scripts: { test: "vitest run" } });
+    function addCi(change: (value: KnowledgeEntry) => void = () => {}) {
+      source("package.json", manifest);
+      source(file, `${workflow}  docs:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo docs\n`);
+      const files = { [file]: hash(workflow) }, text = `CI runs \`${run}\` on push (\`${file}\`).`;
+      const value = entry(id, { kind: "procedure", evidence: "mined", source: { type: "ci", ref: file, producer: "code-facts" }, one_line: text, checks: [
+        { kind: "key", role: "complete", target: { file, pointer: "/on" }, saw: { value: "push" }, files },
+        { kind: "command", role: "supporting", target: { run, file: "package.json", pointer: "/scripts/test", checkScript: true },
+          saw: { exists: true, hash: hash("vitest run") }, files: { "package.json": hash(manifest) } },
+        { kind: "key", role: "supporting", target: { file: "package.json", pointer: "/name" }, saw: { value: "demo" }, files: { "package.json": hash(manifest) } },
+        { kind: "command", role: "complete", target: { run, file, pointer: "/jobs/test/steps/0/run", checkScript: true },
+          saw: { exists: true, hash: hash(run) }, files },
+      ] }, text);
+      change(value);
+      const path = join(root, ".mex/learned", `${id}.md`);
+      writeFileSync(path, serializeEntry(value));
+      report.items!.push({ id, path, level: "team", status: "active", kind: "procedure", verdict: "held" });
+      report.results!.push({ entry_id: id, verdict: "held", checks: value.mex.checks.map(({ kind, role }, index) => ({ index, kind, role, status: "pass" as const })) });
+      return path;
+    }
+    const selected = () => judgeCandidates(evaluated(), { checkout: root, agent: "claude", near: [] }, home, projectId, writer).map(c => c.item.id);
+
+    it.each(["local", "shared"])("leaves the proven %s entry alone without a model call", async copy => {
+      const path = addCi(value => { if (copy === "shared") delete value.mex.source.producer; }), before = readFileSync(path, "utf8");
+      expect(selected()).toEqual([]);
+      expect((await finish(queue([file]))).state).toBe("done");
+      expect(deps.model).not.toHaveBeenCalled();
+      expect(readFileSync(path, "utf8")).toBe(before);
+    });
+    it("accepts a definition that can only be checked for existence beside its pinned step", () => {
+      addCi(value => {
+        value.mex.checks[1] = { kind: "command", role: "supporting", target: { run, file: "Makefile", pointer: "/test" }, saw: { exists: true }, files: {} };
+      });
+      expect(selected()).toEqual([]);
+    });
+    it.each<[string, (value: KnowledgeEntry) => void]>([
+      ["no trigger check", value => { value.mex.checks.splice(0, 1); }],
+      ["an unpinned step", value => {
+        value.mex.checks[3] = { kind: "command", role: "complete", target: { run, file, pointer: "/jobs/test/steps/0/run" }, saw: { exists: true }, files: { [file]: hash(workflow) } };
+      }],
+      ["a command without its step", value => {
+        const check = value.mex.checks[1]!;
+        if (check.kind === "command") check.target.run = `${run}:other`;
+        value.text = value.mex.one_line = `CI runs \`${run}\`. Locally, run \`${run}:other\`.`;
+      }],
+      ["text that its checks do not cover", value => { value.text += " Deploys wait for it."; }],
+      ["a counted pattern", value => {
+        value.mex.checks.push({ kind: "pattern", role: "supporting", target: { scope: file, pattern: "ubuntu" }, saw: { count: 1 }, files: {} });
+      }],
+      ["another producer", value => { value.mex.source.producer = "judge"; }],
+    ])("still offers an entry with %s as spare work", (_name, change) => {
+      addCi(change);
+      expect(selected()).toEqual([id]);
+    });
+    it.each(["unobserved", "floor", "rule evidence", "reported"])("still offers the entry when its live proof is incomplete: %s", what => {
+      const path = addCi(), { checks } = report.results![0]!;
+      if (what === "unobserved") checks.pop();
+      if (what === "floor") checks[1]!.status = "floor";
+      if (what === "rule evidence") report.items![0]!.rule_evidence = ["Rule may have changed"];
+      if (what === "reported") writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, reportHoldKey(root, id),
+        JSON.stringify({ entryHash: hash(readFileSync(path, "utf8")), review: "r", at: new Date().toISOString() }));
+      expect(selected()).toEqual([id]);
+    });
+    it("still judges a changed script", () => {
+      addCi();
+      report.items![0]!.verdict = "changed";
+      report.results![0]!.checks[1]!.status = "fail";
+      expect(selected()).toEqual([id]);
+    });
+  });
   it("requires one file common to every member of a batch", () => {
     const candidate = (id: string, files: string[]) => ({ item: { id }, files, spare: false }) as Candidate;
     const values = [candidate("first", ["a.ts", "b.ts"]), candidate("second", ["a.ts"]), candidate("third", ["b.ts"])];
@@ -213,7 +309,7 @@ describe("judge job and queue", () => {
     expect((await finish(id)).state).toBe("done");
     const groups = calls.map(c => JSON.parse(c.prompt.split("Evidence follows as JSON:\n")[1]!).entries.map((e: { id: string }) => e.id));
     expect(groups).toEqual([["mx_near000", "mx_near001", "mx_near002", "mx_near003", "mx_near004"], ["mx_near005"], ["mx_faraway"], ["mx_spare00"]]);
-    expect(calls.every(c => c.role === "cheap" && c.automatic && c.purpose === "judge")).toBe(true);
+    expect(calls.every(c => c.role === "maintenance" && c.setup === undefined && c.models === undefined && c.automatic && c.purpose === "judge")).toBe(true);
     expect(readJudgement(writer, projectId, root, "mx_near000")).toMatchObject({ result: "still-true", label: "checked by model", model: "test-cheap" });
   });
   it("includes the claim, check observations and all changes in the file, including the caller", async () => {
@@ -418,6 +514,8 @@ describe("bounded rewrite check repair", () => {
     });
     const id = queue(); await run(id);
     expect(row(id).tokens_used).toBe(240); expect(calls.map(c => c.purpose)).toEqual(["judge", "judge.check-repair"]);
+    expect(calls.map(c => [c.role, c.setup, c.models])).toEqual([["maintenance", undefined, undefined], ["maintenance", undefined, undefined]]);
+    expect(calls.map(c => [c.isolatedText, c.readOnlyTools])).toEqual([[true, undefined], [true, undefined]]);
     expect(readJudgement(writer, projectId, root, "mx_repair00")?.result).toBe("still-true");
     expect(readJudgement(writer, projectId, root, "mx_repair01")?.rewrite?.text).toBe("The current behavior is new.");
     expect(diagnostics).toEqual(expect.arrayContaining([
@@ -425,6 +523,46 @@ describe("bounded rewrite check repair", () => {
       expect.objectContaining({ id: "mx_repair01", phase: "repair", outcome: "rewritten", reason: "repaired" }),
     ]));
     await finish(id); expect(calls).toHaveLength(2);
+  });
+  it.each([
+    ["claude", ["--model", "claude-haiku-5-5", "--effort", "high"]],
+    ["codex", ["--model", "gpt-6-luna", "-c", 'model_reasoning_effort="high"']],
+  ] as const)("launches %s judge and check repair on the pinned maintenance model", async (agent, pinned) => {
+    add("mx_pinned00");
+    deps.recordChecksDetailed = vi.fn(async (_request, checks) => (checks[0] as any).kind === "pattern"
+      ? { errors: [{ index: 0, reason: "The file index does not count this pattern yet" }] } : { checks: minted(), errors: [] });
+    const replies = [{ results: [rewrite("mx_pinned00")] },
+      { results: [{ id: "mx_pinned00", checks: [{ kind: "source", role: "supporting", target: { file: "src/api.ts" } }] }] }];
+    let launched = 0;
+    const spawn = vi.fn((_command: string, _args: readonly string[], options: Parameters<typeof crossSpawn>[2]) => {
+      const text = JSON.stringify(replies[launched++] ?? {});
+      const events = agent === "claude"
+        ? [{ type: "result", subtype: "success", result: text, usage: { input_tokens: 10, output_tokens: 3 } }]
+        : [{ type: "item.completed", item: { type: "agent_message", text } }, { type: "turn.completed", usage: { input_tokens: 10, cached_input_tokens: 0, output_tokens: 3 } }];
+      const out = events.map(e => JSON.stringify(e) + "\n").join("");
+      return crossSpawn(process.execPath, ["-e", `process.stdin.resume();process.stdin.on("end",()=>process.stdout.write(${JSON.stringify(out)}));`], options);
+    });
+    deps.model = request => { calls.push(request); return runModel({ ...request, __internal: { spawn } }); };
+    registerJobKind(createJudgeKind(deps));
+    const id = enqueueJob(writer, { kind: "judge", projectId, params: { checkout: root, agent, near: ["src/api.ts"] } }).job.id;
+    await finish(id);
+    expect(calls.map(c => c.purpose)).toEqual(["judge", "judge.check-repair"]);
+    expect(spawn).toHaveBeenCalledTimes(2);
+    for (const [command, args] of spawn.mock.calls) {
+      expect(command).toBe(agent);
+      expect(args.filter(arg => arg === "--model")).toHaveLength(1);
+      expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 4)).toEqual(pinned);
+      // Both calls must reach the command line as text only: no tools and no user instructions.
+      if (agent === "claude") expect(args.slice(args.indexOf("--tools"), args.indexOf("--tools") + 2)).toEqual(["--tools", ""]);
+      else {
+        expect(args.filter(arg => arg.startsWith("model_reasoning_effort="))).toEqual([pinned[3]]);
+        expect(args.slice(args.indexOf("--sandbox"), args.indexOf("--sandbox") + 2)).toEqual(["--sandbox", "read-only"]);
+        expect(args).toEqual(expect.arrayContaining(["--ignore-user-config", "--ignore-rules", "shell_tool", "mcp_servers={}", 'web_search="disabled"']));
+        expect(args[args.indexOf("shell_tool") - 1]).toBe("--disable");
+        expect(args.some(arg => arg.startsWith("model_instructions_file="))).toBe(true);
+      }
+    }
+    expect(readJudgement(writer, projectId, root, "mx_pinned00")).toMatchObject({ result: "rewritten", model: pinned[1] });
   });
   it.each(["source", "symbol", "pattern"])("repairs an overstrong generated %s role before minting a check", async kind => {
     const original = add("mx_rolefix0"), before = readFileSync(original, "utf8");
@@ -494,6 +632,18 @@ describe("one-hop source evidence", () => {
     value.mex.checks.push({ kind: "symbol", role: "supporting", target: { file: "src/api.ts", symbol: "Client.run" }, saw: { fingerprint: "mh:1:abcd" }, files: { "src/api.ts": hash("old\n") } });
     writeFileSync(file, serializeEntry(value));
   }
+  it("withholds a direct-call assertion even if the judge accepts an equivalent replacement", async () => {
+    source("src/api.ts", "export function deliver() { other.send() } // client.send()\n");
+    const file = add("mx_direct00"), value = parseEntry(readFileSync(file, "utf8"));
+    value.mex.one_line = value.text = "deliver calls client.send directly.";
+    value.mex.checks = [{ kind: "symbol", role: "supporting", target: { file: "src/api.ts", symbol: "deliver" },
+      saw: { fingerprint: "mh:1:abcd" }, files: { "src/api.ts": hash("old\n") } }];
+    writeFileSync(file, serializeEntry(value));
+    report.results![0]!.checks = [{ index: 0, kind: "symbol", role: "supporting", status: "fail", missing_direct_call: true }];
+    await finish(queue());
+    expect(calls).toHaveLength(1);
+    expect(readJudgement(writer, projectId, root, "mx_direct00")?.result).toBe("cannot-tell");
+  });
   it("includes called import aliases only one hop, without inventing helper history", async () => {
     helperClaim(); const id = queue(); await run(id);
     const snapshot = JSON.parse(calls[0]!.prompt.split("Evidence follows as JSON:\n")[1]!);

@@ -2,7 +2,8 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { serializeEntry } from "../entry.js";
-import { defaultBase, prepareShare } from "../share-plan.js";
+import { localDateStamp } from "../../shared/local-date.js";
+import { defaultBase, freeBranch, prepareShare } from "../share-plan.js";
 import { note } from "../store.js";
 import { shareRepo } from "./share-fixtures.js";
 
@@ -29,5 +30,22 @@ describe("planning a share", () => {
     expect(plan.branch).toBe("mex/share-2026-11-15");
     expect(prepareShare({ projectPath: root }, { now: new Date("2026-11-15T13:00:00Z") }).revision).toBe(plan.revision);
     expect(prepareShare({ projectPath: root }, { skip: [a.mex.id], now: new Date("2026-11-15T12:00:00Z") }).share).toEqual([]);
+  });
+
+  it("names the branch for the local day, and keeps a second branch that day distinct", () => {
+    const { root, git } = shareRepo();
+    const early = new Date(2026, 11, 7, 0, 30);
+    const late = new Date(2026, 11, 7, 23, 30);
+    const day = localDateStamp(early);
+    expect(localDateStamp(late)).toBe(day);
+    expect(freeBranch(root, early)).toBe(`mex/share-${day}`);
+    expect(freeBranch(root, late)).toBe(`mex/share-${day}`);
+    expect(freeBranch(root, new Date("2026-11-15T12:00:00Z"))).toBe("mex/share-2026-11-15");
+    const utcEarly = early.toISOString().slice(0, 10);
+    const utcLate = late.toISOString().slice(0, 10);
+    if (utcEarly !== day) expect(freeBranch(root, early)).not.toBe(`mex/share-${utcEarly}`);
+    if (utcLate !== day) expect(freeBranch(root, late)).not.toBe(`mex/share-${utcLate}`);
+    git("branch", `mex/share-${day}`);
+    expect(freeBranch(root, early)).toBe(`mex/share-${day}-2`);
   });
 });

@@ -5,6 +5,7 @@ import { KNOWLEDGE_LIMITS, serializeEntry, validateEntry, type KnowledgeEntry, t
 import { fileEntries, stableId } from "../knowledge/rule-files.js";
 import { headings, lines, sections, textHash } from "../knowledge/sections.js";
 import type { LegacyDocument, LegacySnapshot } from "./legacy-reader.js";
+import { retiredCommands } from "./retired-commands.js";
 type LegacyGrounding = LegacyDocument["parsed"]["legacy"]["groundsTo"][number];
 
 export interface UpgradeCandidate {
@@ -12,10 +13,11 @@ export interface UpgradeCandidate {
   source: { path: string; entityId?: string; line?: number };
 }
 export interface ConversionIssue {
-  code: "INCOMPLETE_LEGACY_INPUT" | "ENTRY_NEEDS_REVIEW" | "CONVERSION_LIMIT";
+  code: "INCOMPLETE_LEGACY_INPUT" | "ENTRY_NEEDS_REVIEW" | "CONVERSION_LIMIT" | "RETIRED_COMMAND";
   path: string;
   entityId?: string;
   line?: number;
+  command?: string;
 }
 export interface LegacyConversion {
   candidates: UpgradeCandidate[];
@@ -125,6 +127,13 @@ function documentChecks(document: LegacyDocument) {
   };
 }
 
+function headingLine(heading: string, summary: string): string {
+  if (heading && !summary.toLowerCase().startsWith(heading.toLowerCase()) && heading.length + summary.length + 2 <= KNOWLEDGE_LIMITS.oneLineCharacters) {
+    return `${heading}: ${summary}`;
+  }
+  return summary.length <= KNOWLEDGE_LIMITS.oneLineCharacters ? summary : heading || summary;
+}
+
 /**
  * Existing source stays authoritative. No model, graph refresh, identity
  * registration or file write happens here. Unsupported material is reported.
@@ -146,6 +155,13 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
     // LF, or reading it back would not reproduce the reviewed bytes.
     const valid = validateEntry({ ...entry, text: entry.text.replace(/\r\n?/gu, "\n") });
     if (seen.has(valid.mex.id)) throw new Error("Duplicate imported entry identity");
+    // Scan the finished candidate once. A retired command withholds the whole
+    // entry for review; original wording, checks and identity stay as converted.
+    const commands = [...new Set([...retiredCommands(valid.mex.one_line), ...retiredCommands(valid.text)])];
+    if (commands.length && valid.mex.status !== "retired") {
+      valid.mex.status = "proposed";
+      delete valid.mex.commit;
+    }
     const size = Buffer.byteLength(serializeEntry(valid));
     if (result.candidates.length >= KNOWLEDGE_LIMITS.entries || bytes + size > KNOWLEDGE_LIMITS.scanBytes) {
       limited = true;
@@ -155,6 +171,9 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
     bytes += size;
     seen.add(valid.mex.id);
     result.candidates.push({ entry: valid, source });
+    for (const command of commands) {
+      issue({ code: "RETIRED_COMMAND", path: source.path, command, ...(source.entityId ? { entityId: source.entityId } : {}), ...(source.line ? { line: source.line } : {}) });
+    }
     return true;
   };
   for (const document of snapshot.documents) {
@@ -168,7 +187,7 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
           const offset = unit.line ? document.text.split("\n").slice(0, unit.line).join("\n").length + 1 : 0;
           const title = unit.heading.replace(/^task:?\s*/iu, "").trim();
           const summary = oneLine(unit.text);
-          const one = title && !summary.toLowerCase().startsWith(title.toLowerCase()) && title.length + summary.length + 2 <= KNOWLEDGE_LIMITS.oneLineCharacters ? `${title}: ${summary}` : summary;
+          const one = headingLine(title, summary);
           if (!add({ mex: { id: stableId(document.path, unit.heading, 0), kind: "procedure", scope: ["**"], source: { type: "docs", ref: document.path }, evidence: "docs",
             one_line: one, checks: [...checksFor(offset), ...legacyChecks(document.parsed.legacy.groundsTo)], status: "active", created }, text: unit.text }, { path: document.path })) break;
         } catch { issue({ code: "ENTRY_NEEDS_REVIEW", path: document.path }); }
@@ -184,7 +203,8 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
       for (const item of converted.entries) {
         // The retired 0.8 workflow stays in the document for people, but it is
         // not project knowledge and must never be delivered as a rule.
-        if (document.kind === "instructions" && workflowSection(heading(item))) continue;
+        const section = heading(item);
+        if (document.kind === "instructions" && workflowSection(section)) continue;
         // An unfilled 0.8 template section holds only its HTML-comment guidance.
         if (!/[\p{L}\p{N}]/u.test(item.entry.text.replace(/<!--[\s\S]*?-->/gu, ""))) continue;
         // The same rules in two files (AGENTS.md and a copied CLAUDE.md) are one entry.
@@ -211,15 +231,17 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
       const source = { path: document.path, entityId: entity.id };
       if (!entity.body.trim() || entity.type === "topic") { result.preserved.push(document.path); continue; }
       try {
-        const status = entity.status === "archived" || entity.status === "deprecated" ? "retired" : "active";
+        const body = entity.body.trim();
+        const archived = entity.status === "archived" || entity.status === "deprecated";
+        const status = archived ? "retired" : "active";
         const originalDate = entity.provenance?.createdAt?.slice(0, 10);
         add({ mex: {
           id: entity.id.toLowerCase(), kind: KINDS[entity.type] ?? "fact", scope: ["**"],
           source: { type: "docs", ref: document.path }, evidence: "docs",
-          one_line: oneLine(entity.body, entity.summary), checks: [...checksFor(entity.location.headingStart), ...legacyChecks([...entity.groundsTo, ...(unassigned ? document.parsed.legacy.groundsTo : [])])],
+          one_line: oneLine(body, entity.summary), checks: [...checksFor(entity.location.headingStart), ...legacyChecks([...entity.groundsTo, ...(unassigned ? document.parsed.legacy.groundsTo : [])])],
           status, created: originalDate ?? created,
           ...(status === "retired" ? { retired: { reason: `Imported legacy status: ${entity.status}`, by: "mex upgrade", at: created } } : {}),
-        }, text: entity.body.trim() }, source);
+        }, text: body }, source);
       } catch { issue({ code: "ENTRY_NEEDS_REVIEW", ...source }); }
     }
   }
@@ -231,7 +253,8 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
       const text = String(row.value.message).trim();
       const id = `mx_l${createHash("sha256").update(`${path}\0${row.line}\0${JSON.stringify(row.value)}`).digest("hex").slice(0, 24)}`;
       add({ mex: { id, kind: "decision", scope: ["**"], source: { type: "docs", ref: path }, evidence: "docs",
-        one_line: oneLine(text), checks: [], status: "active", created: String(row.value.timestamp).slice(0, 10) }, text }, { path, line: row.line });
+        one_line: oneLine(text), checks: [], status: "active", created: String(row.value.timestamp).slice(0, 10),
+      }, text }, { path, line: row.line });
     } catch { issue({ code: "ENTRY_NEEDS_REVIEW", path, line: row.line }); }
   }
   result.preserved = [...new Set(result.preserved)].sort();

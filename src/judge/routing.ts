@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { runGit } from "../git-run.js";
 import { z } from "zod";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { EntryIdSchema, KnowledgeError, isLearnedEntry, serializeEntry, parseEntry, type EntryCheck, type KnowledgeEntry } from "../knowledge/entry.js";
@@ -7,12 +7,16 @@ import { stageReview, reviewQuiet } from "../review/state.js";
 import { learningMetadata } from "../filter/metadata.js";
 import { containedDirectory, replaceEntryFile } from "../knowledge/files.js";
 import { vetRewrite, type ObserveChecks } from "../knowledge/gate.js";
+import { learnedRefusalKey } from "../knowledge/mutations.js";
+import { noteKey } from "../learn-deeper/coverage.js";
 import { prepareTeamWrite, applyTeamWrite, teamEntry } from "../knowledge/team.js";
-import type { NativeReport } from "../knowledge/check.js";
+import { reportHold } from "../knowledge/agent-report.js";
+import type { NativeItem, NativeReport } from "../knowledge/check.js";
+import { ownsEntryId, producer } from "../knowledge/producers.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import type { JobRow } from "../record/jobs.js";
 import { shortHash } from "../record/project.js";
-import { git, hash, isNormative, position, readCandidate, readSource, samePosition, entryFiles, type Candidate, type Position } from "./evidence.js";
+import { git, hash, isNormative, position, readCandidate, readPosition, readSource, samePosition, entryFiles, type Candidate, type Position } from "./evidence.js";
 import { JudgementSchema, type Judgement } from "./result.js";
 import { ownsChanges, judgeActor } from "./ownership.js";
 import type { JudgeParams } from "./pending.js";
@@ -58,6 +62,55 @@ export function loosensRule(before: KnowledgeEntry, after: KnowledgeEntry, renew
   if (renewal) return before.mex.checks.some((old, i) => old.role === "complete" && (!after.mex.checks[i] || opens(old, after.mex.checks[i]!)));
   return before.mex.checks.some(old => old.role === "complete" && !after.mex.checks.some(now => now.role === "complete" && now.kind === old.kind
     && canonical(now.target) === canonical(old.target) && !opens(old, now)));
+}
+
+type Observed = NonNullable<NativeReport["results"]>[number];
+
+/** The setup step that wrote an entry. A shared copy leaves its producer out but keeps the id. */
+function setupProducer({ id, source }: KnowledgeEntry["mex"]): "setup-recipe" | "code-facts" | undefined {
+  if (source.type === "person") return undefined;
+  return (["setup-recipe", "code-facts"] as const).find(name => source.producer ? source.producer === name : ownsEntryId(id, producer(name)));
+}
+
+/** Whether this evaluation proves a generated command entry as it is written.
+ * Then an edit elsewhere in its files leaves a model nothing to decide, and
+ * its wording may not replace the entry. Every check must pass now, every
+ * command must be pinned, and nobody may have reported the entry wrong. */
+export function setupProofHolds(reader: Pick<RecordWriter, "setting">, projectId: string, checkout: string,
+  { entry, content }: Pick<Candidate, "entry" | "content">, item: NativeItem, observed: Observed | undefined): boolean {
+  const { mex, text } = entry, { checks } = mex, owner = setupProducer(mex), entryHash = hash(content);
+  if (!owner || mex.status !== "active" || text !== mex.one_line || item.verdict !== "held" || item.entry_hash !== entryHash
+    || item.conflict || item.rule_evidence_pending || item.rule_evidence?.length || observed?.checks.length !== checks.length
+    || !checks.every((check, i) => observed.checks.some(now => now.index === i && now.kind === check.kind && now.role === check.role && now.status === "pass"))
+    || reportHold(reader, projectId, checkout, mex.id, entryHash)) return false;
+  const commands = checks.flatMap(check => check.kind === "command" ? [check] : []);
+  const pinned = (check: typeof commands[number]) => check.target.checkScript === true && check.saw.exists && !!check.saw.hash;
+  if (!commands.length || !commands.every(check => text.includes(check.target.run))) return false;
+  if (owner === "setup-recipe") {
+    // A package recipe names only its script and, where needed, a workspace.
+    return mex.kind === "recipe" && checks.every(check => check.kind === "command"
+      ? pinned(check) && /(?:^|\/)package\.json$/u.test(check.target.file) && check.target.pointer.startsWith("/scripts/")
+      : check.kind === "key" && check.target.pointer === "/name");
+  }
+  if (mex.kind !== "procedure" || mex.source.type !== "ci") return false;
+  // A CI entry also says when the workflow runs, and that it runs each command.
+  const workflow = mex.source.ref;
+  const steps = commands.filter(check => check.role === "complete" && pinned(check) && check.target.file === workflow);
+  return checks.some(check => check.kind === "key" && check.role === "complete" && check.target.file === workflow
+      && /^\/(?:on|true)(?:\/|$)/u.test(check.target.pointer))
+    // Some definitions, such as a make target, can only be checked for existence. The pinned step still proves the command.
+    && commands.every(check => steps.some(step => step.target.run === check.target.run) && (pinned(check) || check.role === "supporting"))
+    && checks.every(check => check.kind === "command" || check.kind === "key" || (check.kind === "source" && "file" in check.target));
+}
+
+/** A rewrite of a generated entry must keep each check it was saved with and
+ * still name each command. Otherwise the model's words would replace the
+ * evidence, so the change waits in Review. */
+export function losesSetupProof(before: KnowledgeEntry, after: KnowledgeEntry): boolean {
+  if (!setupProducer(before.mex)) return false;
+  return before.mex.checks.some(old => !after.mex.checks.some(now => now.kind === old.kind && (now.role === old.role || now.role === "complete")
+      && canonical(now.target) === canonical(old.target))
+    || (old.kind === "command" && ![after.text, after.mex.one_line].every(text => text.includes(old.target.run))));
 }
 
 /** Queue drafts in the judgement transaction. Routing vets them before offering a preview or Review. */
@@ -111,13 +164,16 @@ export async function existingFixBranch(checkout: string, id: string): Promise<s
   return refs === undefined ? undefined : refs.split("\n").find(ref => ref.endsWith(suffix)) ?? null;
 }
 function syncPosition(checkout: string): Position {
-  const run = (args: string[]) => { try { return execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim(); } catch { return null; } };
-  return { branch: run(["symbolic-ref", "--quiet", "HEAD"]), head: run(["rev-parse", "--verify", "HEAD"]) };
+  return readPosition(checkout);
 }
-function fixBranchNow(checkout: string, id: string): boolean {
-  const refs = execFileSync("git", ["-C", checkout, "for-each-ref", "--format=%(refname)", `refs/heads/mex/fix-${id}`, "refs/remotes"],
-    { encoding: "utf8", timeout: 1500, maxBuffer: 32 << 10, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-  return refs.split("\n").some(ref => ref.endsWith(`/mex/fix-${id}`));
+/** False when no fix branch exists. Undefined when git did not answer: that must not publish. */
+function fixBranchNow(checkout: string, id: string): boolean | undefined {
+  const result = runGit({
+    args: ["-C", checkout, "for-each-ref", "--format=%(refname)", `refs/heads/mex/fix-${id}`, "refs/remotes"],
+    maxBuffer: 32 << 10,
+  });
+  if (result.kind !== "ok") return undefined;
+  return result.stdout.split("\n").some(ref => ref.endsWith(`/mex/fix-${id}`));
 }
 function enabled(writer: RecordWriter, job: JobRow, checkout: string, fix: Fix): boolean {
   const c = writer.checkout(checkout);
@@ -140,6 +196,22 @@ function freshChecks(fix: Fix, report: NativeReport): boolean {
   return item?.entry_hash === fix.judgement.entry_hash && !!observed && observed.evaluation_hash === fix.judgement.evaluation_hash
     && hash(JSON.stringify({ verdict, checks: observed.checks, inputs: observed.inputs,
     ...(item.rule_evidence?.length ? { rule_evidence: item.rule_evidence } : {}) })) === fix.judgement.checks_hash;
+}
+/** A queued fix may predate this evaluation, or an older build may have staged it for an entry that still holds. */
+function stillProved(writer: RecordWriter, projectId: string, fix: Fix, report: NativeReport): boolean {
+  const items = report.items?.filter(item => item.id === fix.item.id) ?? [];
+  const results = report.results?.filter(result => result.entry_id === fix.item.id) ?? [];
+  const item = items[0];
+  // Results carry no level, so a personal and a team copy of one id prove neither.
+  if (!item || items.length !== 1 || results.length !== 1 || item.path !== fix.item.path || item.level !== fix.item.level) return false;
+  const found = original(fix, writer, projectId);
+  return !!found && found.content === fix.before && setupProofHolds(writer, projectId, fix.judgement.checkout, found, item, results[0]);
+}
+/** Drop the queued fix without a final state: if the same code change comes back, its judgement can be routed again. */
+function release(writer: RecordWriter, job: JobRow, key: string): void {
+  set(writer, job.project_id!, queueKey(job), pendingKeys(writer, job).filter(other => other !== key));
+  writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(job.project_id!, key);
+  writer.db.prepare("DELETE FROM notices WHERE id=?").run(previewId(key));
 }
 function notice(writer: RecordWriter, key: string, fix: Fix, type: "preview" | "updated", text: string): void {
   if (!fix.sessionId) return;
@@ -170,13 +242,16 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
     let rolledBack = false, vettedRewrite: KnowledgeEntry | undefined;
     try {
       if (!enabled(writer, job, checkout, fix)) { waiting = true; continue; }
+      const suppressed = () => writer.setting(job.project_id!, `knowledge.retired.${fix.item.id}`)
+        || writer.setting(job.project_id!, learnedRefusalKey(fix.item.id));
       if (reviewQuiet(writer, job.project_id!, fix.judgement.rewrite ?? parseEntry(fix.before))) {
         fix.state = "discarded"; set(writer, job.project_id!, key, fix); writer.db.prepare("DELETE FROM notices WHERE id=?").run(previewId(key)); continue;
       }
-      if (writer.setting(job.project_id!, `knowledge.retired.${fix.item.id}`)) {
+      if (suppressed()) {
         // A retirement is final; no rewrite or Review resurrection.
         fix.state = "discarded"; set(writer, job.project_id!, key, fix); writer.db.prepare("DELETE FROM notices WHERE id=?").run(previewId(key)); continue;
       }
+      if (stillProved(writer, job.project_id!, fix, report)) { release(writer, job, key); continue; }
       if (result.result === "cannot-tell" || !result.rewrite) {
         review(writer, job, key, fix, "The judge could not resolve the entry");
         gaps = true; continue;
@@ -195,6 +270,10 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
         reviewRewrite(`The proposed wording would loosen this ${parseEntry(fix.before).mex.kind}. MEX keeps it as it is until you accept or reject the change`);
         gaps = true; continue;
       }
+      if (!fix.relink && losesSetupProof(parseEntry(fix.before), rewrite)) {
+        reviewRewrite("The proposed change would drop a check or command from this setup entry. MEX keeps it as it is until you accept or reject the change");
+        gaps = true; continue;
+      }
       if (branch !== null) { reviewRewrite(branch ? `An existing mex/fix-${fix.item.id} branch already owns this fix` : "Fix branches could not be checked"); gaps = true; continue; }
       if (!samePosition(result.position, at) || !samePosition(result.position, syncPosition(checkout)) || !filesMatch(fix)) {
         reviewRewrite("The checkout or judge inputs changed before the fix could land"); gaps = true; continue;
@@ -204,8 +283,18 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
       const team = fix.item.level === "team" ? teamEntry(rewrite) : undefined;
       if (team && isLearnedEntry(rewrite.mex) && team.mex.source.type !== "person") delete team.mex.source.quote;
       const after = serializeEntry(team ?? rewrite);
+      const renewReceipt = () => {
+        if (fix.item.level !== "personal" || result.result !== "still-true") return;
+        const beforeHash = hash(fix.before), afterHash = hash(after);
+        for (const receipt of [noteKey(fix.item.id), `knowledge.gate.${fix.item.id}`]) {
+          writer.db.prepare(`UPDATE settings SET value=json_set(value,'$.hash',?)
+            WHERE scope=? AND key=? AND CASE WHEN json_valid(value) THEN json_extract(value,'$.hash')=? ELSE 0 END`)
+            .run(afterHash, job.project_id!, receipt, beforeHash);
+        }
+      };
       // Recover a crash after atomic file publication but before the DB commit.
       if (found?.content === after) {
+        renewReceipt();
         notice(writer, key, fix, "updated", fix.item.level === "team"
           ? `MEX fix for ${fix.item.id} is present in this working tree (${method}); include it in the same PR.`
           : `MEX fix for personal entry ${fix.item.id} is present locally (${method}).`);
@@ -235,7 +324,8 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
         }
         if (fix.previewRevision !== preview.revision) { reviewRewrite("No receipt exists for this exact proposed diff"); gaps = true; continue; }
         // Refuse a ref created while the asynchronous checks above were running.
-        if (fixBranchNow(checkout, fix.item.id)) { reviewRewrite("A fix branch appeared before the update could land"); gaps = true; continue; }
+        const appeared = fixBranchNow(checkout, fix.item.id);
+        if (appeared !== false) { reviewRewrite(appeared ? "A fix branch appeared before the update could land" : "Fix branches could not be checked"); gaps = true; continue; }
         await withCheckoutPublication(checkout, result.position, () => {
           if (!samePosition(result.position, syncPosition(checkout)) || !filesMatch(fix) || !enabled(writer, job, checkout, fix) || !owns()) {
             throw new KnowledgeError("STALE_PREVIEW", "The checkout or consent changed before publication.");
@@ -246,8 +336,9 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
       } else {
         const directory = containedDirectory(writer.location.home, ["projects", job.project_id!, "notes"]);
         if (!directory || dirname(fix.item.path) !== directory) throw new Error("Personal fix storage changed.");
-        if (fixBranchNow(checkout, fix.item.id) || !samePosition(result.position, syncPosition(checkout)) || !filesMatch(fix)) {
-          reviewRewrite("The checkout or fix branch changed before the personal update"); gaps = true; continue;
+        const personalBranch = fixBranchNow(checkout, fix.item.id);
+        if (personalBranch !== false || !samePosition(result.position, syncPosition(checkout)) || !filesMatch(fix)) {
+          reviewRewrite(personalBranch === undefined ? "Fix branches could not be checked" : "The checkout or fix branch changed before the personal update"); gaps = true; continue;
         }
         // A note the person wrote is never rewritten for them: it stays held
         // back by its own checks, and the proposed wording waits in Review.
@@ -258,6 +349,7 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
           continue;
         }
         replaceEntryFile(directory, fix.item.id, fix.before, after);
+        renewReceipt();
         notice(writer, key, fix, "updated", `MEX updated personal entry ${fix.item.id} locally (${method}).`);
       }
       fix.state = "applied"; set(writer, job.project_id!, key, fix);
@@ -267,7 +359,8 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
       if (!(error instanceof KnowledgeError)) throw error;
       writer.db.exec("BEGIN IMMEDIATE");
       try {
-        if (enabled(writer, job, checkout, fix) && !writer.setting(job.project_id!, `knowledge.retired.${fix.item.id}`)) {
+        if (enabled(writer, job, checkout, fix) && !writer.setting(job.project_id!, `knowledge.retired.${fix.item.id}`)
+          && !writer.setting(job.project_id!, learnedRefusalKey(fix.item.id))) {
           review(writer, job, key, fix, error.code === "GIT_BUSY" ? "Git was busy or could not guard this checkout; keep the fix in Review" : "The fix no longer passes the entry's write gates", filesMatch(fix) ? vettedRewrite : undefined); gaps = true;
         } else waiting = true;
         writer.db.exec("COMMIT");

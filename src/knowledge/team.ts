@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { opendirSync } from "node:fs";
+import { runGit } from "../git-run.js";
 import { join } from "node:path";
-import { projectIdentity } from "../record/project.js";
+import { repositoryRoot } from "../record/project.js";
 import { atomicCreateArtifact, atomicReplaceArtifact } from "../team/artifacts/filesystem.js";
 import { revisionOf } from "../team/artifacts/revision.js";
 import { canonicalFileDiff } from "../team/artifacts/unified-diff.js";
 import type { RepoRelativePath } from "../team/contracts/shared.js";
 import { ENTRY_KINDS, EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, assertPersonQuote, isLearnedEntry, parseEntry, serializeEntry, type KnowledgeEntry } from "./entry.js";
-import { containedDirectory, readEntryFile } from "./files.js";
+import { containedDirectory, readEntryFile, readEntryRevision } from "./files.js";
 import { gateEntry, gateStoredEntry, sanitizeText, assertNoSecrets } from "./gates.js";
 import { entryLabel } from "./labels.js";
 import { references, repoFile, type References } from "./references.js";
@@ -18,27 +18,58 @@ export interface TeamEntry { level: "team"; label: string; branch: "default" | "
 export interface TeamPreview { id: string; path: string; revision: string; before: string | null; after: string; diff: string; }
 const ROOT = ".mex/learned";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-const rootFor = (options: KnowledgeOptions) => projectIdentity(options.projectPath).rootPath;
+const rootFor = (options: KnowledgeOptions) => repositoryRoot(options.projectPath);
+
+/** `answered` is false when git timed out, was stopped, or never started. A non-zero exit still answered. */
+function gitText(root: string, args: string[], input?: string): { ok: true; stdout: string } | { ok: false; answered: boolean } {
+  const result = runGit({ args: ["-C", root, ...args], input, maxBuffer: 2 * 1024 * 1024 });
+  if (result.kind === "ok") return { ok: true, stdout: result.stdout };
+  // A miss must not fall through to another ref, or the label would name the wrong branch.
+  return { ok: false, answered: result.kind === "exit" };
+}
+
 function defaultEntries(root: string): Map<string, string> | undefined {
   for (const ref of ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]) {
-    try {
-      const output = execFileSync("git", ["-C", root, "ls-tree", "-r", "-z", ref, "--", ROOT],
-        { encoding: "utf8", timeout: 1500, maxBuffer: 2 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-      return new Map(output.split("\0").flatMap(line => {
-        const match = /^\d+ blob ([a-f0-9]{40,64})\t(.+)$/u.exec(line);
-        return match ? [[match[2], match[1]]] : [];
-      }));
-    } catch { /* Unknown default branch is explicitly labelled, never assumed. */ }
+    const result = gitText(root, ["ls-tree", "-r", "-z", ref, "--", ROOT]);
+    // A timeout must not fall through to main: that ref may not be the default branch.
+    if (!result.ok && !result.answered) return undefined;
+    if (!result.ok) continue;
+    return new Map(result.stdout.split("\0").flatMap(line => {
+      const match = /^\d+ blob ([a-f0-9]{40,64})\t(.+)$/u.exec(line);
+      return match ? [[match[2], match[1]]] : [];
+    }));
   }
   return undefined;
 }
-function branchStatus(path: string, content: string, baseline: Map<string, string> | undefined): TeamEntry["branch"] {
+
+/**
+ * One `git hash-object --stdin-paths` for every path. Git applies the path's
+ * eol and attribute clean filter, so a CRLF checkout still matches the blob.
+ * Raw working-tree bytes do not, under Git for Windows' default autocrlf.
+ */
+function storedHashes(root: string, paths: readonly string[]): Map<string, string> | undefined {
+  if (!paths.length) return new Map();
+  const result = gitText(root, ["hash-object", "--stdin-paths"], `${paths.join("\n")}\n`);
+  if (!result.ok) return undefined;
+  const lines = result.stdout.split(/\r?\n/u).filter(line => line.length > 0);
+  if (lines.length !== paths.length || lines.some(line => !/^[a-f0-9]{40,64}$/u.test(line))) return undefined;
+  return new Map(paths.map((path, index) => [path, lines[index]!]));
+}
+
+function branchStatus(path: string, baseline: Map<string, string> | undefined, hashes: Map<string, string> | undefined): TeamEntry["branch"] {
   if (!baseline) return "unknown";
   const expected = baseline.get(path);
   if (!expected) return "branch";
-  const bytes = Buffer.from(content);
-  const actual = createHash(expected.length === 64 ? "sha256" : "sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  const actual = hashes?.get(path);
+  if (!actual) return "unknown";
   return actual === expected ? "default" : "branch";
+}
+
+function branchOf(root: string, path: string): TeamEntry["branch"] {
+  const baseline = defaultEntries(root);
+  if (!baseline) return "unknown";
+  if (!baseline.has(path)) return "branch";
+  return branchStatus(path, baseline, storedHashes(root, [path]));
 }
 
 function teamFiles(root: string): Array<{ id: string; path: string }> {
@@ -88,12 +119,15 @@ function verifyEvidence(entry: KnowledgeEntry, root: string, typedText?: string)
   throw new KnowledgeError("TEAM_EVIDENCE", "Unconfirmed observations cannot become team entries; use person or repository evidence.");
 }
 
-function readAt(root: string, item: { id: string; path: string }): { entry: KnowledgeEntry; content: string } | undefined {
-  const content = readEntryFile(join(root, item.path));
+function readAt(root: string, item: { id: string; path: string }, exact = false): { entry: KnowledgeEntry; content: string } | undefined {
+  const path = join(root, item.path);
+  const stored = exact ? readEntryRevision(path) : undefined;
+  const content = exact ? stored?.content : readEntryFile(path);
   if (content === undefined) return undefined;
   const entry = parseEntry(content);
   if (entry.mex.id !== item.id) throw new KnowledgeError("INVALID_ENTRY", "Team entry id does not match its filename.");
-  return { entry, content };
+  // The safe decoder consumes a BOM; the preview and atomic replacement bind the original bytes.
+  return { entry, content: stored && stored.size > Buffer.byteLength(content) ? "\ufeff" + content : content };
 }
 /** Active claims as written, for save-time comparison. An unreadable file is skipped and counted. */
 export function teamClaims(root: string): { entries: KnowledgeEntry[]; invalid: number } {
@@ -136,6 +170,7 @@ export function teamEntries(options: KnowledgeOptions, source?: References): { e
   if (!files.length) return { entries: [], withheld: 0 };
   const context = source ?? references(root);
   const baseline = defaultEntries(root);
+  const hashes = baseline ? storedHashes(root, files.filter(item => baseline.has(item.path)).map(item => item.path)) : undefined;
   const entries: TeamEntry[] = [];
   let bytes = 0, withheld = 0;
   for (const item of files) {
@@ -147,7 +182,7 @@ export function teamEntries(options: KnowledgeOptions, source?: References): { e
     try {
       const entry = gateStoredEntry(found.entry, context);
       verifyEvidence(entry, root);
-      entries.push({ level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item.path, found.content, baseline), entry });
+      entries.push({ level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item.path, baseline, hashes), entry });
     } catch (error) {
       if (!(error instanceof KnowledgeError) || !["SECRET_FOUND", "TEAM_EVIDENCE", "UNVERIFIED_SOURCE"].includes(error.code)) throw error;
       withheld++;
@@ -162,7 +197,7 @@ export function expandTeam(id: string, options: KnowledgeOptions): TeamEntry | u
   if (!found || found.entry.mex.status !== "active") return undefined;
   const entry = gateStoredEntry(found.entry, references(root));
   verifyEvidence(entry, root);
-  return { level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item!.path, found.content, defaultEntries(root)), entry };
+  return { level: "team", label: entryLabel(entry, "team"), branch: branchOf(root, item!.path), entry };
 }
 
 /**
@@ -201,9 +236,10 @@ export function prepareTeamWrite(input: KnowledgeEntry, options: KnowledgeOption
   verifyEvidence(entry, root, typedText === undefined ? undefined : sanitizeText(typedText, context));
   const existing = teamFiles(root).find(item => item.id === entry.mex.id);
   const path = existing?.path ?? `${ROOT}/${entry.mex.id}.md`;
-  const before = existing ? readAt(root, existing)?.content ?? null : null;
-  if (before) assertNoSecrets(parseEntry(before));
-  if (before && parseEntry(before).mex.status === "retired") throw new KnowledgeError("RETIRED_ENTRY", "A retired team entry cannot be restored.");
+  const original = existing && readAt(root, existing, true);
+  const before = original?.content ?? null;
+  if (original) assertNoSecrets(original.entry);
+  if (original?.entry.mex.status === "retired") throw new KnowledgeError("RETIRED_ENTRY", "A retired team entry cannot be restored.");
   if (!before && entry.mex.source.type === "person" && typedText === undefined) throw new KnowledgeError("UNVERIFIED_SOURCE", "A new person-sourced team entry requires the actual typed text.");
   const after = serializeEntry(entry);
   const revision = hash(JSON.stringify({ root, path, before, after }));
@@ -223,5 +259,5 @@ export function applyTeamWrite(preview: TeamPreview, expected: string, options: 
     throw error;
   }
   const entry = parseEntry(fresh.after);
-  return { level: "team", label: entryLabel(entry, "team"), branch: branchStatus(fresh.path, fresh.after, defaultEntries(root)), entry };
+  return { level: "team", label: entryLabel(entry, "team"), branch: branchOf(root, fresh.path), entry };
 }

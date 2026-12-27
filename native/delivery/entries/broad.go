@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 
 	"github.com/mex-memory/mex/native/index"
 	"github.com/mex-memory/mex/native/internal/scope"
@@ -11,12 +12,14 @@ import (
 
 // The file index groups Go and other languages with prose under "other".
 // Keep the source suffixes and cutoff in step with src/knowledge/learned-scope.ts.
-var sourceSuffix = regexp.MustCompile(`(?i)\.(?:[cm]?[jt]sx?|pyi?|rs|cs|go|java|kts?|scala|rb|php|swift|c|cc|cpp|cxx|h|hh|hpp|m|mm|exs?|erl|hs|ml|fs|dart|lua|r|jl|clj|vue|svelte|zig|sol)$`)
+var sourceSuffix = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?i)\.(?:[cm]?[jt]sx?|pyi?|rs|cs|go|java|kts?|scala|rb|php|swift|c|cc|cpp|cxx|h|hh|hpp|m|mm|exs?|erl|hs|ml|fs|dart|lua|r|jl|clj|vue|svelte|zig|sol)$`)
+})
 
 const minSourceFilesForShare = 20
 
 func indexedSourcePaths(paths []string) []string {
-	return slices.DeleteFunc(paths, func(path string) bool { return !sourceSuffix.MatchString(path) })
+	return slices.DeleteFunc(paths, func(path string) bool { return !sourceSuffix().MatchString(path) })
 }
 
 func coversMostCode(scopes []string, sourcePaths func() []string) bool {

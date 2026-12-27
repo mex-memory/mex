@@ -6,7 +6,7 @@ import { automaticWorkEnabled } from "../controls/index.js";
 import { readBoundedTextFile, containedDirectory } from "../knowledge/files.js";
 import type { RecordWriter } from "../record/index.js";
 import type { EnqueueOptions, EnqueueResult } from "../record/jobs.js";
-import { shortHash } from "../record/project.js";
+import { checkoutKey, shortHash } from "../record/project.js";
 import { sessionWorkEnabled } from "./session.js";
 
 export const REQUEST_DIRECTORY = "judge-pending";
@@ -20,13 +20,33 @@ export const JudgeRequestSchema = z.object({
 export type JudgeRequest = z.infer<typeof JudgeRequestSchema>;
 export interface JudgeParams { checkout: string; agent: "claude" | "codex"; near: string[]; generation?: string; sessionId?: string; report?: true; }
 
+function readRequest(path: string): JudgeRequest | undefined {
+  const content = readBoundedTextFile(path, 16 << 10);
+  if (content === undefined) return undefined;
+  const request = JudgeRequestSchema.parse(JSON.parse(content));
+  return request;
+}
+
+/** The request for this checkout. The file may be named for another spelling of the same folder. */
 export function pendingJudgeRequest(directory: string, checkout: string): JudgeRequest | undefined {
   const root = containedDirectory(directory, [REQUEST_DIRECTORY]);
   if (!root) return undefined;
-  const content = readBoundedTextFile(join(root, `${shortHash(checkout)}.json`), 16 << 10);
-  if (content === undefined) return undefined;
-  const request = JudgeRequestSchema.parse(JSON.parse(content));
-  return request.checkout === checkout ? request : undefined;
+  const key = checkoutKey(checkout);
+  const named = readRequest(join(root, `${shortHash(key)}.json`)) ?? readRequest(join(root, `${shortHash(checkout)}.json`));
+  if (named && checkoutKey(named.checkout) === key) return named;
+  const handle = opendirSync(root);
+  try {
+    let file, visited = 0;
+    while ((file = handle.readSync())) {
+      if (++visited > 10_000) break;
+      if (!file.isFile() || !/^[a-f0-9]{24}\.json$/u.test(file.name)) continue;
+      try {
+        const request = readRequest(join(root, file.name));
+        if (request && file.name === `${shortHash(request.checkout)}.json` && checkoutKey(request.checkout) === key) return request;
+      } catch { /* a later pass reads a file that is still being written */ }
+    }
+  } finally { handle.closeSync(); }
+  return undefined;
 }
 
 function restoreClaim(claim: string, target: string): boolean {
@@ -87,7 +107,7 @@ export function queuePendingJudgements(
       const content = readBoundedTextFile(path, 16 << 10);
       const request = JudgeRequestSchema.parse(JSON.parse(content ?? ""));
       if (name !== `${shortHash(request.checkout)}.json`) continue;
-      const checkout = writer.db.prepare("SELECT project_id,state,off_until FROM checkouts WHERE path=?").get(request.checkout) as { project_id: string; state: string; off_until: string | null } | undefined;
+      const checkout = writer.db.prepare("SELECT project_id,state,off_until FROM checkouts WHERE path=?").get(checkoutKey(request.checkout)) as { project_id: string; state: string; off_until: string | null } | undefined;
       if (!checkout || checkout.project_id !== request.project_id) continue;
       if (checkout.state === "off" || (checkout.state === "off until" && Date.parse(checkout.off_until ?? "") > now)
         || !automaticWorkEnabled(writer, request.project_id, now) || request.not_before > now

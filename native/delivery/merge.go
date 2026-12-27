@@ -83,7 +83,16 @@ func mergedCards(cards []answerCard, plan []planned, receipts []record.Receipt) 
 			if notes >= mergedNotes || p.correction || p.action == "replaced" || folded[id] || !given[id] || !aboutSymbol(p.item.Entry, card.symPath, card.symName) {
 				continue
 			}
-			line := "Note: " + strings.TrimSpace(p.item.Entry.OneLine) + idSuffix(p.pointer, id)
+			claim := p.item.Entry.OneLine
+			if p.item.Entry.Learned() {
+				// The checked one-liner carries the trial label and any source
+				// attribution. Never substitute the stored claim for it.
+				claim = p.oneLine
+				if strings.TrimSpace(claim) == "" {
+					continue
+				}
+			}
+			line := "Note: " + strings.TrimSpace(claim) + idSuffix(p.pointer, id)
 			if utf8.RuneCountInString(text)+1+utf8.RuneCountInString(line) > mergedCardChars {
 				continue
 			}

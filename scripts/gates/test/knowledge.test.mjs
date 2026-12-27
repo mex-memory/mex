@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { gradeKnowledge, knowledgeEvidence } from '../knowledge-score.mjs';
+import { gradeKnowledge, knowledgeEvidence, KNOWLEDGE_CORPUS_SHA256 } from '../knowledge-score.mjs';
 import { validEvidence } from '../runner.mjs';
 
 function fixture() {
@@ -90,4 +90,29 @@ test('the corpus states its size; fewer than 40 claims is invalid evidence', () 
     assert.equal(evidence.status, ok ? 'pass' : 'fail', `size ${size}`);
     if (!ok) assert.equal(evidence.reason, 'invalid-evidence');
   }
+});
+
+test('C0 cannot hide loss of true facts in later delivery', () => {
+  const f = fixture();
+  for (const cp of f.observed.checkpoints.slice(1)) {
+    for (const row of cp.results) Object.assign(row, { delivery: 'withheld', rank: null, contains_original_claim: false });
+  }
+  const score = gradeKnowledge(f.corpus, f.observed, f.expected);
+  assert.equal(score.c0Ready, true);
+  assert.equal(score.all.counts.staleFull, 0);
+  assert.deepEqual(score.retentionMisses, ['C1', 'C2', 'C3', 'C4', 'C5']);
+  assert.equal(score.pass, false);
+});
+
+test('one revision falling below its pinned retention baseline fails even if every other revision improves', () => {
+  const f = fixture();
+  f.observed.dataset_sha256 = f.corpus.manifest.dataset_sha256 = f.expected.corpusSha256 = KNOWLEDGE_CORPUS_SHA256;
+  const cp = f.observed.checkpoints[5];
+  const hide = row => Object.assign(row, { delivery: 'withheld', rank: null, contains_original_claim: false });
+  cp.results.slice(22).forEach(hide);
+  assert.equal(gradeKnowledge(f.corpus, f.observed, f.expected).pass, true);
+  hide(cp.results[21]);
+  const score = gradeKnowledge(f.corpus, f.observed, f.expected);
+  assert.equal(score.pass, false);
+  assert.deepEqual(score.retentionMisses, ['C5']);
 });

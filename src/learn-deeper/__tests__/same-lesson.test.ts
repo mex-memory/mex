@@ -12,5 +12,10 @@ it("uses an explicit link to an existing norm for newly corroborating observatio
   expect(read(row).drafts[0]?.support).toMatchObject({ earlier: earlier[0]!.id, pulls: [4] });
   expect(read({ ...row, extends: "unknown" }).drafts).toEqual([]);
   expect(read(row, [{ ...earlier[0]!, refused: true } as typeof earlier[number]]).drops).toEqual({ "unknown-support": 1 });
-  expect(read({ ...row, extends: undefined }).drops).toEqual({ support: 1 });
+  // No earlier norm: a specific one-PR review is a file-scoped trial, not a drop and not a link.
+  const alone = read({ ...row, extends: undefined });
+  expect(alone.drops).toEqual({});
+  expect(alone.drafts[0]?.entry.scope).toEqual([fixturePath]);
+  expect(alone.drafts[0]?.support.earlier).toBeUndefined();
+  expect(read({ ...row, extends: undefined, text: "Prefer the existing retry helper for this queue." }).drops).toEqual({ support: 1 });
 });

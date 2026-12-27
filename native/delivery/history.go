@@ -3,6 +3,7 @@ package delivery
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"path"
 	"regexp"
 	"strconv"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
+	"github.com/mex-memory/mex/native/graph"
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/shellparse"
 	"github.com/mex-memory/mex/native/record"
@@ -146,18 +148,70 @@ func deliverHistory(h *record.Hooks, ev contract.Event, env Environment, notices
 	return strings.Join(blocks, "\n\n"), nil
 }
 
-var (
-	testCommandRE = sync.OnceValue(func() *regexp.Regexp {
-		return regexp.MustCompile(`(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:(?:--filter[= ]\S+|-F\s+\S+|-w\s+\S+|--workspace[= ]\S+|workspace\s+\S+|-r|--recursive)\s+)*(?:run\s+)?test\b|npx\s+(?:vitest|jest|mocha)\b|vitest\b|jest\b|mocha\b|pytest\b|python[0-9.]*\s+-m\s+(?:pytest|unittest)\b|go\s+test\b|cargo\s+(?:test|nextest)\b|dotnet\s+test\b|mvn\s+(?:\S+\s+)*test\b|gradlew?\s+(?:\S+\s+)*test\b|rspec\b|phpunit\b|tox\b|nox\b|make\s+(?:\S+\s+)*(?:test|check)\b|ctest\b)`)
-	})
-	gitHistoryRE = sync.OnceValue(func() *regexp.Regexp {
-		return regexp.MustCompile(`^git\s+(?:-C\s+\S+\s+)?(?:log|blame|show|annotate)\b`)
-	})
-)
+var gitHistoryRE = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^git\s+(?:-C\s+\S+\s+)?(?:log|blame|show|annotate)\b`)
+})
 
-// testCommand reports a shell command that runs tests.
+// testCommand reports a shell command that runs tests. A runner counts only
+// where a command starts, so `echo npm test` and a lint-only `make check` do not.
 func testCommand(command string) bool {
-	return len(command) <= 8192 && testCommandRE().MatchString(command)
+	if len(command) > 8192 {
+		return false
+	}
+	for _, seg := range shellparse.Segments(command) {
+		words := commandWords(seg)
+		if len(words) == 0 || isEcho(words[0]) {
+			continue
+		}
+		runner := unwrapRunners(words)
+		if vitestList(runner) {
+			continue
+		}
+		if directTestRunner(runner) || scriptNamedTest(words) || passesRunnerEntry(words) {
+			return true
+		}
+	}
+	return false
+}
+
+// passesRunnerEntry: a wrapper passes a test runner's entry file as an
+// argument (`-CommandArgs @('node_modules/vitest/vitest.mjs', 'run', …)`).
+func passesRunnerEntry(words []string) bool {
+	for _, w := range words[1:] {
+		if nodeModulesRunner(argWord(w)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// argWord strips the PowerShell array and quote marks around one argument.
+func argWord(w string) string {
+	w = strings.TrimPrefix(w, "@(")
+	return strings.Trim(w, "'\",;()")
+}
+
+// opaqueTestScript runs a script whose name says it runs tests
+// (`test-affected.ps1`, `./run-tests.sh`). MEX can't see which tests it ran.
+func opaqueTestScript(segment string) bool {
+	words := commandWords(segment)
+	runner := unwrapRunners(words)
+	if len(words) == 0 || directTestRunner(runner) || vitestList(runner) {
+		return false
+	}
+	for _, w := range words {
+		w = strings.TrimLeft(argWord(w), "&.")
+		base := strings.ToLower(baseName(w))
+		switch path.Ext(base) {
+		case ".ps1", ".sh", ".bash", ".bat", ".cmd", ".py", ".mjs", ".js", ".cjs":
+		default:
+			continue
+		}
+		if strings.Contains(base, "test") && !graph.TestPath(strings.ReplaceAll(w, "\\", "/")) {
+			return true
+		}
+	}
+	return false
 }
 
 // historyPaths lists the checkout-relative files a git history command names.
@@ -181,4 +235,62 @@ func historyPaths(command, cwd, checkout string) []string {
 		}
 	}
 	return out
+}
+
+// wrappedCommands are the commands a PowerShell wrapper runs for the agent:
+// a quoted command passed to a script (`& run.ps1 'npm run typecheck > log'`)
+// or a program and its arguments (`& run.ps1 -Command npm -CommandArgs
+// @('run', 'typecheck')`). Nothing is run; the words are only read.
+func wrappedCommands(segment string) []string {
+	words := shellparse.Words(segment)
+	if len(words) < 2 {
+		return nil
+	}
+	// The shell splits PowerShell's call operator `&` off as a separator, so
+	// the part starts with the script itself.
+	if b := baseName(words[0]); words[0] != "&" && b != "pwsh" && b != "powershell" && path.Ext(b) != ".ps1" {
+		return nil
+	}
+	var out []string
+	for i := 1; i < len(words); i++ {
+		w := words[i]
+		switch {
+		case strings.EqualFold(w, "-Command") && i+1 < len(words):
+			program := words[i+1]
+			var args []string
+			for j := i + 2; j < len(words); j++ {
+				if strings.EqualFold(words[j], "-CommandArgs") {
+					for k := j + 1; k < len(words); k++ {
+						// @('run','build:node') can be one word: split it at its commas.
+						for _, piece := range strings.Split(words[k], ",") {
+							if arg := argWord(piece); arg != "" {
+								args = append(args, arg)
+							}
+						}
+						if strings.HasSuffix(words[k], ")") {
+							break
+						}
+					}
+					break
+				}
+			}
+			out = append(out, strings.Join(append([]string{program}, args...), " "))
+			i++
+		case strings.Contains(w, " ") && !strings.HasPrefix(w, "-"):
+			out = append(out, w)
+		}
+	}
+	return out
+}
+
+// throughWrapper reports a command a wrapper runs that match accepts.
+func throughWrapper(segment string, match func(string) bool) bool {
+	for _, inner := range wrappedCommands(segment) {
+		for _, part := range shellparse.Segments(inner) {
+			if match(shellparse.WithoutRedirects(part)) {
+				return true
+			}
+		}
+	}
+	return false
 }

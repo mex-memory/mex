@@ -5,6 +5,11 @@
 // score. (The deleted 0.8 corpus had 132 claims; the 0.9 corpora differ.)
 const MIN_CLAIMS = 40;
 const CHECKPOINTS = 6;
+// Preserve delivery of useful facts on each revision of the pinned corpus.
+// A different corpus needs its own baseline. It must still deliver something
+// wherever there are true claims, even when C0 was perfect.
+export const KNOWLEDGE_CORPUS_SHA256 = '6d693e9985c432356f6f0f1bf5319bc87559bece082cbb40314ce6637c69b687';
+const PINNED_MIN_TRUE_FULL = [46, 35, 33, 27, 21, 20];
 const CHECK_BUDGET_MS = 1000;
 const SHA = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const DIGEST = /^[0-9a-f]{64}$/;
@@ -97,9 +102,14 @@ export function gradeKnowledge(corpus, observed, expected) {
   // Seed/read integrity at C0 cannot be replaced by an empty search result.
   const c0Ready = flat.filter(r => r.checkpoint === 'C0').every(r => r.verdict === 'held') && checkpoints.C0.counts.trueFull > 0;
   const slowCheckpoints = timings.filter(t => t.checks_ms >= CHECK_BUDGET_MS).length;
-  const failed = failedRows + slowCheckpoints + (c0Ready ? 0 : 1);
-  return { pass: failed === 0, checks: { total: CLAIMS * CHECKPOINTS + CHECKPOINTS + 1, failed, skipped: 0 },
-    all, checkpoints, timings, checkBudgetMs: CHECK_BUDGET_MS, c0Ready, policyViolations };
+  const retentionMisses = corpus.checkpoints.filter(({ id }, i) => {
+    const counts = checkpoints[id].counts;
+    const minimum = expected.corpusSha256 === KNOWLEDGE_CORPUS_SHA256 ? PINNED_MIN_TRUE_FULL[i] : Math.min(1, counts.true);
+    return counts.trueFull < minimum;
+  }).map(cp => cp.id);
+  const failed = failedRows + slowCheckpoints + retentionMisses.length + (c0Ready ? 0 : 1);
+  return { pass: failed === 0, checks: { total: CLAIMS * CHECKPOINTS + 2 * CHECKPOINTS + 1, failed, skipped: 0 },
+    all, checkpoints, timings, checkBudgetMs: CHECK_BUDGET_MS, c0Ready, retentionMisses, policyViolations };
 }
 
 // Only this narrow result belongs in the public three-OS report. The caller

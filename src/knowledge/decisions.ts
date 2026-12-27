@@ -7,8 +7,8 @@
  * the test of whether a decision is still true; this only decides when it
  * comes into force.
  */
-import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { gitMissingSentence, gitSlowSentence, runGit as runBounded } from "../git-run.js";
 import { join } from "node:path";
 import { openRecord, type RecordWriter } from "../record/index.js";
 import type { KnowledgeEntry } from "./entry.js";
@@ -32,12 +32,14 @@ export function decisionWords(message: string): string[] {
 
 export interface Git { (args: string[], input?: string): string | undefined; }
 export const runGit = (root: string): Git => (args, input) => {
-  if (input === undefined) {
-    try { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", timeout: 20_000, maxBuffer: 64 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }); }
-    catch { return undefined; }
-  }
-  const r = spawnSync("git", ["-C", root, ...args], { input, encoding: "utf8", timeout: 20_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
-  return r.status === 0 ? r.stdout : undefined;
+  // One walk. A miss must not look like "this commit is not on the branch": that withdraws a decision.
+  const result = runBounded({
+    args: ["-C", root, ...args], input, mode: "once", timeoutMs: 20_000,
+    maxBuffer: input === undefined ? 64 * 1024 * 1024 : 16 * 1024 * 1024,
+  });
+  if (result.kind === "unanswered") throw new Error(gitSlowSentence("change which decisions are in force"));
+  if (result.kind === "missing") throw new Error(gitMissingSentence("change which decisions are in force"));
+  return result.kind === "ok" ? result.stdout : undefined;
 };
 
 /** The default branch: origin's HEAD, else main, else master. */

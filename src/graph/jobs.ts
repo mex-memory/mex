@@ -14,14 +14,16 @@
 //
 // The graph code loads only when a batch runs, so listing jobs stays cheap.
 
+import { setupPrerequisite } from "../repo-start/setup-job-state.js";
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { JobPermanentError, registerJobKind } from "../record/jobs.js";
 import { backgroundUninstalled } from "../record/background-stop.js";
 import type { RecordWriter } from "../record/index.js";
 import type { GraphCandidateProcessOptions } from "./candidate-process.js";
+import { composeCodeMapSummary } from "./coverage-line.js";
 
-export interface GraphJobParams { checkout: string }
+export interface GraphJobParams { checkout: string; setupRun?: string }
 
 /** Where a project's warm-path state lives: beside its graph files. */
 export function graphStateFile(indexDirectory: string): string {
@@ -102,6 +104,11 @@ registerJobKind<GraphJobParams, { runs: number }>({
   scope: "project",
   // A build publishes a new file and moves a pointer; running it twice is harmless.
   sideEffects: "idempotent",
+  blockedBy: setupPrerequisite,
+  joins(open, params) {
+    const current = JSON.parse(open.params) as typeof params;
+    return params.setupRun === undefined || current.setupRun === params.setupRun && current.checkout === params.checkout;
+  },
   async runBatch({ params, checkpoint, progress, writer, signal }) {
     const [{ ensureGraphCurrent }, { GraphCandidateProcessError, graphWorkerJobReason }] = await Promise.all([
       import("./maintenance.js"),
@@ -136,9 +143,19 @@ registerJobKind<GraphJobParams, { runs: number }>({
     checkShutdown(writer, signal);
     const upgrade = upgradeEntryChecks({ projectPath: params.checkout });
     const skipped = result.skipped ?? [];
-    const parts = [result.operation === "unchanged"
-      ? "The code map was already current"
-      : `Code map ${result.operation === "rebuild" ? "built" : "refreshed"}: ${plural(result.filesIndexed, "file")}, ${plural(result.nodesCreated, "definition")}`];
+    // The histogram the build just stored. Verifying it would stat the tree
+    // again. `filesIndexed` is 0 when the map was already current, so the
+    // file count comes from the map itself.
+    const { readStoredGraphCoverage } = await import("./coverage.js");
+    const coverage = await readStoredGraphCoverage(params.checkout, false);
+    const mapped = result.status.inspected === false ? result.filesIndexed : result.status.parseHealth.total;
+    const parts = [composeCodeMapSummary({
+      operation: result.operation,
+      filesIndexed: result.filesIndexed,
+      nodesCreated: result.nodesCreated,
+      mappedFiles: mapped,
+      histogram: coverage?.histogram,
+    })];
     if (upgrade.upgraded > 0) parts.push(`${plural(upgrade.upgraded, "note")} now checked by code fingerprint`);
     if (skipped.length > 0) {
       const reasons = [...new Set(skipped.map((s) => s.reason === "corpus-limit" ? "too big" : s.reason))].join(", ");

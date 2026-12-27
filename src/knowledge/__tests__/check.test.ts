@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -7,7 +7,8 @@ import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook
 import { buildIndex } from "../../file-index/build.js";
 import { literalPattern } from "../../file-index/classify.js";
 import { indexDirectory, writePatterns } from "../../file-index/store.js";
-import { formatCheck, recordCheck, runCheck, storeGates, type CheckReport } from "../check.js";
+import { openRecord, projectIdentity } from "../../record/index.js";
+import { cachedVerdicts, formatCheck, recordCheck, runCheck, storeGates, type CheckReport } from "../check.js";
 import { knowledgeProject } from "../context.js";
 import { serializeEntry, type EntryCheck, type KnowledgeEntry } from "../entry.js";
 import { references } from "../references.js";
@@ -130,6 +131,23 @@ describe.skipIf(!enabled)("mex check with the native evaluator", () => {
     git(root, "add", "."); git(root, "commit", "-q", "-m", "base");
     return root;
   }
+
+  it("saves the first check for a registered repo, leaving standalone and diff checks read-only", () => {
+    const root = setup();
+    const options = { projectPath: root, binary };
+    const writer = openRecord({});
+    const hooks = writer.location.hooks;
+    try {
+      expect(runCheck(options).source).toBe("native");
+      expect(existsSync(hooks)).toBe(false);
+      writer.register(projectIdentity(root));
+    } finally { writer.close(); }
+    expect(runCheck({ ...options, diff: "HEAD" }).source).toBe("native");
+    expect(existsSync(hooks)).toBe(false);
+    expect(runCheck(options).counts.held).toBe(2);
+    const project = knowledgeProject(options);
+    expect(cachedVerdicts(options, project.projectId, project.root)?.get("mx_cors001")).toBe("held");
+  });
 
   it("the cors demo: a reformatted list stays held, a changed list is withheld and fails the run", () => {
     const root = setup();

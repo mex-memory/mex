@@ -170,6 +170,8 @@ function remediationFor(code: DriftIssue["code"]): string | null {
   switch (code) {
     case "STALE_FILE":
       return "Review the file against reality, update it if needed, then bump last_updated.";
+    case "GIT_UNREAD":
+      return "Run this again when Git is responding.";
     case "MISSING_PATH":
       return "Fix the referenced path or remove stale documentation.";
     case "DEAD_COMMAND":

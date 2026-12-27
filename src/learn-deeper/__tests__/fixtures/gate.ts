@@ -4,6 +4,8 @@ import type { GateVerdict } from "../../norm-gate.js";
 const TARGETS = "\n\nTarget rules:\n";
 const COMPARISONS = "\n\nDrafts for duplicate comparison:\n";
 
+// All supported writer versions identify the comparison set before the observations.
+export const isNormPrompt = (prompt: string): boolean => prompt.includes("\nExisting rules and refusals:\n");
 export const isGatePrompt = (prompt: string): boolean => prompt.startsWith("Check draft rules for coding agents") && prompt.includes(TARGETS);
 
 export function gateTargets(prompt: string): Array<{ id: string; text: string }> {

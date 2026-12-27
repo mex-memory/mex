@@ -40,11 +40,14 @@ it("keeps repeated code under one reference and only allows reasonless stated ex
   ] });
   const units = prUnits([change]);
   const prompt = triagePrompt(units, 24);
-  expect(prompt).toContain("Code [h1]:");
-  expect(prompt).toContain("Code: [h1]");
-  expect(prompt).toContain("Code [h2]:");
-  expect(prompt.match(/queue\.send\(request\)/gu)).toHaveLength(2);
-  expect(triagePrompt(units, 22).match(/queue\.send\(request\)/gu)).toHaveLength(3);
+  const saved = renderUnits(units, { shareHunks: true }).text;
+  expect(saved).toContain("Code [h1]:");
+  expect(saved).toContain("Code: [h1]");
+  expect(saved).toContain("Code [h2]:");
+  expect(saved.match(/queue\.send\(request\)/gu)).toHaveLength(2);
+  expect(renderUnits(units).text.match(/queue\.send\(request\)/gu)).toHaveLength(3);
+  expect(prompt).not.toContain("queue.send(request)");
+  expect(triagePrompt(units, 22)).not.toContain("queue.send(request)");
   const { why: _why, ...rest } = fields;
   expect(prompt).toContain("Use true to cite the whole line");
   expect(prompt).toContain("Omit why when a stated expectation has no reason");
@@ -83,6 +86,30 @@ it("keeps identical checked observations with short keys and ignores a bare reje
   expect(invalid).toEqual({ response: "valid", observations: [], drops: {
     "quote-not-found": 1, "no-policy-reason": 1, "not-maintainer": 1, format: 1, "unknown-item": 1,
   } });
+});
+
+it("keeps prose and inline names while removing code blocks from every triage input", () => {
+  const first = "Keep `queueTransport` for retries.";
+  const last = "Use the existing dispatch queue.";
+  const text = [first, "> ````ts", "> hiddenFence();", "> ```", "> ````", "",
+    "```suggestion:-1+1", "hiddenSuggestion();", "```", "",
+    "    @@ -1 +1 @@", "    -hiddenBefore();", "    +hiddenAfter();", "",
+    "One more detail.", "    -hiddenLooseOld();", "    +hiddenLooseNew();",
+    "@@ -8 +8 @@", "-hiddenOld();", "+hiddenNew();", last].join("\r\n");
+  const change = candidate(1, text, { prText: "Explain the tradeoff.\n\n~~~diff\n+hiddenDescription();\n~~~",
+    lines: [{ id: "review", at: fixtureAt, role: "maintainer", text, hunk: "@@ -1 +1 @@\n+hiddenForgeHunk();" }],
+    context: [{ id: "author", at: fixtureAt, role: "PR author", text: "We can do that.\n```ts\nhiddenUnclosed();" }],
+  });
+  const units = prUnits([change]);
+  const prompt = triagePrompt(units);
+  for (const prose of [first, last, "Explain the tradeoff.", "We can do that."]) expect(prompt).toContain(prose);
+  expect(prompt).not.toMatch(/hidden|Code \[h/u);
+  const answer = (q: string) => JSON.stringify({ o: [{ i: "i1", q, n: fixtureNorm, k: "tests",
+    s: [fixturePath], f: "stated", g: true, r: "unknown" }] });
+  const candidates = new Map([[change.id, change]]);
+  expect(parseTriage(answer(last), units, candidates).observations).toMatchObject([{ quote: last }]);
+  expect(parseTriage(answer("hiddenSuggestion();"), units, candidates).drops).toEqual({ "quote-not-found": 1 });
+  expect(parseTriage(answer(first + " " + last), units, candidates).drops).toEqual({ "quote-not-found": 1 });
 });
 
 it("uses one chronological PR block, and splits an overlarge PR by lines with its header", () => {

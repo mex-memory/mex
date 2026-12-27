@@ -1,12 +1,17 @@
-import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
+import { gitMissingSentence, gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { join } from "node:path";
 import { z } from "zod";
+import { recordReviewAnswer } from "./answers.js";
+import { conflictDecision } from "./conflicts.js";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../record/index.js";
-import { projectIdentity, realPath } from "../record/project.js";
+import { repositoryRoot, realPath } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { EntrySchema, KnowledgeError, serializeEntry, type KnowledgeEntry } from "../knowledge/entry.js";
+import { splitEditRevision, stampEditRevision } from "../knowledge/edit-revision.js";
 import { editedEntry } from "../knowledge/mutations.js";
+import { withPersonalNoteChecks } from "../knowledge/personal-checks.js";
+import { refreshKnowledgeChecks } from "../knowledge/refresh-checks.js";
 import { gateEntry } from "../knowledge/gates.js";
 import { useConflict, type ObserveChecks } from "../knowledge/gate.js";
 import { references } from "../knowledge/references.js";
@@ -23,7 +28,7 @@ import { learningMetadata } from "../filter/metadata.js";
 import { verifySources } from "../filter/publication.js";
 import { claimHash } from "../knowledge/state.js";
 import { entryProducer } from "../knowledge/producers.js";
-import { canonicalBytes, memberRevision, snapshotReview, type ReviewGroup } from "./queue.js";
+import { canonicalBytes, groupRevision, hasRetiredReviewSource, memberRevision, snapshotReview, type ReviewGroup, type ReviewScanLimits } from "./queue.js";
 import { legacyJudge, put, rows, storedItems, ReviewItem, REVIEW_VISIBLE } from "./state.js";
 
 export type ReviewAction = "share" | "keep" | "edit" | "use";
@@ -37,16 +42,27 @@ export interface ReviewPreview { id: string; action: ReviewAction; revision: str
 interface Prepared { preview: ReviewPreview; group: ReviewGroup; entry: KnowledgeEntry; team?: TeamPreview; at: Position; names?: string; notes: ReturnType<typeof readNotes>; }
 const stale = () => new KnowledgeError("STALE_PREVIEW", "Review inputs changed; preview the action again.");
 function trackedNames(root: string): string {
-  return execFileSync("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-    { windowsHide: true, env: backgroundEnvironment(), encoding: "utf8", timeout: 1500, maxBuffer: 1 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  const result = runGit({
+    args: ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    env: backgroundEnvironment(), maxBuffer: 1 << 20,
+  });
+  if (result.kind === "ok") return result.stdout;
+  if (result.kind === "unanswered") throw new Error(gitSlowSentence("review this"));
+  if (result.kind === "missing") throw new Error(gitMissingSentence("review this"));
+  throw new Error(gitRefusedSentence(result.stderr, "review this"));
 }
-function choose(groups: ReviewGroup[], selector: string): ReviewGroup {
-  const visible = groups.slice(0, REVIEW_VISIBLE);
+interface ReviewSelection {
+  allCards: true;
+  expectedGroupRevision?: string;
+  limits?: ReviewScanLimits;
+}
+function choose(groups: ReviewGroup[], selector: string, selection?: ReviewSelection): ReviewGroup {
+  const visible = selection?.allCards ? groups : groups.slice(0, REVIEW_VISIBLE);
   const group = /^[1-5]$/u.test(selector) ? visible[Number(selector) - 1] : visible.find(g => g.id === selector);
   if (!group) throw new KnowledgeError("NOT_FOUND", "That card is no longer in the visible Review queue. Run mex review again.");
+  if (selection?.expectedGroupRevision !== undefined && groupRevision(group) !== selection.expectedGroupRevision) throw stale();
   return group;
 }
-function groupRevision(group: ReviewGroup): string { return hash(JSON.stringify(group)); }
 function sourceProof(writer: RecordWriter, project: string, group: ReviewGroup): void {
   for (const { item } of group.members) {
     if (item.source.producer !== "learning") continue;
@@ -57,12 +73,21 @@ function sourceProof(writer: RecordWriter, project: string, group: ReviewGroup):
     }
   }
 }
-async function prepare(selector: string, action: ReviewAction, text: string | undefined, options: KnowledgeOptions, deps: ReviewDependencies): Promise<Prepared> {
+interface ReviewInput {
+  text?: string;
+  fields?: { oneLine: string; kind: KnowledgeEntry["mex"]["kind"]; scope: string[] };
+  expect?: string;
+  apply?: boolean;
+}
+
+async function prepare(selector: string, action: ReviewAction, { text, fields }: ReviewInput, options: KnowledgeOptions, deps: ReviewDependencies, selection?: ReviewSelection): Promise<Prepared> {
   const project = knowledgeProject(options), reader = openRecordReadOnly(options);
   if (!reader) throw new KnowledgeError("NOT_FOUND", "There are no rules waiting for Review.");
   let group: ReviewGroup;
-  try { group = choose(snapshotReview(reader, project.projectId, project.location.home, project.root, deps.clock()), selector); }
-  finally { reader.close(); }
+  try {
+    group = choose(snapshotReview(reader, project.projectId, project.location.home, project.root, deps.clock(), selection?.limits), selector, selection);
+    if (selection?.allCards && hasRetiredReviewSource(reader, project.projectId, group)) throw stale();
+  } finally { reader.close(); }
   if (group.upkeep) throw new KnowledgeError("INVALID_OPTION", "Use the action on this local Review card.");
   const notes = readNotes(project.location.home, project.projectId);
   let entry = group.entry, team: TeamPreview | undefined, names: string | undefined;
@@ -78,11 +103,12 @@ async function prepare(selector: string, action: ReviewAction, text: string | un
   if (action === "use") throw new KnowledgeError("INVALID_OPTION", "Only a contradiction can be resolved with use.");
   if (action === "edit") {
     if (!text) throw new KnowledgeError("INVALID_ENTRY", "Supply the corrected rule in plain words.");
-    entry = gateEntry(editedEntry(entry, { text }, new Date(deps.clock())), references(project.root));
+    entry = gateEntry(editedEntry(entry, { ...fields, text }, new Date(deps.clock())), references(project.root));
     if (entry.mex.source.quote !== text) throw new KnowledgeError("UNVERIFIED_SOURCE", "The correction's quote changed during validation.");
+    entry = withPersonalNoteChecks(entry, project, options);
   }
   if (action === "share") {
-    if (projectIdentity(project.root).rootPath !== realPath(project.root)) throw stale();
+    if (repositoryRoot(project.root) !== realPath(project.root)) throw stale();
     if (!(await deps.repository(project.root)).authorized) throw new KnowledgeError("TEAM_AUTHORITY", "Repository write access or a merged contribution could not be verified.");
     if (!entry.mex.checks.length || entry.mex.checks.some(c => c.kind === "legacy-grounding")) throw new KnowledgeError("CHECKS_REQUIRED", "The rule needs current code checks before it can be shared. Edit it or keep it personal.");
     // Re-observe the same targets. Never renew a failed claim with new baselines.
@@ -96,11 +122,13 @@ async function prepare(selector: string, action: ReviewAction, text: string | un
   const after = serializeEntry(entry), path = `personal/notes/${entry.mex.id}.md`;
   const diff = team?.diff ?? canonicalFileDiff(path as RepoRelativePath, notes.files.get(entry.mex.id) ?? null, after);
   const revision = hash(JSON.stringify({ project: project.projectId, root: project.root, action, group: groupRevision(group), after, team, notes: notes.digest, at, names }));
-  const message = action === "share" ? "Share this rule in the current working tree." : action === "keep" ? "Keep this rule personal; never ask about this claim again." : "Save this correction personally. Its checks must be recorded before sharing.";
+  const message = action === "share" ? "Share this rule in the current working tree." : action === "keep" ? "Keep this rule personal; never ask about this claim again." : "Save this correction personally.";
   return { preview: { id: group.id, action, revision, diff, message }, group, entry, team, notes, at, names };
 }
-function finish(writer: RecordWriter, project: string, prepared: Pick<Prepared, "group" | "entry">, action: ReviewAction): void {
+function finish(writer: RecordWriter, project: string, prepared: Pick<Prepared, "group" | "entry">, action: ReviewAction, now: number): void {
   const { group, entry } = prepared;
+  const choice = action === "share" ? "Shared" : action === "edit" ? "Edited" : "Kept";
+  recordReviewAnswer(writer, project, group.id, now, choice, entry.mex.one_line, `${project}:${action === "share" ? "team" : "onlyYou"}:${entry.mex.id}`);
   if (action === "keep") put(writer, project, `review.keep.${claimHash(group.entry.text).slice(7)}`, { version: 1 });
   for (const { row, item } of group.members) {
     writer.db.prepare("UPDATE review SET state=? WHERE id=? AND project_id=? AND state='pending'").run(action === "share" ? "accepted" : "dismissed", row.id, project);
@@ -117,7 +145,7 @@ function finish(writer: RecordWriter, project: string, prepared: Pick<Prepared, 
     writer.db.prepare("DELETE FROM settings WHERE scope=? AND key IN (?,?)").run(project, `learning.note.${entry.mex.id}`, `learning.offer.${entry.mex.id}`);
   }
 }
-async function recoverShare(selector: string, options: KnowledgeOptions, expected: string, deps: ReviewDependencies): Promise<ReviewPreview | undefined> {
+async function recoverShare(selector: string, options: KnowledgeOptions, expected: string, deps: ReviewDependencies, selection?: ReviewSelection): Promise<ReviewPreview | undefined> {
   if (!/^sha256:[a-f0-9]{64}$/u.test(expected)) return undefined;
   const project = knowledgeProject(options), reader = openRecordReadOnly(options);
   if (!reader) return undefined;
@@ -128,8 +156,9 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
     if (!sharingEnabled(reader, project.projectId, project.root)) throw stale();
     intent = ShareIntent.parse(JSON.parse(row.value));
   } finally { reader.close(); }
+  if (selection?.expectedGroupRevision !== undefined && groupRevision(intent.group) !== selection.expectedGroupRevision) throw stale();
   if (intent.root !== project.root || intent.preview.revision !== expected || ![intent.preview.id, "1", "2", "3", "4", "5"].includes(selector)) throw stale();
-  if (projectIdentity(project.root).rootPath !== realPath(project.root)) throw stale();
+  if (repositoryRoot(project.root) !== realPath(project.root)) throw stale();
   const team = prepareTeamWrite(intent.group.entry, { ...options, projectPath: project.root }, intent.group.entry.mex.source.quote);
   if (team.before !== team.after) return undefined; // publication has not happened
   const checks = intent.group.entry.mex.checks, names = trackedNames(project.root);
@@ -141,6 +170,7 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
       writer.db.exec("BEGIN IMMEDIATE");
       try {
         if (trackedNames(project.root) !== names || !sharingEnabled(writer, project.projectId, project.root)) throw stale();
+        if (selection?.allCards && hasRetiredReviewSource(writer, project.projectId, intent.group)) throw stale();
         const pending = rows(writer, project.projectId), items = storedItems(writer, project.projectId);
         for (const member of intent.group.members) {
           const row = pending.find(row => row.id === member.row.id), item = row && (items.get(row.id) ?? legacyJudge(writer, row));
@@ -160,30 +190,50 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
         const fresh = prepareTeamWrite(intent.group.entry, { ...options, projectPath: project.root }, intent.group.entry.mex.source.quote);
         if (fresh.before !== team.after || fresh.after !== team.after) throw stale();
         sourceProof(writer, project.projectId, intent.group);
-        finish(writer, project.projectId, { group: intent.group, entry: intent.group.entry }, "share");
+        finish(writer, project.projectId, { group: intent.group, entry: intent.group.entry }, "share", deps.clock());
         writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, intentKey(expected)); writer.db.exec("COMMIT");
       } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
     });
     return intent.preview;
   } finally { writer.close(); }
 }
+/** The token the person copies. Edit and use carry the preview's instant; keep stays a bare hash. */
+function shownPreview(action: ReviewAction, prepared: Prepared, deps: ReviewDependencies): ReviewPreview {
+  if (action === "use") return { ...prepared.preview, revision: stampEditRevision(new Date(deps.clock()), prepared.preview.revision) };
+  return presentedPreview(action, prepared);
+}
+
+/** The edit's revision covers the entry, which records the preview's instant. */
+function presentedPreview(action: ReviewAction, prepared: Prepared): ReviewPreview {
+  if (action !== "edit") return prepared.preview;
+  const instant = /^mex edit (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/.exec(prepared.entry.mex.source.ref)?.[1];
+  if (!instant) return prepared.preview;
+  return { ...prepared.preview, revision: stampEditRevision(new Date(instant), prepared.preview.revision) };
+}
+
 /** Every mutation is bound to a freshly computed exact preview. */
 export async function reviewAction(selector: string, action: ReviewAction, options: KnowledgeOptions,
-  input: { text?: string; expect?: string; apply?: boolean } = {}, overrides: Partial<ReviewDependencies> = {}): Promise<{ applied: boolean; preview: ReviewPreview }> {
-  const deps = { ...defaults, ...overrides };
+  input: ReviewInput = {}, overrides: Partial<ReviewDependencies> = {}, selection?: ReviewSelection): Promise<{ applied: boolean; preview: ReviewPreview }> {
+  const stamped = (action === "edit" || action === "use") && input.apply && input.expect ? splitEditRevision(input.expect) : undefined;
+  // Use writes the retirement day from the clock. A bare hash would take the day at apply time, which can be the next UTC day.
+  if (action === "use" && input.apply && !stamped) throw stale();
+  const deps = stamped ? { ...defaults, ...overrides, clock: () => stamped.at.getTime() } : { ...defaults, ...overrides };
+  const expected = stamped?.revision ?? input.expect;
   if (action === "share" && input.apply && input.expect) {
-    const recovered = await recoverShare(selector, options, input.expect, deps);
+    const recovered = await recoverShare(selector, options, input.expect, deps, selection);
     if (recovered) return { applied: true, preview: recovered };
   }
-  const prepared = await prepare(selector, action, input.text, options, deps);
-  if (!input.apply) return { applied: false, preview: prepared.preview };
-  if (!input.expect || input.expect !== prepared.preview.revision) throw stale();
+  const prepared = await prepare(selector, action, input, options, deps, selection);
+  if (!input.apply) return { applied: false, preview: shownPreview(action, prepared, deps) };
+  if (!expected || expected !== prepared.preview.revision) throw stale();
+  const decidedAt = (overrides.clock ?? defaults.clock)();
   const project = knowledgeProject(options);
   const validate = (writer: RecordWriter) => {
-    const current = choose(snapshotReview(writer, project.projectId, project.location.home, project.root, deps.clock()), prepared.group.id);
-    if (groupRevision(current) !== groupRevision(prepared.group)) throw stale();
+    const current = choose(snapshotReview(writer, project.projectId, project.location.home, project.root, deps.clock(), selection?.limits), prepared.group.id, selection);
+    if (groupRevision(current) !== groupRevision(prepared.group)
+      || (selection?.allCards && hasRetiredReviewSource(writer, project.projectId, current))) throw stale();
     if (action === "share") {
-      if (projectIdentity(project.root).rootPath !== realPath(project.root) || trackedNames(project.root) !== prepared.names) throw stale();
+      if (repositoryRoot(project.root) !== realPath(project.root) || trackedNames(project.root) !== prepared.names) throw stale();
       for (const check of prepared.entry.mex.checks) for (const [path, baseline] of Object.entries(check.files)) {
         const raw = readSource(project.root, path); if (raw === null || hash(raw) !== baseline) throw stale();
       }
@@ -198,6 +248,9 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
           validate(writer);
           if (readNotes(project.location.home, project.projectId).digest !== prepared.notes.digest) throw stale();
         },
+      }, (writer) => {
+        put(writer, project.projectId, conflictDecision(conflict), "Used");
+        recordReviewAnswer(writer, project.projectId, id, decidedAt, "Used the new one", conflict.entry.mex.one_line, `${project.projectId}:onlyYou:${conflict.entry.mex.id}`);
       });
       if (result.status !== "accepted") throw new KnowledgeError("PROPOSAL_WITHHELD", `The proposal could not be saved (${result.reason}).`);
     } else {
@@ -206,6 +259,10 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
         writer.db.exec("BEGIN IMMEDIATE");
         validate(writer);
         writer.db.prepare("UPDATE review SET state='dismissed' WHERE id=? AND project_id=? AND state='pending'").run(id, project.projectId);
+        put(writer, project.projectId, conflictDecision(conflict), "Kept");
+        const current = conflict.conflicts[0];
+        recordReviewAnswer(writer, project.projectId, id, decidedAt, "Kept the old one", conflict.entry.mex.one_line,
+          current && `${project.projectId}:${current.level === "personal" ? "onlyYou" : current.level}:${current.id}`);
         // Learn deeper stores a source proof for a proposal sent to Review. Keep drops the proposal, so its proof goes too,
         // unless a saved note or another open card still uses that id.
         const proposed = conflict.entry.mex.id;
@@ -232,13 +289,16 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
           put(writer, project.projectId, intentKey(input.expect!), ShareIntent.parse({ version: 1, root: project.root, preview: prepared.preview, group: prepared.group }));
           writer.db.exec("COMMIT"); writer.db.exec("BEGIN IMMEDIATE"); validate(writer);
           applyTeamWrite(prepared.team!, prepared.team!.revision, { ...options, projectPath: project.root }, prepared.entry.mex.source.quote);
-          finish(writer, project.projectId, prepared, action);
+          finish(writer, project.projectId, prepared, action, decidedAt);
           writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, intentKey(input.expect!)); writer.db.exec("COMMIT");
         } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
       });
     } else {
       const files = new Map(prepared.notes.files); files.set(prepared.entry.mex.id, serializeEntry(prepared.entry));
-      publishNotes(writer, project.projectId, prepared.notes, files, () => finish(writer, project.projectId, prepared, action), { validate: () => validate(writer) });
+      publishNotes(writer, project.projectId, prepared.notes, files, () => finish(writer, project.projectId, prepared, action, decidedAt), { validate: () => validate(writer) });
+      if (action === "edit" && prepared.entry.mex.checks.length) {
+        await refreshKnowledgeChecks(writer, project.projectId, project.root, AbortSignal.timeout(20_000));
+      }
     }
     return { applied: true, preview: prepared.preview };
   } finally { writer.close(); }

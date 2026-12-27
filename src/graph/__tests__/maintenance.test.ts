@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,8 +8,10 @@ import { currentGraphPath, graphLocation, graphPointerFile, readGraphPointer } f
 import { inspectGraphStatus } from "../status.js";
 import { openSqlite } from "../db/sqlite.js";
 
+const roots: string[] = [];
 function fixture(): string {
   const root = mkdtempSync(join(tmpdir(), "graph-maintenance-"));
+  roots.push(root);
   writeFileSync(join(root,"example.py"),"def answer():\n    return 1\n");
   return root;
 }
@@ -22,7 +24,10 @@ function leftovers(root: string): string[] {
 function change(root: string): void { writeFileSync(join(root,"example.py"),"def changed():\n    return 2\n"); }
 function bytes(root: string): Buffer { return readFileSync(currentGraphPath(root)); }
 
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.unstubAllEnvs();
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 describe("immutable graph maintenance", () => {
   it("builds a missing graph through a validated candidate without leftovers", async () => {

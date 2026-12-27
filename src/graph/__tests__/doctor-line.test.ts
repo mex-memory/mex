@@ -33,7 +33,7 @@ function status(overrides: Partial<GraphStatus> = {}): GraphStatus {
 
 it.each<[string, GraphStatus | undefined, boolean, string, string]>([
   ["a fresh map", status(), false, "fresh", "built and fresh"],
-  ["a running build", undefined, true, "building", "building in the background (mex jobs)"],
+  ["a running build", undefined, true, "building", "building (mex jobs)"],
   ["a stale map", status({
     status: "stale", changes: { ...status().changes, total: 3 },
     diagnostics: [{ code: "GRAPH_SOURCE_CORPUS_MISMATCH", severity: "warning", message: "changed", remediation: [{ label: "Refresh graph", command: "mex graph refresh" }] }],

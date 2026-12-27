@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { waitForExit } from "../../__tests__/process-exit.js";
 import { rebuildGraph, refreshGraph } from "../maintenance.js";
 import { openGraphRead } from "../overlay-open.js";
 import { graphLocation, readGraphPointer } from "../storage.js";
@@ -16,12 +17,17 @@ import { openWarmCheckout } from "../warm.js";
 
 const binary = graphEngineBinary();
 const roots: string[] = [];
+// Resident engines: close() only asks them to stop, and an engine still exiting holds its graph in the home.
+const engines: number[] = [];
 beforeAll(() => {
   vi.stubEnv("MEX_GRAPH_STORAGE", "v5");
   vi.stubEnv("MEX_GRAPH_ENGINE_LANGUAGES", "typescript,javascript");
 });
 afterAll(() => vi.unstubAllEnvs());
-afterAll(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterAll(async () => {
+  await waitForExit(engines.splice(0));
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 async function inHome<T>(home: string, work: () => Promise<T> | T): Promise<T> {
   const previous = process.env.MEX_HOME;
@@ -67,6 +73,8 @@ describe.skipIf(!binary)("overlay dependencies", () => {
     expect(await inHome(home, () => calls(root))).toEqual(expected);
 
     const warm = await inHome(home, () => openWarmCheckout(root));
+    const pid = (warm as { pid?: number }).pid;
+    if (pid !== undefined) engines.push(pid);
     try {
       writeFileSync(join(root, "src/a.ts"), `${A.replace("return 1;", "return 3;")}\nexport function g(): number {\n  return 2;\n}\n`);
       expect(await inHome(home, () => warm.edit(["src/a.ts"]))).toMatchObject({ status: "published" });
@@ -86,6 +94,8 @@ describe.skipIf(!binary)("overlay dependencies", () => {
     writeFileSync(join(root, "src/b.ts"), B);
     await inHome(home, () => rebuildGraph(root));
     const warm = await inHome(home, () => openWarmCheckout(root));
+    const pid = (warm as { pid?: number }).pid;
+    if (pid !== undefined) engines.push(pid);
     try {
       writeFileSync(join(root, "src/a.ts"), A.replace("  return 1;\n", "  const one = 1;\n  return one;\n"));
       expect(await inHome(home, () => warm.edit(["src/a.ts"]))).toMatchObject({ status: "published" });

@@ -5,6 +5,7 @@ import (
 	"path"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/mex-memory/mex/native/index/shift"
 )
@@ -13,7 +14,7 @@ import (
 // try them. Must match EXTENSIONS in src/file-index/imports.ts.
 var importExtensions = []string{"", ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", "/index.ts", "/index.tsx", "/index.js", "/index.jsx", "/index.mjs"}
 
-var jsExtension = regexp.MustCompile(`\.(js|jsx|mjs|cjs)$`)
+var jsExtension = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`\.(js|jsx|mjs|cjs)$`) })
 
 // resolveImport resolves a relative import (./x, ../x) of an indexed file to
 // an indexed path. Package imports and paths outside the checkout name no
@@ -29,7 +30,7 @@ func resolveImport(from, importer string, known map[string]bool) (string, bool) 
 	if known[base] {
 		return base, true
 	}
-	stem := jsExtension.ReplaceAllString(base, "")
+	stem := jsExtension().ReplaceAllString(base, "")
 	for _, ext := range importExtensions {
 		if known[stem+ext] {
 			return stem + ext, true

@@ -1,6 +1,7 @@
 package devin
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/mex-memory/mex/native/internal/adapter"
@@ -39,4 +40,59 @@ func TestReplies(t *testing.T) {
 		{Name: "post-compaction-context-dropped", Fixture: "PostCompaction", Reply: contract.Reply{Context: "x"}, Dropped: []string{"context"}},
 		{Name: "stop-deny", Fixture: "Stop", Reply: contract.Reply{Decision: contract.Deny, Reason: "[mex proof]\nrun the tests first"}},
 	})
+}
+
+// TestStopSendBackStaysABlock proves a Stop denial is a decision block, and
+// that the Claude Code Stop shape does not leak in with it. Other replies
+// still render through Claude Code.
+func TestStopSendBackStaysABlock(t *testing.T) {
+	ev := adaptertest.ParseFixture(t, Profile{}, "Stop")
+	out, dropped := Profile{}.Render(ev, contract.Reply{
+		Decision:   contract.Deny,
+		Reason:     "[mex proof]\nrun the tests first",
+		Context:    "[mex extra]\nnot for Devin",
+		PersonLine: "mex: run the tests",
+	})
+	if strings.Join(dropped, ",") != "context,person_line" {
+		t.Fatalf("dropped %v", dropped)
+	}
+	const want = "{\"decision\":\"block\",\"reason\":\"[mex proof]\\nrun the tests first\"}\n"
+	if string(out) != want {
+		t.Fatalf("got %s", out)
+	}
+	for _, absent := range []string{"additionalContext", "hookSpecificOutput", "systemMessage", "not for Devin", "mex: run the tests"} {
+		if strings.Contains(string(out), absent) {
+			t.Fatalf("Stop send-back contains %q: %s", absent, out)
+		}
+	}
+
+	// A denial with no reason is still a block, not an empty reply and not
+	// Claude Code's additionalContext.
+	bare, bareDropped := Profile{}.Render(ev, contract.Reply{Decision: contract.Deny})
+	if len(bareDropped) != 0 || string(bare) != "{\"decision\":\"block\"}\n" {
+		t.Fatalf("bare denial: dropped %v out %s", bareDropped, bare)
+	}
+	if strings.Contains(string(bare), "additionalContext") || strings.Contains(string(bare), "hookSpecificOutput") {
+		t.Fatalf("bare denial used Claude's Stop shape: %s", bare)
+	}
+
+	// Context alone is not a send-back, and it must not become additionalContext.
+	onlyContext, contextDropped := Profile{}.Render(ev, contract.Reply{Context: "[mex proof]\nrun the tests"})
+	if string(onlyContext) != "{}\n" || strings.Join(contextDropped, ",") != "context" {
+		t.Fatalf("context-only Stop: dropped %v out %s", contextDropped, onlyContext)
+	}
+	if strings.Contains(string(onlyContext), "additionalContext") || strings.Contains(string(onlyContext), "decision") {
+		t.Fatalf("context-only Stop was sent back: %s", onlyContext)
+	}
+
+	prompt := adaptertest.ParseFixture(t, Profile{}, "UserPromptSubmit")
+	promptOut, promptDropped := Profile{}.Render(prompt, contract.Reply{Context: "[mex p1]\nnote"})
+	if len(promptDropped) != 0 || strings.Contains(string(promptOut), `"decision"`) || !strings.Contains(string(promptOut), "additionalContext") || !strings.Contains(string(promptOut), `[mex p1]\nnote`) {
+		t.Fatalf("prompt reply changed: dropped %v out %s", promptDropped, promptOut)
+	}
+	pre := adaptertest.ParseFixture(t, Profile{}, "PreToolUse-Edit")
+	preOut, preDropped := Profile{}.Render(pre, contract.Reply{Decision: contract.Deny, Reason: "[mex rule-3]\nread cart.ts first"})
+	if len(preDropped) != 0 || strings.Contains(string(preOut), `"decision"`) || !strings.Contains(string(preOut), `"permissionDecision":"deny"`) {
+		t.Fatalf("pre-tool deny changed: dropped %v out %s", preDropped, preOut)
+	}
 }

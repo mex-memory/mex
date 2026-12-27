@@ -481,7 +481,8 @@ describe("git history reading", () => {
 
   it("reports paths relative to the project folder inside a larger repository", () => {
     const root = repoWithHistory();
-    const commits = readGitCommitFiles(join(root, "src", "b"))!;
+    const commits = readGitCommitFiles(join(root, "src", "b"));
+    if (commits === null || commits === "unread") throw new Error("expected commit paths");
     expect(commits.flat().every((path) => path.startsWith("file"))).toBe(true);
   });
 

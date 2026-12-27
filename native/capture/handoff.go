@@ -153,10 +153,15 @@ func HandoffCarry(ev contract.Event) (Carry, bool) {
 // HandoffClosed reports a handoff that closed itself: its branch merged, or
 // someone other than its author committed on the branch after it.
 func HandoffClosed(checkout, branch, commit, author string) bool {
-	if Merged(checkout, branch, Head(checkout, branch)) {
+	merged, known := Merged(checkout, branch, Head(checkout, branch))
+	// Unknown is not "still open": say nothing, and do not delete the file.
+	if !known || merged {
 		return true
 	}
 	out, err := git(checkout, "log", "--format=%ae", commit+"..HEAD")
+	if gitUnanswered(err) {
+		return true
+	}
 	if err != nil {
 		return false
 	}

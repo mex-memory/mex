@@ -2,7 +2,7 @@ import { globToRegExp, normalizeGlob } from "../file-index/glob.js";
 import { openIndex, type OpenOptions } from "../file-index/read.js";
 
 export const LEARNED_ALWAYS_ON_SETTING = "learning.alwaysOn";
-export const BROAD_LEARNED_REASON = `Covers most of the code. Loads every session only with ${LEARNED_ALWAYS_ON_SETTING} on.`;
+export const BROAD_LEARNED_REASON = "Covers most of the code. Given at the first read or edit of a file it covers, when its checks hold.";
 
 // The index groups Go and other languages with prose under "other".
 // Keep the source suffixes and cutoff in step with native/delivery/entries/broad.go.

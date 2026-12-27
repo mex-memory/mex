@@ -35,13 +35,16 @@ function display(command) {
   return command.map(arg => /^[\w@./=-]+$/.test(arg) ? arg : JSON.stringify(arg)).join(' ');
 }
 
-export async function executePromotion(plan, { dryRun = false, invoke, log = console.log } = {}) {
+export async function executePromotion(plan, { dryRun = false, oidc = false, invoke, log = console.log } = {}) {
+  if (oidc && plan.commands.some(([tool, command]) => tool === 'npm' && command === 'deprecate')) {
+    throw new Error('Deprecating versions requires an interactive npm login. Use the PowerShell promotion script.');
+  }
   if (dryRun) {
     for (const command of plan.commands) log(display(command));
     return;
   }
   if (!invoke) {
-    const env = npmEnvironment({ token: true });
+    const env = npmEnvironment({ token: !oidc });
     invoke = ([tool, ...args]) => tool === 'npm' ? npm([...args, REGISTRY], { env }) : run(tool, args);
   }
 
@@ -80,11 +83,11 @@ export async function executePromotion(plan, { dryRun = false, invoke, log = con
 export async function promoteCli(args, options) {
   const { values, positionals } = parseArgs({
     args, allowPositionals: true,
-    options: { 'dry-run': { type: 'boolean' }, 'retire-range': { type: 'string' }, 'rollback-to': { type: 'string' } },
+    options: { 'dry-run': { type: 'boolean' }, oidc: { type: 'boolean' }, 'retire-range': { type: 'string' }, 'rollback-to': { type: 'string' } },
   });
   if (positionals.length > 1) throw new Error('Supply one release version.');
   const plan = planPromotion({ version: positionals[0], retireRange: values['retire-range'], rollbackTo: values['rollback-to'] });
-  await executePromotion(plan, { ...options, dryRun: values['dry-run'] });
+  await executePromotion(plan, { ...options, dryRun: values['dry-run'], oidc: values.oidc });
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

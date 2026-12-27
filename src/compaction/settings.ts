@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -17,9 +17,12 @@ export function compactSettingsPath(agent: CompactAgent, scope: CompactScope, ch
   let path: string;
   if (scope === "repo") {
     path = agent === "codex" ? join(checkout, ".codex", "config.toml") : join(checkout, ".claude", "settings.local.json");
-    const ignore = spawnSync("git", ["-C", checkout, "check-ignore", "-q", "--", relative(checkout, path)],
-      { encoding: "utf8", timeout: 1500, windowsHide: true });
-    if (ignore.status !== 0) throw new Error("The repo-local settings file must be Git-ignored. Use its local Git exclude file or Claude's user scope.");
+    const ignore = runGit({ args: ["-C", checkout, "check-ignore", "-q", "--", relative(checkout, path)] });
+    if (ignore.kind === "unanswered" || ignore.kind === "missing") throw new Error(gitSlowSentence("change compact settings"));
+    if (ignore.kind !== "ok") {
+      if (ignore.kind === "exit" && ignore.status === 1) throw new Error("The repo-local settings file must be Git-ignored. Use its local Git exclude file or Claude's user scope.");
+      throw new Error(gitRefusedSentence(ignore.stderr, "change compact settings"));
+    }
     if (!samePath(path, installPath(path))) throw new Error("Repo-local compact settings path is redirected.");
   } else {
     const root = env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude");
@@ -94,6 +97,17 @@ export interface SettingsChange {
   after: Snapshot;
 }
 
+/** Read the managed setting alone, leaving other settings outside the projection. */
+export function recordedCompactValue(change: SettingsChange, bytes: Buffer | null): unknown {
+  if (change.agent === "codex" && change.choice !== "idle") {
+    return parseToml(bytes?.toString("utf8") ?? "")[codexKey[change.choice]];
+  }
+  const settings = parseSettings(bytes);
+  if (change.choice === "idle") return object(settings.env) ? settings.env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS : undefined;
+  const model = object(settings.modelSettings) ? settings.modelSettings[change.model] : undefined;
+  return object(model) ? model.autoCompactWindow : undefined;
+}
+
 /** Restore exact bytes in the usual case. Preserve unrelated subsequent edits. */
 export function restoreCompactSettings(change: SettingsChange): void {
   const { path, before, after, agent, choice } = change;
@@ -108,19 +122,13 @@ export function restoreCompactSettings(change: SettingsChange): void {
   if (!live || !installed) throw new Error("Compaction settings changed after acceptance. The current file was kept.");
   let bytes: Buffer;
   if (agent === "claude-code") {
-    const value = (buffer: Buffer | null) => {
-      const settings = parseSettings(buffer);
-      if (choice === "idle") return object(settings.env) ? settings.env.CLAUDE_CODE_IDLE_COMPACT_MIN_TOKENS : undefined;
-      const models = settings.modelSettings;
-      const model = object(models) ? models[change.model] : undefined;
-      return object(model) ? model.autoCompactWindow : undefined;
-    };
+    const value = (buffer: Buffer | null) => recordedCompactValue(change, buffer);
     if (isDeepStrictEqual(value(live), value(old))) return;
     bytes = undoSettings(live, old, installed);
   } else {
     if (choice === "idle") throw new Error("Invalid Codex compaction setting.");
     const key = codexKey[choice];
-    const get = (buffer: Buffer | null) => parseToml(buffer?.toString("utf8") ?? "")[key];
+    const get = (buffer: Buffer | null) => recordedCompactValue(change, buffer);
     const previous = get(old), active = get(installed), value = get(live);
     if (value === previous) return;
     if (value !== active || (previous !== undefined && typeof previous !== "number")) {

@@ -19,7 +19,7 @@ import (
 
 const maxScanBytes = 8 * 1024 * 1024
 const maxChildren = 10000
-const cacheVersion = 2
+const cacheVersion = 3
 
 type Item struct {
 	Entry                     *Entry `json:"entry"`
@@ -32,10 +32,26 @@ type Item struct {
 	// Hint eligibility depends on source identity, consumer and observation
 	// state, not just a valid file. The later gate must explicitly clear it.
 	NeedsHintGate bool
+	// HasPractice retains the presence of a practice record in a light snapshot.
+	HasPractice   bool `json:"-"`
+	uncheckedOnly bool
 	// Generated is true when the entry says its files are generated; such a
 	// pitfall also fires at an edit attempt.
 	Generated bool `json:"generated,omitempty"`
 }
+
+// OnlyUncheckedPractice distinguishes a bare unchecked marker from a
+// measured practice or any configured check. An unknown marker in a light
+// snapshot must never be taken as evidence that no practice applies.
+func (it *Item) OnlyUncheckedPractice() bool {
+	p := it.Entry.Practice
+	if p == nil {
+		return it.HasPractice && it.uncheckedOnly
+	}
+	return p.Verdict == "unchecked" && p.Form == "" && p.Check == nil && p.Changed == nil &&
+		p.N == nil && p.Follows == nil && p.Newest == nil && p.PRs == nil && p.Until == ""
+}
+
 type Snapshot struct {
 	// Light snapshots carry no text and only command checks (LoadLight).
 	Stamp          string
@@ -351,9 +367,34 @@ func saveCache(path string, c cacheFile) {
 func EstimateTokens(s string) int { return tokens.Prose(s) }
 
 var learnedID = lazy(`^mx_deep[a-f0-9]{32}$`)
+var reviewPR = lazy(`^https://github\.com/[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9_.-]{1,100}/pull/([1-9][0-9]{0,9})$`)
+
+const TrialLabel = "[learned, trial]"
+
+// TrialReference adds only a number from a canonical PR link. A review
+// is historical evidence, not approval of the inferred rule.
+func (e *Entry) TrialReference(level string) string {
+	if e.Source.Type == "review" && e.LearnedTrial() {
+		if m := reviewPR().FindStringSubmatch(e.Source.Ref); m != nil {
+			if level == "personal" {
+				return " [personal advisory from PR #" + m[1] + "]"
+			}
+			return " [advisory from PR #" + m[1] + "]"
+		}
+	}
+	return ""
+}
 
 // Label is shared by every delivery form, so content hashes agree on resume.
 func Label(e *Entry, level string) string {
+	return strings.TrimSuffix(provenanceLabel(e, level)+" "+e.ReviewQualifier(), " ")
+}
+
+func provenanceLabel(e *Entry, level string) string {
+	// Moving a learned entry into the team's files does not confirm it.
+	if e.LearnedTrial() {
+		return TrialLabel + e.TrialReference(level)
+	}
 	if (e.Evidence == "mined" || e.Evidence == "observed") && e.Source.Label != "" {
 		return "[" + e.Source.Label + "]"
 	}
@@ -374,35 +415,38 @@ func Label(e *Entry, level string) string {
 			return "[repo, from " + e.Source.Ref + "]"
 		}
 		if (e.Source.Type == "review" || e.Source.Type == "docs" || e.Source.Type == "person") && learnedID().MatchString(e.ID) {
-			if strings.HasPrefix(e.Source.Label, "Learned, trial. ") {
-				return "[learned, trial]"
-			}
 			return "[learned, not shared]"
 		}
 		if e.Source.Type != "person" {
 			return "[personal, from " + e.Evidence + "]"
 		}
-		date := e.Created
+		date, agent := e.Created, ""
 		fields := strings.Fields(e.Source.Ref)
 		// A note an agent saved with `mex note` for the person says so.
 		if len(fields) == 5 && fields[0] == "mex" && fields[1] == "note" && fields[2] == "by" {
-			if d, err := time.Parse("2006-01-02", fields[4]); err == nil {
-				name := map[string]string{"claude-code": "Claude Code", "codex": "Codex"}[fields[3]]
-				if name == "" {
-					name = fields[3]
-				}
-				return "[" + name + " noted, " + d.Format("2 Jan") + "]"
-			}
+			date, agent = fields[4], fields[3]
 		}
 		if len(fields) >= 2 && fields[0] == "capture" {
 			date = fields[1]
 		}
-		if len(fields) >= 3 && fields[0] == "mex" && fields[1] == "edit" {
+		if len(fields) == 3 && fields[0] == "mex" && (fields[1] == "edit" || fields[1] == "note") {
 			date = fields[2]
 		}
-		d, err := time.Parse("2006-01-02", date)
+		d, err := time.Parse(time.RFC3339, date)
+		if err == nil {
+			d = d.Local()
+		} else {
+			d, err = time.Parse("2006-01-02", date)
+		}
 		if err != nil {
 			d, _ = time.Parse("2006-01-02", e.Created)
+			agent = ""
+		}
+		if name := map[string]string{"claude-code": "Claude Code", "codex": "Codex"}[agent]; name != "" {
+			agent = name
+		}
+		if agent != "" {
+			return "[" + agent + " noted, " + d.Format("2 Jan") + "]"
 		}
 		return "[you said, " + d.Format("2 Jan") + "]"
 	}

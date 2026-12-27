@@ -102,7 +102,7 @@ export async function presentAnalysisOffer(options: {
     options.onFocus?.(focus);
     const row = rows[focus]!;
     if (phase === "confirm") {
-      const question = `Start deep analysis with ${row.name}? It ${row.cost} and runs in the background.`;
+      const question = `Start deep analysis with ${row.name}? It ${row.cost} and runs in the background. Usage depends on how much history mex reads.`;
       const lines = rich
         ? [...rich.text([question]), "", confirmKeys(rich)]
         : [...wrap(question, plainWidth, 0), "", CONFIRM_KEYS];

@@ -1,3 +1,4 @@
+import { isNormPrompt } from "./fixtures/gate.js";
 import { expect, it, vi } from "vitest";
 import { ModelRunError, type runModel } from "../../model-runner/index.js";
 import * as budget from "../../model-runner/budget-queue.js";
@@ -106,7 +107,7 @@ it.each(["serial", "normal", "usage limit", "dead worker", "cancel"] as const)(
       const prompts: string[] = [];
       const model = vi.fn<typeof runModel>(async request => {
         if (request.role === "best") {
-          return request.prompt.startsWith("You turn observations") ? reply({ policies: [], norms: [] }) : docReply(request);
+          return isNormPrompt(request.prompt) ? reply({ policies: [], norms: [] }) : docReply(request);
         }
         const admission = await budget.acquireModelAdmission({
           agent: request.agent, model: "fixture", projectPath: request.projectRoot, consented: request.consented,

@@ -13,6 +13,7 @@ import "../learn-deeper/job.js";
 import "../learn-deeper/network.js";
 import "../knowledge/fail-pass-job.js";
 import "../repo-start/refresh.js";
+import "../repo-start/setup-job.js";
 import { SESSION_LEARN_KIND } from "../knowledge/session-learning.js";
 
 /**
@@ -81,7 +82,7 @@ if (demoJobsEnabled()) {
       const batch = checkpoint?.next ?? 0;
       if (params.traceFile) appendFileSync(params.traceFile, `${batch}\n`);
       if (params.waitFile && existsSync(params.waitFile)) {
-        return { checkpoint: { next: batch }, wait: "Waiting for the test condition to clear", progress: `batch ${batch + 1} of ${total}` };
+        return { checkpoint: { next: batch }, wait: "Waiting for the test condition to clear", hold: "blocked", progress: `batch ${batch + 1} of ${total}` };
       }
       await new Promise((resolve) => setTimeout(resolve, Math.max(0, params.delayMs ?? 200)));
       if (params.failAt !== undefined && batch === params.failAt) throw new Error(`Demo failure at batch ${batch + 1}`);

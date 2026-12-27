@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -109,6 +110,58 @@ func TestResumeCorrections(t *testing.T) {
 		t.Fatalf("unchanged entry resent on resume: %s", ctx)
 	}
 	mustBeEmpty(t, f.start("resume"))
+}
+
+func TestResumeOneLineProcedure(t *testing.T) {
+	for _, legacy := range []bool{false, true} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			f := newFixture(t)
+			f.agent = "codex"
+			note := spec{id: "mx_fix11111111111111111111111111111111", kind: "procedure", level: "personal", scope: "src/**",
+				source: "observed", producer: "fail-pass", evidence: "observed", ref: "capture journal", label: "found by Codex",
+				oneLine: "After changes in src, run npm test.", text: "After changes in src, run npm test. This caught a missing import."}
+			f.entry(note)
+			f.start("startup")
+			out := f.send(f.event(contract.PostTool, editDone(f, "src/a.ts", "y")))
+			mustHave(t, out, note.oneLine)
+			if strings.Contains(out, "missing import") {
+				t.Fatalf("expected only the one-line procedure: %q", out)
+			}
+			if legacy {
+				// Earlier hooks recorded the one-line text hash but labelled it full.
+				db, err := sqlOpen(f)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				if _, err := db.Exec("UPDATE deliveries SET form='full' WHERE entry_id=? AND action='given'", note.id); err != nil {
+					t.Fatal(err)
+				}
+			}
+			mustBeEmpty(t, f.start("resume"))
+			// For the legacy receipt change only the body. The identical
+			// summary alone must not suppress the update.
+			if !legacy {
+				note.oneLine = "After changes in src, run npm run test:unit."
+			}
+			note.text = note.oneLine + " The test script changed."
+			f.entry(note)
+			mustHave(t, f.start("resume"), "Updated:", note.oneLine)
+			mustBeEmpty(t, f.start("resume"))
+		})
+	}
+}
+
+func TestResumeFullBodyChanged(t *testing.T) {
+	f := newFixture(t)
+	note := spec{id: "mx_bodychange", kind: "pitfall", scope: "src/a.ts", oneLine: "Check the import order.", text: "Check the import order. Load A before B."}
+	f.entry(note)
+	f.start("startup")
+	mustHave(t, f.send(f.event(contract.PostToolBatch, read(f.file("src/a.ts", "a"), "a"))), "Load A before B.")
+	mustBeEmpty(t, f.start("resume"))
+	note.text = note.oneLine + " Load the helper before B."
+	f.entry(note)
+	mustHave(t, f.start("resume"), "Updated:", note.oneLine)
 }
 
 // transcript writes a Claude Code-shaped JSONL transcript.
@@ -278,5 +331,163 @@ func TestSessionStartNamesEveryStaleRuleFileLine(t *testing.T) {
 	}
 	if pending, err := os.ReadDir(filepath.Join(f.dir, NativePendingFolder)); err != nil || len(pending) != 1 {
 		t.Fatalf("no rule-file rebuild asked for: %v %v", pending, err)
+	}
+}
+
+// Nothing learned loads at session start, whatever an older build planned
+// or the setting says. The rule comes at the first touch, and only while it
+// still holds.
+func TestSessionStartGivesNoLearnedRuleAndTheFirstTouchDoes(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			f := newFixture(t)
+			f.agent, f.project = agent, "g-0123456789abcdef01234567"
+			root, err := place.RealPath(f.root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.root = root
+			const id, claim = "mx_deep0123456789abcdef0123456789abcdef", "Use the stable lane."
+			f.entry(spec{id: id, kind: "rule", source: "docs", ref: "config.json", evidence: "docs", oneLine: claim,
+				checks: []string{"    - kind: key\n      role: supporting\n      target: {file: config.json, pointer: /lane}\n      saw: {value: stable}\n      files: {}\n"}})
+			f.file("config.json", `{"lane":"stable"}`)
+			db, err := sql.Open("sqlite", filepath.Join(f.dir, "record.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer db.Close()
+			set := func(scope, key, value string) {
+				t.Helper()
+				if _, err := db.Exec("INSERT OR REPLACE INTO settings VALUES(?,?,?)", scope, key, value); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.Exec("CREATE TABLE settings(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key))"); err != nil {
+				t.Fatal(err)
+			}
+			plan := fmt.Sprintf(`[{"id":%q,"level":"team","claim":"%x"}]`, id, sha256.Sum256([]byte(claim+"\x00**")))
+			set("checkout:"+f.root, "native.learned-start.v1", plan)
+			set(f.project, "learning.alwaysOn", "true")
+			touch := func() string {
+				call := read(f.file("src/a.ts", "export {}"), "export {}")
+				if agent == "codex" {
+					return f.send(f.event(contract.PostTool, call))
+				}
+				return f.send(f.event(contract.PostToolBatch, call))
+			}
+			if ctx := f.start("startup"); strings.Contains(ctx, claim) {
+				t.Fatalf("a learned rule loaded at session start: %s", ctx)
+			}
+			mustHave(t, touch(), claim)
+			f.file("config.json", `{"lane":"current"}`)
+			f.session = "after-edit"
+			if ctx := f.start("startup") + touch(); strings.Contains(ctx, claim) {
+				t.Fatalf("the first session after a worktree edit received a stale rule: %s", ctx)
+			}
+			f.file("config.json", `{"lane":"stable"}`)
+			set(f.project, "learning.deep.refused."+id, "true")
+			f.session = "refused"
+			if ctx := f.start("startup") + touch(); strings.Contains(ctx, claim) {
+				t.Fatalf("the session received a refused rule: %s", ctx)
+			}
+			if _, err := db.Exec("DELETE FROM settings WHERE scope=? AND key=?", f.project, "learning.deep.refused."+id); err != nil {
+				t.Fatal(err)
+			}
+			for _, enabled := range []string{"false", "true"} {
+				set(f.project, "learning.alwaysOn", enabled)
+				samples := make([]time.Duration, 11)
+				for i := range samples {
+					f.session = fmt.Sprintf("timing-%s-%d", enabled, i)
+					start := time.Now()
+					f.start("startup")
+					samples[i] = time.Since(start)
+				}
+				sort.Slice(samples, func(i, j int) bool { return samples[i] < samples[j] })
+				t.Logf("SessionStart alwaysOn=%s: median %s, max %s (%d starts)", enabled, samples[len(samples)/2], samples[len(samples)-1], len(samples))
+			}
+		})
+	}
+}
+
+func TestSessionStartOmitsAnAlwaysOnRuleItCannotProve(t *testing.T) {
+	f := newFixture(t)
+	f.agent, f.project = "codex", "g-0123456789abcdef01234567"
+	root, err := place.RealPath(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.root = root
+	const id, claim = "mx_deepfedcba9876543210fedcba9876543210", "Keep the stable marker in every file."
+	f.entry(spec{id: id, kind: "rule", source: "docs", ref: "config.json", evidence: "docs", oneLine: claim,
+		checks: []string{"    - kind: pattern\n      role: complete\n      target: {scope: \"**\", pattern: stable, match: literal, expect: present}\n      saw: {count: 1}\n      files: {}\n"}})
+	f.file("config.json", "{\"marker\":\"stable\"}\n")
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "record.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE settings(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key))"); err != nil {
+		t.Fatal(err)
+	}
+	plan := fmt.Sprintf(`[{"id":%q,"level":"team","claim":"%x"}]`, id, sha256.Sum256([]byte(claim+"\x00**")))
+	for _, row := range [][3]string{
+		{"checkout:" + f.root, "native.learned-start.v1", plan},
+		{f.project, "learning.alwaysOn", "true"},
+	} {
+		if _, err := db.Exec("INSERT OR REPLACE INTO settings VALUES(?,?,?)", row[0], row[1], row[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if ctx := f.start("startup"); strings.Contains(ctx, claim) {
+		t.Fatalf("a rule with no live file proof was delivered as true: %s", ctx)
+	}
+}
+
+func TestSessionStartWithholdsAStaleHandInRule(t *testing.T) {
+	f := newFixture(t)
+	f.agent, f.project = "claude-code", "g-0123456789abcdef01234567"
+	root, err := place.RealPath(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.root = root
+	const heldID, heldClaim = "mx_deephandin0123456789abcdef012345", "Update the changelog before you commit."
+	const editID, editClaim = "mx_deepeditwhen0123456789abcdef0123", "Keep generatedClient out of new edits."
+	check := "    - kind: key\n      role: supporting\n      target: {file: config.json, pointer: /lane}\n      saw: {value: stable}\n      files: {}\n"
+	f.entry(spec{id: heldID, kind: "rule", source: "docs", ref: "config.json", evidence: "docs", oneLine: heldClaim,
+		when: []string{"hand-in:~hand-in"}, checks: []string{check}})
+	f.entry(spec{id: editID, kind: "rule", source: "docs", ref: "config.json", evidence: "docs", oneLine: editClaim,
+		when: []string{"hand-in:~hand-in", "anti:generatedClient()"}, checks: []string{check}})
+	f.file("config.json", `{"lane":"stable"}`)
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "record.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE settings(scope TEXT,key TEXT,value TEXT,PRIMARY KEY(scope,key))"); err != nil {
+		t.Fatal(err)
+	}
+	plan := fmt.Sprintf(`[{"id":%q,"level":"team","claim":"%x"},{"id":%q,"level":"team","claim":"%x"}]`,
+		heldID, sha256.Sum256([]byte(heldClaim+"\x00**")), editID, sha256.Sum256([]byte(editClaim+"\x00**")))
+	for _, row := range [][3]string{
+		{"checkout:" + f.root, "native.learned-start.v1", plan},
+		{f.project, "learning.alwaysOn", "true"},
+	} {
+		if _, err := db.Exec("INSERT OR REPLACE INTO settings VALUES(?,?,?)", row[0], row[1], row[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// A process rule waits for hand-in; nothing learned loads at start.
+	brief := f.start("startup")
+	if strings.Contains(brief, heldClaim) {
+		t.Fatalf("a hand-in rule was loaded at start: %s", brief)
+	}
+	if strings.Contains(brief, editClaim) {
+		t.Fatalf("a hand-in rule with an edit pattern was loaded at start: %s", brief)
+	}
+	f.file("config.json", `{"lane":"current"}`)
+	f.session = "after-edit"
+	if ctx := f.start("startup"); strings.Contains(ctx, heldClaim) || strings.Contains(ctx, editClaim) {
+		t.Fatalf("a stale hand-in rule was delivered as true: %s", ctx)
 	}
 }

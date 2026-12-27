@@ -8,6 +8,10 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mex-memory/mex/native/capture"
+	"github.com/mex-memory/mex/native/record/place"
 )
 
 func TestCompactionChecksRecordedClaudeHooks(t *testing.T) {
@@ -117,4 +121,316 @@ func TestCompactionRecoversPrunedLastRequest(t *testing.T) {
 	if !strings.Contains(out, "Finish the registry migration.") {
 		t.Fatalf("missing last request after journal pruning: %s", out)
 	}
+}
+
+const compactAsk = "Keep the public parser stable."
+
+func compactHome(t *testing.T) (home, Env, string) {
+	t.Helper()
+	h, env := fakeHome(t, true)
+	root := repo(t, t.TempDir())
+	write(t, filepath.Join(root, ".git", "HEAD"), "ref: refs/heads/main\n")
+	register(t, h, root, projectID, "on", "")
+	prepareStore(t, h)
+	return h, env, root
+}
+
+func beginCompact(t *testing.T, env Env, agent, root, session string) {
+	t.Helper()
+	body := map[string]any{"session_id": session, "cwd": root, "hook_event_name": "SessionStart", "source": "startup"}
+	if agent == "codex" {
+		body["turn_id"] = "t1"
+	}
+	raw, _ := json.Marshal(body)
+	code, out := run(t, []string{agent, "SessionStart"}, bytes.NewReader(raw), env)
+	if code != 0 {
+		t.Fatalf("startup: %d %s", code, out)
+	}
+	carryPrompt(t, env, agent, root, session, compactAsk)
+}
+
+func compactOut(t *testing.T, env Env, agent, root, session string) string {
+	t.Helper()
+	post := map[string]any{
+		"session_id": session, "cwd": root, "hook_event_name": "PostCompact",
+		"compact_summary": "The notes were reorganized.",
+	}
+	if agent == "codex" {
+		post["turn_id"] = "t1"
+	}
+	raw, _ := json.Marshal(post)
+	code, out := run(t, []string{agent, "PostCompact"}, bytes.NewReader(raw), env)
+	if code != 0 {
+		t.Fatalf("post compact: %d %s", code, out)
+	}
+	start := map[string]any{"session_id": session, "cwd": root, "hook_event_name": "SessionStart", "source": "compact"}
+	if agent == "codex" {
+		start["turn_id"] = "t1"
+	}
+	raw, _ = json.Marshal(start)
+	code, out = run(t, []string{agent, "SessionStart"}, bytes.NewReader(raw), env)
+	if code != 0 {
+		t.Fatalf("compact start: %d %s", code, out)
+	}
+	return out
+}
+
+func commandStored(t *testing.T, h home, session, text string, exit int) bool {
+	t.Helper()
+	for _, row := range journalOf(t, h, session) {
+		if row.Kind == "command" && row.Text == text && row.ExitCode != nil && *row.ExitCode == exit {
+			return true
+		}
+	}
+	return false
+}
+
+func requireCommand(t *testing.T, h home, session, text string, exit int) {
+	t.Helper()
+	if !commandStored(t, h, session, text, exit) {
+		t.Fatalf("journal is missing %q exit %d: %+v", text, exit, journalOf(t, h, session))
+	}
+}
+
+func continuityFile(t *testing.T, h home, root string) (capture.Continuity, string) {
+	t.Helper()
+	real, err := place.RealPath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := h.recordDirectory()
+	for _, checkout := range []string{real, root} {
+		if snap, ok := capture.ReadContinuity(dir, checkout, "main"); ok {
+			return snap, capture.ContinuityPath(dir, checkout, "main")
+		}
+	}
+	t.Fatal("missing continuity snapshot")
+	return capture.Continuity{}, ""
+}
+
+func writeSnap(t *testing.T, path string, snap capture.Continuity) {
+	t.Helper()
+	raw, err := json.Marshal(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dropCommand(t *testing.T, h home, session, command string) {
+	t.Helper()
+	db, err := sql.Open("sqlite", filepath.Join(h.recordDirectory(), "hooks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res, err := db.Exec(`DELETE FROM journal WHERE session_id=? AND kind='command' AND text=?`, session, command)
+	if err != nil {
+		t.Fatal(err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil || n != 1 {
+		t.Fatalf("deleted %d rows of %q: %v", n, command, err)
+	}
+}
+
+func wantText(t *testing.T, out string, parts ...string) {
+	t.Helper()
+	for _, p := range parts {
+		if !strings.Contains(out, p) {
+			t.Fatalf("missing %q in %s", p, out)
+		}
+	}
+}
+
+func banText(t *testing.T, out string, parts ...string) {
+	t.Helper()
+	for _, p := range parts {
+		if strings.Contains(out, p) {
+			t.Fatalf("unexpected %q in %s", p, out)
+		}
+	}
+}
+
+func TestCompactionDropsAnExplorationFailure(t *testing.T) {
+	for _, agent := range []string{"claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env, root := compactHome(t)
+			beginCompact(t, env, agent, root, "s")
+			carryShell(t, env, agent, root, "s", "cat CONTRIBUTING.md", 1)
+			requireCommand(t, h, "s", "cat CONTRIBUTING.md", 1)
+			out := compactOut(t, env, agent, root, "s")
+			wantText(t, out, compactAsk)
+			banText(t, out, "Last failing command", "CONTRIBUTING", "passed")
+		})
+	}
+}
+
+func TestCompactionDropsAFailureClearedByTheSameKind(t *testing.T) {
+	for _, agent := range []string{"claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env, root := compactHome(t)
+			beginCompact(t, env, agent, root, "s")
+			carryShell(t, env, agent, root, "s", "npm test", 1)
+			carryShell(t, env, agent, root, "s", "npm run test", 0)
+			requireCommand(t, h, "s", "npm test", 1)
+			requireCommand(t, h, "s", "npm run test", 0)
+			out := compactOut(t, env, agent, root, "s")
+			wantText(t, out, compactAsk)
+			banText(t, out, "Last failing command", "npm test", "npm run test", "passed")
+		})
+	}
+}
+
+func TestCompactionKeepsATestFailureWhenGitStatusPasses(t *testing.T) {
+	for _, agent := range []string{"claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env, root := compactHome(t)
+			beginCompact(t, env, agent, root, "s")
+			carryShell(t, env, agent, root, "s", "npm test", 1)
+			carryShell(t, env, agent, root, "s", "git status", 0)
+			// A later read is the newest failure. It must not take the place of the test.
+			carryShell(t, env, agent, root, "s", "cat CONTRIBUTING.md", 1)
+			requireCommand(t, h, "s", "npm test", 1)
+			requireCommand(t, h, "s", "git status", 0)
+			requireCommand(t, h, "s", "cat CONTRIBUTING.md", 1)
+			out := compactOut(t, env, agent, root, "s")
+			wantText(t, out, compactAsk, "Last failing command", "npm test")
+			banText(t, out, "CONTRIBUTING", "git status", "passed")
+		})
+	}
+}
+
+func TestCompactionDropsAnUnnamedChain(t *testing.T) {
+	const command = "git status && cat package.json"
+	for _, agent := range []string{"claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env, root := compactHome(t)
+			beginCompact(t, env, agent, root, "s")
+			carryShell(t, env, agent, root, "s", command, 1)
+			requireCommand(t, h, "s", command, 1)
+			out := compactOut(t, env, agent, root, "s")
+			wantText(t, out, compactAsk)
+			banText(t, out, "Last failing command", "package.json", "passed")
+		})
+	}
+}
+
+func TestCompactionFallbackDropsAStoredExplorationFailure(t *testing.T) {
+	for _, agent := range []string{"claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env, root := compactHome(t)
+			beginCompact(t, env, agent, root, "s")
+			snap, path := continuityFile(t, h, root)
+			snap.LastFailure = &capture.Failure{Command: "cat CONTRIBUTING.md", Exit: 1}
+			snap.FailureAt = time.Now().UTC().Format(time.RFC3339Nano)
+			writeSnap(t, path, snap)
+			if commandStored(t, h, "s", "cat CONTRIBUTING.md", 1) {
+				t.Fatal("the exploration command was in the journal, so this does not test the fallback")
+			}
+			out := compactOut(t, env, agent, root, "s")
+			wantText(t, out, compactAsk)
+			banText(t, out, "Last failing command", "CONTRIBUTING", "passed")
+		})
+	}
+}
+
+func TestCompactionFallbackDropsAFailureClearedByTheSameKind(t *testing.T) {
+	for _, agent := range []string{"claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env, root := compactHome(t)
+			beginCompact(t, env, agent, root, "s")
+			carryShell(t, env, agent, root, "s", "npm test", 1)
+			snap, path := continuityFile(t, h, root)
+			if snap.LastFailure == nil || snap.LastFailure.Command != "npm test" {
+				t.Fatalf("snapshot did not store the test: %+v", snap.LastFailure)
+			}
+			saved, savedAt := *snap.LastFailure, snap.FailureAt
+			carryShell(t, env, agent, root, "s", "npm run test", 0)
+			requireCommand(t, h, "s", "npm run test", 0)
+			dropCommand(t, h, "s", "npm test")
+			if commandStored(t, h, "s", "npm test", 1) {
+				t.Fatal("the failed command is still in the journal, so this does not test the fallback")
+			}
+			snap, path = continuityFile(t, h, root)
+			snap.LastFailure = &saved
+			snap.FailureAt = savedAt
+			writeSnap(t, path, snap)
+			out := compactOut(t, env, agent, root, "s")
+			wantText(t, out, compactAsk)
+			banText(t, out, "Last failing command", "npm test", "npm run test", "passed")
+		})
+	}
+}
+
+func TestCompactionFallbackKeepsATestFailure(t *testing.T) {
+	for _, agent := range []string{"claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env, root := compactHome(t)
+			beginCompact(t, env, agent, root, "s")
+			carryShell(t, env, agent, root, "s", "git status", 0)
+			carryShell(t, env, agent, root, "s", "cat CONTRIBUTING.md", 1)
+			requireCommand(t, h, "s", "git status", 0)
+			requireCommand(t, h, "s", "cat CONTRIBUTING.md", 1)
+			snap, path := continuityFile(t, h, root)
+			snap.LastFailure = &capture.Failure{Command: "npm test", Exit: 1}
+			snap.FailureAt = time.Now().UTC().Format(time.RFC3339Nano)
+			writeSnap(t, path, snap)
+			out := compactOut(t, env, agent, root, "s")
+			wantText(t, out, compactAsk, "Last failing command", "npm test")
+			banText(t, out, "CONTRIBUTING", "git status", "passed")
+		})
+	}
+}
+
+// Codex sends no summary. A payload that includes one must still stage
+// nothing, and the compact session start must not add a recovery block.
+// The same journal names npm test for Claude Code.
+func TestCodexPostCompactStagesNothing(t *testing.T) {
+	h, env, root := compactHome(t)
+	const session = "s"
+	beginCompact(t, env, "codex", root, session)
+	carryShell(t, env, "codex", root, session, "npm test", 1)
+	carryShell(t, env, "codex", root, session, "git status", 0)
+	carryShell(t, env, "codex", root, session, "cat CONTRIBUTING.md", 1)
+	requireCommand(t, h, session, "npm test", 1)
+	requireCommand(t, h, session, "git status", 0)
+	requireCommand(t, h, session, "cat CONTRIBUTING.md", 1)
+
+	post := map[string]any{
+		"session_id": session, "cwd": root, "hook_event_name": "PostCompact",
+		"turn_id": "t1", "compact_summary": "The notes were reorganized.",
+	}
+	raw, _ := json.Marshal(post)
+	code, out := run(t, []string{"codex", "PostCompact"}, bytes.NewReader(raw), env)
+	if code != 0 {
+		t.Fatalf("post compact: %d %s", code, out)
+	}
+	banText(t, out, "Last failing command", "npm test", compactAsk, "The compaction summary may have missed")
+	pending := filepath.Join(h.recordDirectory(), "compaction-pending")
+	if _, err := os.Stat(pending); !os.IsNotExist(err) {
+		t.Fatalf("post compact staged a recovery file: %v", err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(h.recordDirectory(), "hooks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM deliveries WHERE session_id=? AND moment='compaction-check'`, session).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("compaction was scored: %d %v", n, err)
+	}
+
+	start := map[string]any{
+		"session_id": session, "cwd": root, "hook_event_name": "SessionStart",
+		"source": "compact", "turn_id": "t1",
+	}
+	raw, _ = json.Marshal(start)
+	code, out = run(t, []string{"codex", "SessionStart"}, bytes.NewReader(raw), env)
+	if code != 0 {
+		t.Fatalf("compact start: %d %s", code, out)
+	}
+	banText(t, out, "Last failing command", "Last user request", "npm test", compactAsk, "The compaction summary may have missed", "passed")
 }

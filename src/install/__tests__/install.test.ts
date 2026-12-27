@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -8,12 +8,16 @@ import { withContainedArtifactLock } from "../../team/artifacts/filesystem.js";
 import { fromNpxCache, installAgents, installationChanges, recoveryFile, uninstallAgents, type InstallOptions } from "../index.js";
 import { applyOrphanRecovery } from "../recovery.js";
 import { readSnapshot } from "../files.js";
+import { hookSettingsBackupPath } from "../settings-write.js";
 import { EVENTS, installSettings, parseSettings } from "../settings.js";
 import { readObservations, saveObservations } from "../../learn-deeper/observations.js";
 import { fixtureAt, observation } from "../../learn-deeper/__tests__/fixtures/observations.js";
 import { openRecord } from "../../record/index.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { acceptCompact, prepareCompact, type CompactSelection } from "../../compaction/control.js";
+import { planNative } from "../../knowledge/native-plan.js";
+import { writeNative } from "../../knowledge/native-write.js";
+import { entry as knowledgeEntry } from "../../knowledge/__tests__/fixtures.js";
 
 const temps: string[] = [];
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -41,6 +45,28 @@ function recordBytes(home: string): number {
 function git(root: string, ...args: string[]) { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
 
 describe("machine-wide hook installation", () => {
+  it.each([undefined, "true"])("removes legacy local always-on text during upgrade (setting %s)", async setting => {
+    const f = fixture();
+    git(f.repo, "init", "-q");
+    const writer = openRecord({ home: f.home, projectPath: f.repo });
+    const registered = writer.checkout(f.repo)!;
+    try {
+      const dir = join(writer.location.home, "projects", registered.project_id);
+      const rule = knowledgeEntry("mx_deep0001", { source: { type: "docs", ref: "README.md", producer: "learn-deeper" } },
+        "Release through the stable lane.");
+      if (setting) writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(registered.project_id, "learning.alwaysOn", setting);
+      writeNative(planNative(registered.path, ["claude-code"], [{ level: "personal", entry: rule, repoWide: true }]),
+        { root: registered.path, projectDirectory: dir, writer });
+    } finally { writer.close(); }
+    const file = join(f.repo, ".claude", "rules", "mex-local.md");
+    expect(readFileSync(file, "utf8")).toContain("Release through the stable lane.");
+    await installAgents({ ...f.options, dryRun: true });
+    expect(readFileSync(file, "utf8")).toContain("Release through the stable lane.");
+    await installAgents(f.options);
+    expect(existsSync(file)).toBe(false);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+  });
+
   it("installs just Claude Code and Codex when other agents are on PATH", async () => {
     const f = fixture();
     const bin = join(f.base, "bin");
@@ -51,10 +77,10 @@ describe("machine-wide hook installation", () => {
     }
     const result = await installAgents({ ...f.options, available: undefined, env: { PATH: bin } });
     expect(result.agents).toEqual(["claude-code", "codex"]);
-    expect(result.notices.filter(line => line.includes("full support"))).toEqual([
-      "Cursor found · full support comes in MEX 0.9.0",
-      "Copilot CLI found · full support comes in MEX 0.9.0",
-      "OpenCode found · full support comes in MEX 0.9.0",
+    expect(result.notices.filter(line => line.includes("not supported"))).toEqual([
+      "Cursor found · not supported",
+      "Copilot CLI found · not supported",
+      "OpenCode found · not supported",
     ]);
     expect(existsSync(f.copilot)).toBe(false);
     expect(existsSync(join(f.user, ".config"))).toBe(false);
@@ -102,6 +128,45 @@ describe("machine-wide hook installation", () => {
     expect(existsSync(join(f.repo, ".claude"))).toBe(false);
     expect(existsSync(join(f.repo, ".codex"))).toBe(false);
     expect(installationChanges({ home: f.home })).toHaveLength(5);
+  });
+
+  it("keeps the default install across detected agents, runtime, and legacy project hooks", async () => {
+    const f = fixture();
+    git(f.repo, "init", "-q");
+    const legacy = join(f.repo, ".claude", "settings.json");
+    write(legacy, '{"hooks":{"PreToolUse":[{"hooks":[{"type":"command","command":"mex --mex-managed"}]}]}}');
+    const preview = await installAgents({ ...f.options, dryRun: true });
+    expect(preview.agents).toEqual(["claude-code", "codex"]);
+    expect(preview.repair).toBeUndefined();
+    expect(preview.changes.map(({ path }) => path)).toEqual(expect.arrayContaining([
+      f.claude, f.codex, legacy, join(f.home, "bin", "launcher.json"), join(f.home, "bin", "mex-hook.cjs"),
+    ]));
+    const installed = await installAgents(f.options);
+    expect(installed.changes.map(({ path }) => path)).toEqual(preview.changes.map(({ path }) => path));
+    expect(parseSettings(readFileSync(legacy)).hooks).toBeUndefined();
+  });
+
+  it("repairs an original installation without breaking its uninstall", async () => {
+    const f = fixture();
+    const original = '{"env":{"ORIGINAL":"kept"}}';
+    write(f.claude, original);
+    await installAgents(f.options);
+    const installed = readFileSync(f.claude);
+    const broken = JSON.parse(installed.toString("utf8"));
+    delete broken.hooks.PreToolUse;
+    const brokenBytes = JSON.stringify(broken);
+    write(f.claude, brokenBytes);
+    const target = { agent: "claude-code" as const };
+    const reviewed = await installAgents({ ...f.options, dryRun: true, repair: target });
+    const history = installationChanges({ home: f.home });
+    expect(reviewed.changes.map(({ path }) => path)).toEqual([f.claude]);
+    await installAgents({ ...f.options, repair: { ...target, expected: reviewed.repair! } });
+    expect(readFileSync(f.claude)).toEqual(installed);
+    expect(installationChanges({ home: f.home })).toEqual(history);
+    const backup = JSON.parse(readFileSync(hookSettingsBackupPath(f.home, f.claude), "utf8"));
+    expect(Buffer.from(backup.data, "base64").toString("utf8")).toBe(brokenBytes);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(readFileSync(f.claude, "utf8")).toBe(original);
   });
 
   it("restores exact original settings and runtime bytes after an upgrade", async () => {
@@ -297,6 +362,7 @@ describe("machine-wide hook installation", () => {
       const broken = { ...f.options, nativeBinary: missing ? null : f.binary, selfTest: () => ({ ok: false }) };
       const fallback = await installAgents(broken);
       expect(fallback.notices.join("\n")).toContain("your agents get no MEX knowledge yet");
+      expect(fallback.notices.join("\n")).toContain("npm install -g --include=optional mex-agent, then mex install");
       const handler = JSON.parse(readFileSync(f.claude, "utf8")).hooks.SessionStart[0].hooks[0];
       expect(handler.command).toBe("node");
       expect(handler.args).toEqual([join(f.home, "bin", "mex-hook.cjs"), "claude-code", "SessionStart"]);
@@ -495,6 +561,18 @@ describe("agent settings format", () => {
     expect((result.hooks as any).SessionEnd[0].hooks[0].timeout).toBe(3);
   });
 
+  it("installs Claude and Codex timeouts the hook can finish inside", () => {
+    // The hook gives up 400 ms before these. A change here has to change the hook too.
+    const command = { path: "mex-hook", args: [] as string[] };
+    for (const agent of ["claude-code", "codex"] as const) {
+      const hooks = parseSettings(installSettings(null, agent, command, "linux")).hooks as Record<string, Array<{ hooks: Array<{ timeout: number }> }>>;
+      for (const [event, group] of Object.entries(hooks)) {
+        const want = event === "SessionEnd" ? agent === "claude-code" ? 1 : 3 : 10;
+        expect(group[0]?.hooks[0]?.timeout, `${agent} ${event}`).toBe(want);
+      }
+    }
+  });
+
   it("leaves a settings file alone on reinstall, and keeps the person's order when something does change", () => {
     const command = { path: "C:\\home\\.mex\\bin\\mex-hook.exe", args: [] };
     const mine = { hooks: [{ type: "command", command: "my-hook.exe" }] };
@@ -545,6 +623,8 @@ describe("Copilot CLI: registered only after the hook command proves it runs", (
     const bytes = readFileSync(f.copilot);
     expect((await installAgents(withCopilot(f))).changes).toEqual([]);
     expect(readFileSync(f.copilot)).toEqual(bytes);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(dirname(f.copilot))).toBe(false);
   });
 
   it("leaves Copilot without MEX hooks when the hook command can't run, so the agent keeps working", async () => {
@@ -604,5 +684,38 @@ describe("OpenCode: one plugin file, removed on uninstall", () => {
     expect((await installAgents(options)).changes).toEqual([]);
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
     expect(existsSync(plugin)).toBe(false);
+    expect(existsSync(dirname(plugin))).toBe(false);
+  });
+
+  it("keeps an existing empty plugin folder and a new Copilot folder with user files", async () => {
+    const f = fixture();
+    const xdg = join(f.user, "xdg"), plugins = join(xdg, "opencode", "plugin");
+    mkdirSync(plugins, { recursive: true });
+    await installAgents({ ...f.options, env: { MEX_EARLY_AGENTS: "1", XDG_CONFIG_HOME: xdg },
+      available: agent => agent === "copilot" || agent === "opencode", commandTest: () => ({ ok: true }) });
+    const own = join(dirname(f.copilot), "user-data");
+    const bytes = Buffer.from([0xff, 0, 0x0d, 0x0a]);
+    writeFileSync(own, bytes);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(plugins)).toBe(true);
+    expect(existsSync(join(plugins, "mex.js"))).toBe(false);
+    expect(existsSync(f.copilot)).toBe(false);
+    expect(readFileSync(own)).toEqual(bytes);
+    unlinkSync(own);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(dirname(f.copilot))).toBe(false);
+    expect(existsSync(plugins)).toBe(true);
+  });
+
+  it("keeps an empty folder that replaced the one MEX created", async () => {
+    const f = fixture();
+    const xdg = join(f.user, "xdg"), plugins = join(xdg, "opencode", "plugin");
+    await installAgents({ ...f.options, env: { MEX_EARLY_AGENTS: "1", XDG_CONFIG_HOME: xdg }, available: agent => agent === "opencode" });
+    const moved = join(xdg, "user-moved");
+    renameSync(plugins, moved);
+    mkdirSync(plugins);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(plugins)).toBe(true);
+    expect(existsSync(join(moved, "mex.js"))).toBe(true);
   });
 });

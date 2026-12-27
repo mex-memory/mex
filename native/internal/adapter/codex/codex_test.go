@@ -65,6 +65,17 @@ func TestReplies(t *testing.T) {
 	})
 }
 
+func TestCommandExecutionIsAShell(t *testing.T) {
+	raw := []byte(`{"session_id":"s","cwd":"/repo","hook_event_name":"PreToolUse","tool_name":"command_execution","tool_input":{"command":"Get-Content core/order.js"}}`)
+	ev, err := Profile{}.Parse("PreToolUse", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Tool == nil || ev.Tool.Name != contract.ToolShell || ev.Tool.Input.Command != "Get-Content core/order.js" {
+		t.Fatalf("got %+v", ev.Tool)
+	}
+}
+
 func TestCommand(t *testing.T) {
 	cmd := Profile{}.Command("/home/dev/.mex/bin/mex-hook", "Stop")
 	if cmd.Path != "/home/dev/.mex/bin/mex-hook" || strings.Join(cmd.Args, " ") != "codex Stop" {
@@ -75,5 +86,47 @@ func TestCommand(t *testing.T) {
 func TestRegistered(t *testing.T) {
 	if _, ok := adapter.Lookup(Agent); !ok {
 		t.Fatal("codex profile not registered")
+	}
+}
+
+// The app's hidden suggestions thread, from its real payloads: no rollout and
+// approvals skipped. Every event of it is skipped; a person's thread is not,
+// whatever its permission mode.
+func TestHiddenSuggestionsThreadIsSkipped(t *testing.T) {
+	const prompt = "# Overview\n\nGenerate 0 to 3 hyperpersonalized suggestions for what this user can do with Codex in this local project: …"
+	hidden := map[string]string{
+		"SessionStart":     `{"session_id":"01a26075-ed67-7000-8000-000000000000","transcript_path":null,"cwd":"C:\\proj","hook_event_name":"SessionStart","model":"gpt-6-luna","permission_mode":"bypassPermissions","source":"startup"}`,
+		"UserPromptSubmit": `{"session_id":"01a26075-ed67-7000-8000-000000000000","turn_id":"t1","transcript_path":null,"cwd":"C:\\proj","hook_event_name":"UserPromptSubmit","model":"gpt-6-luna","permission_mode":"bypassPermissions","prompt":` + strings.ReplaceAll(strings.ReplaceAll(`"`+prompt+`"`, "\n", `\n`), "…", `\u2026`) + `}`,
+		"PostToolUse":      `{"session_id":"01a26075-ed67-7000-8000-000000000000","turn_id":"t1","transcript_path":null,"cwd":"C:\\proj","hook_event_name":"PostToolUse","permission_mode":"bypassPermissions","tool_name":"Bash","tool_input":{"command":"npm test"},"tool_response":"ok","tool_use_id":"exec-1"}`,
+		"Stop":             `{"session_id":"01a26075-ed67-7000-8000-000000000000","turn_id":"t1","transcript_path":null,"cwd":"C:\\proj","hook_event_name":"Stop","permission_mode":"bypassPermissions","stop_hook_active":false}`,
+	}
+	for event, raw := range hidden {
+		if _, err := (Profile{}).Parse(event, []byte(raw)); err != adapter.ErrSkip {
+			t.Errorf("%s: err=%v, want skip", event, err)
+		}
+	}
+	person := []string{
+		// A person's app thread.
+		`{"session_id":"s","transcript_path":"C:\\Users\\u\\.codex\\sessions\\rollout-x-s.jsonl","cwd":"C:\\proj","permission_mode":"default","prompt":"Fix the bug"}`,
+		// A person who skips approvals still has a rollout.
+		`{"session_id":"s","transcript_path":"C:\\Users\\u\\.codex\\sessions\\rollout-x-s.jsonl","cwd":"C:\\proj","permission_mode":"bypassPermissions","prompt":"Fix the bug"}`,
+		// A host that sends no transcript and no mode.
+		`{"session_id":"s","cwd":"C:\\proj","prompt":"Fix the bug"}`,
+	}
+	for _, raw := range person {
+		ev, err := (Profile{}).Parse("UserPromptSubmit", []byte(raw))
+		if err != nil || !ev.Prompt.Typed {
+			t.Errorf("%s: err=%v typed=%v", raw, err, ev.Prompt != nil && ev.Prompt.Typed)
+		}
+	}
+	// The prompt alone, should the thread ever get a rollout, is the host's,
+	// unless the person only quotes it.
+	ev, _ := (Profile{}).Parse("UserPromptSubmit", []byte(`{"session_id":"s","transcript_path":"C:\\r-s.jsonl","permission_mode":"default","prompt":`+strings.ReplaceAll(`"`+prompt[:60]+`"`, "\n", `\n`)+`}`))
+	if ev.Prompt.Typed {
+		t.Error("suggestions prompt taken as typed")
+	}
+	ev, _ = (Profile{}).Parse("UserPromptSubmit", []byte(`{"session_id":"s","transcript_path":"C:\\r-s.jsonl","permission_mode":"default","prompt":"Why does it say # Overview\n\nGenerate 0 to 3 hyperpersonalized suggestions?"}`))
+	if !ev.Prompt.Typed {
+		t.Error("a person quoting the prompt is not typed")
 	}
 }

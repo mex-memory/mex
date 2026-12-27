@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -62,7 +63,7 @@ func TestHooksSchema(t *testing.T) {
 		names = append(names, name)
 	}
 	rows.Close()
-	if strings.Join(names, ",") != "aliases,compact_nudge_state,counters_go,deliveries,delivery_conflicts,delivery_touches,epoch_files,epoch_offers,epochs,followups,journal,journal_size,lane_offers,ledger,ledger_context,ledger_session_metrics,ledger_settlements,ledger_trials,lever_state,notices_shown,outline_guard,outline_originals,outputs,sessions,surface_cost_checks,surface_firings,surface_gates,surface_session_first,surface_stats,surface_windows,verdicts" {
+	if strings.Join(names, ",") != "aliases,compact_nudge_state,counters_go,deliveries,delivery_conflicts,delivery_touches,epoch_files,epoch_offers,epochs,followups,hook_speed,journal,journal_size,lane_offers,ledger,ledger_context,ledger_session_metrics,ledger_settlements,ledger_trials,lever_state,notices_shown,outline_guard,outline_originals,outputs,rule_use_ends,session_events,session_outbox,session_profiles,sessions,surface_cost_checks,surface_firings,surface_gates,surface_session_first,surface_stats,surface_windows,verdicts" {
 		t.Fatal(names)
 	}
 	session := Session{"s", "test", "f-012345678901234567890123", "/fixture", "now", "later", false}
@@ -178,12 +179,12 @@ func TestReaderOlderMissingBusyNewer(t *testing.T) {
 		t.Fatal("reader wrote")
 	}
 	reader.Close()
-	if _, err := db.Exec("PRAGMA user_version=8"); err != nil {
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version=%d", RecordSchemaVersion)); err != nil {
 		t.Fatal(err)
 	}
 	reader, err = openRecord(location, testBudget)
 	if err != nil {
-		t.Fatalf("model slot migration: %v", err)
+		t.Fatalf("current record version: %v", err)
 	}
 	reader.Close()
 	if _, err := db.Exec("BEGIN EXCLUSIVE"); err != nil {
@@ -376,15 +377,55 @@ func TestDamagedHooksDatabaseIsSetAsideAndReplaced(t *testing.T) {
 	if moved, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now()); moved != "" || err != nil {
 		t.Fatal("a healthy hooks.db was set aside", moved, err)
 	}
-	// A recovery lock left by a hook that died is taken over once it is old.
-	if err := os.WriteFile(location.Hooks+".recover", nil, 0o600); err != nil {
+	// A file left by a previous process does not imply an active lock.
+	lock, err := lockHooksOpen(context.Background(), location.Hooks)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now()); !errors.Is(err, ErrRecoveryBusy) {
-		t.Fatal("a fresh recovery lock was ignored", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	// A whole, current store opens without waiting for the recovery lock:
+	// hooks started together used to queue on it and run out of time.
+	healthy, err := openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
+	if err != nil {
+		unlockHooksOpen(lock)
+		t.Fatal("a healthy store waited for the recovery lock", err)
 	}
-	if _, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now().Add(time.Minute)); err != nil {
-		t.Fatal("a stale recovery lock blocked recovery", err)
+	healthy.Close()
+	// A damaged one still needs the lock to be set aside, and fails open.
+	if err := os.WriteFile(location.Hooks, junk, 0o600); err != nil {
+		unlockHooksOpen(lock)
+		t.Fatal(err)
+	}
+	_, err = openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
+	unlockHooksOpen(lock)
+	if !errors.Is(err, ErrRecoveryBusy) || !errors.Is(err, context.DeadlineExceeded) || !Unavailable(err) {
+		t.Fatal("an active open lock did not fail open at the deadline", err)
+	}
+	if data, _ := os.ReadFile(location.Hooks); string(data) != string(junk) {
+		t.Fatal("a damaged store was set aside without the lock")
+	}
+	if _, err := SetAsideDamagedHooks(t.Context(), location.Hooks, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareHooks(location); err != nil {
+		t.Fatal(err)
+	}
+	if moved, err := SetAsideDamagedHooks(t.Context(), location.Hooks, time.Now()); moved != "" || err != nil {
+		t.Fatal("a released lock prevented reopening the healthy database", moved, err)
+	}
+}
+
+func TestHooksOpenFailsOpenWhenDirectoryIsUnavailable(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(parent, []byte("keep this file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if hooks, err := OpenHooks(Location{Hooks: filepath.Join(parent, "hooks.db")}); hooks != nil || !Unavailable(err) {
+		t.Fatalf("unusable directory did not fail open: %v", err)
+	}
+	if data, err := os.ReadFile(parent); err != nil || string(data) != "keep this file" {
+		t.Fatalf("the existing file changed: %q, %v", data, err)
 	}
 }
 
@@ -475,13 +516,19 @@ func TestPeer(t *testing.T) {
 		defer hooks.Close()
 	}
 	// Rename, so the Node side never reads a half-written ready file.
-	encoded, _ := json.Marshal(location)
 	ready := os.Getenv("MEX_RECORD_TEST_READY")
-	if err := os.WriteFile(ready+".tmp", encoded, 0600); err != nil {
-		t.Fatal(err)
+	writeReady := func() {
+		encoded, _ := json.Marshal(location)
+		if err := os.WriteFile(ready+".tmp", encoded, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(ready+".tmp", ready); err != nil {
+			t.Fatal(err)
+		}
 	}
-	if err := os.Rename(ready+".tmp", ready); err != nil {
-		t.Fatal(err)
+	// record-read signals ready only after the reader holds the shared lease.
+	if mode != "record-read" {
+		writeReady()
 	}
 	switch mode {
 	case "location-env":
@@ -527,8 +574,10 @@ func TestPeer(t *testing.T) {
 		if err != nil || project == nil {
 			t.Fatalf("project: %+v %v", project, err)
 		}
+		deadline := recordReadDeadline(t)
 		seen := map[string]bool{}
-		for attempt := 0; attempt < 5000; attempt++ {
+		last := ""
+		readProgress := func() {
 			value, found, err := reader.Setting("interop", "progress")
 			// A bounded read may time out while the Node writer is active.
 			// Retry only that transient failure within this same polling bound.
@@ -537,16 +586,56 @@ func TestPeer(t *testing.T) {
 			}
 			if found {
 				seen[value] = true
-				if value == "done" {
-					break
-				}
+				last = value
+			}
+		}
+		for last != "starting" {
+			readProgress()
+			if last == "starting" {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("did not observe starting before ready: last %q, %d distinct values", last, len(seen))
 			}
 			time.Sleep(2 * time.Millisecond)
 		}
-		if !seen["done"] || len(seen) < 2 {
-			t.Fatalf("did not observe live Node writes: %v", seen)
+		writeReady()
+		numbered := false
+		for last != "done" {
+			readProgress()
+			if n, convErr := strconv.Atoi(last); convErr == nil && n >= 0 {
+				numbered = true
+			}
+			if last == "done" {
+				break
+			}
+			if !time.Now().Before(deadline) {
+				t.Fatalf("did not observe live Node writes: last %q, %d distinct values", last, len(seen))
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		if !numbered {
+			t.Fatalf("did not observe intermediate numbered write: last %q, %d distinct values", last, len(seen))
+		}
+		if _, err := reader.db.Exec("INSERT INTO settings VALUES('interop','reader','no')"); err == nil {
+			t.Fatal("reader wrote")
 		}
 	default:
 		t.Fatalf("unknown peer mode %s", mode)
 	}
+}
+
+// recordReadDeadline uses the child -test.timeout=20s with a small margin so a
+// timeout can still print the last value. Manual go test keeps a bounded wait.
+func recordReadDeadline(t *testing.T) time.Time {
+	t.Helper()
+	const margin = time.Second
+	const fallback = 19 * time.Second
+	until := time.Now().Add(fallback)
+	if deadline, ok := t.Deadline(); ok {
+		if diagnostic := deadline.Add(-margin); diagnostic.Before(until) {
+			until = diagnostic
+		}
+	}
+	return until
 }

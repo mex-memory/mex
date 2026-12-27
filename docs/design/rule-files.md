@@ -39,10 +39,22 @@ Plain text for now, in `mex rules`:
 
 - **conflict:** two files have a section with the same heading and different
   text.
-- **stale:** a section names `npm`/`pnpm`/`yarn`/`bun` scripts or `make`
-  targets the repo doesn't define (checked against `package.json` and the
-  `Makefile` only, never against the rule files themselves), or a path in
-  code quotes that doesn't exist, or it is too long to be one entry.
+- **stale:** a section names an `npm`/`pnpm`/`yarn`/`bun` script or a `make`
+  target the repo doesn't define (checked against `package.json` and
+  `Makefile`s, never against the rule files), or a quoted path that is not
+  in the checkout. A mention is reported only when it is very likely a real
+  file or command the agent would try to use: the line is not telling the
+  agent to avoid it or to use something else, the name is not a placeholder
+  (`xx.ts`, `NN-topic.ts`, `YYYY-MM-DD.yaml`, `MyTest.cs`), Git would not
+  ignore it, it is not inside a submodule, the line is not about another
+  repository, the rule file is not under `vendor/`, `third_party/`, or
+  `third-party/`, and the path is not under a hidden directory other than
+  the ones projects commit (such as `.github` or `.claude`). A name whose
+  suffix is only digits (`release/v4.6`) is a branch, not a file. Git is
+  asked once per scan (`check-ignore`); if it does not answer within 3
+  seconds, only plain names from the root `.gitignore` are used.
+- **note:** a section is too long for one entry, or it can't be read as an
+  entry. `mex rules` shows the note. Setup does not call it out of date.
 
 ## Where it is kept
 
@@ -61,47 +73,26 @@ only pull.
 
 Rule files take active rules, decisions, pitfalls, procedures and recipes
 backed by a person, docs, CI or review. They take whole-repo and folder scopes
-(`**` or `dir/**`), with the coverage rule below for learned entries. A rule file
-entry must be at most 600 characters, have no broken or changed verdict, and
-come from another source. Team entries go into shared files and personal notes
-go into local files.
+(`**` or `dir/**`). A rule file entry must be at most 600 characters, have no
+broken or changed verdict, and come from another source. Team entries go into
+shared files and personal notes go into local files.
 Entries with checks need a held result from the current native evaluator;
 cached verdicts do not authorize publication after the source changes. If
 current checks are unavailable, checked entries are left out.
 
-A learned rule scoped only to exact file paths stays scoped to those files.
-A `**` scope always counts as repository-wide. With at least 20 indexed source
-files, a rule with a glob counts as repository-wide if its scopes together
-match at least 30% of those files, counting each file once. Below 20 indexed
-source files, filename globs with no directory restriction, such as `**/*.go`,
-also count as repository-wide.
+Learned rules never go into rule files. An agent reads its rule files before
+any check can run, so a learned line there could be loaded as true after its
+code or source changed. Claude Code and Codex get learned rules from hooks:
+code rules at the first read or edit of a file they cover, repo-wide ones at
+the first read or edit of any file, and process rules at hand-in or Stop. Each
+is checked when it is given. `learning.alwaysOn` is still accepted and no
+longer changes anything.
 
-Repository-wide learned prose is available through `mex recall` and the review
-list. It loads into rule files only when the person turns on
-`learning.alwaysOn` for the project (`mex config set learning.alwaysOn on --project`).
-A learned rule with a proven `when:` still fires at its matching edit.
-In the fresh-repo test of learn deeper on 10 repos (measured), one learned rule scoped to `**/*.go`
-accounted for 74% of one grader's wrong learned deliveries. The setting
-defaults to off.
-
-When it is on, those rules go into that person's local files only, so shared
-files stay the same for everyone. They share a 450 estimated token budget
-across team and personal entries. This is about one MEX default rules pack.
-Each whole bullet costs its UTF-8 byte length divided by four and rounded up,
-including the entry ID comment and line break.
-
-A held, complete quote check establishes a written project policy. These
-rules rank first, followed by rules from multiple distinct PRs, rules with
-a complete fixture, and rules from a single PR. Ties use the distinct PR
-count, then kind (rule, decision, pitfall, procedure, recipe), then ID.
-If both stores have the same ID and rank, the team copy goes first.
-When a rule exceeds the space left, the selector tries the next rule.
-
-Repository-wide learned rules deliver the stored claim when it matches the
-body or has a sentence boundary where the body continues. The 600-character
-limit applies to the delivered form. The full entry and any rules that miss
-the budget remain available through `mex recall`. Folder rules use path
-delivery.
+A rule file an older build wrote with learned lines is rebuilt at the next
+upgrade or rebuild. A tracked shared file is changed only through a reviewed
+update. Until then the session start judges each learned line in a loaded file
+by the stored verdict: a line that holds is left alone, and one that doesn't is
+named so the agent does not follow it.
 
 ## Which files (who loads what)
 

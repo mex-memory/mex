@@ -3,13 +3,16 @@
 // Devin's hooks take Claude Code's shape (PascalCase events, hookSpecificOutput
 // replies) and Devin also runs the hooks in ~/.claude. So this profile parses
 // and renders through the Claude Code profile, and declares only what the
-// Devin docs (checked 15 Nov 2026) describe. Devin has PostCompaction (after
+// Devin docs (checked 15 Nov 2026) describe. A Stop send-back is the exception:
+// it stays a decision block with a reason. Devin has PostCompaction (after
 // compaction, not before), so recovery arrives with the next tool result.
 // Tool names, subagent ids and prompt consumption are not documented; the
 // live test confirms them or they stay off.
 package devin
 
 import (
+	"encoding/json"
+
 	"github.com/mex-memory/mex/native/internal/adapter"
 	"github.com/mex-memory/mex/native/internal/adapter/claude"
 	"github.com/mex-memory/mex/native/internal/contract"
@@ -83,6 +86,19 @@ func (pr Profile) Render(ev contract.Event, r contract.Reply) ([]byte, []string)
 	r, dropped := adapter.Narrow(caps, kind, r)
 	if r.Empty() {
 		return pr.EmptyReply(""), dropped
+	}
+	// Claude Code shows a Stop decision "block" as a hook error and takes the
+	// send-back in additionalContext. Devin's Stop send-back stays a block
+	// with the reason. After Narrow, Stop carries nothing else on this profile.
+	if kind == contract.Stop && r.Decision == contract.Deny {
+		b, err := json.Marshal(struct {
+			Decision string `json:"decision"`
+			Reason   string `json:"reason,omitempty"`
+		}{Decision: "block", Reason: r.Reason})
+		if err != nil {
+			return pr.EmptyReply(""), append(dropped, "all")
+		}
+		return append(b, '\n'), dropped
 	}
 	out, more := claude.Profile{}.Render(ev, r)
 	return out, append(dropped, more...)

@@ -21,7 +21,7 @@ export function polarityMismatch(clause: string, quote: string): boolean {
   return a.alternatives.length === 2 && b.alternatives.length === 2 && useA === avoidB && avoidA === useB;
 }
 
-const RESTRICTION = /\b(?:not|no|never|don['’]t|doesn['’]t|can['’]t|cannot|won['’]t|shouldn['’]t|mustn['’]t|avoid|without|only|unless|except(?:ion)?|otherwise|until|if|when|before|after|rather|instead)\b/iu;
+export const RESTRICTION = /\b(?:not|no|never|don['’]t|doesn['’]t|can['’]t|cannot|won['’]t|shouldn['’]t|mustn['’]t|avoid|without|only|unless|except(?:ion)?|otherwise|until|if|when|before|after|rather|instead)\b/iu;
 const WORD = /[\p{L}\p{N}_$]/u;
 const LIST = /^[ \t]*(?:[-+*]|\d+[.)]|#\.)[ \t]+/u;
 const HEADING = /^ {0,3}(?:#{1,6}|={1,6})[ \t]+/u;
@@ -29,6 +29,35 @@ const UNDERLINE = /^[ \t]*(?:-{3,}|={3,}|~{3,}|\^{3,}|_{3,})[ \t]*$/u;
 const FOLLOW_ON = /^(?:but\s+only|only\s+(?:if|when|in|on|for|with|after|before)|unless|except|otherwise|(?:(?:one|the(?:\s+only)?)\s+)?exception)\b/iu;
 const SENTENCES = new Intl.Segmenter("en", { granularity: "sentence" });
 const INLINE_CODE = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu;
+
+// Keep word order, qualifiers, operators, numbers and identifier case significant.
+// Only the opening word gets sentence capitalization.
+function wording(value: string): string {
+  return squash(value).replace(/[.!]$/u, "").replace(/^[A-Z](?=[a-z]+\s)/u, first => first.toLowerCase())
+    .replace(/`([^`\n]+)`/gu, "$1");
+}
+
+/** An independent source with a different subject can corroborate a real instruction. */
+export function repeatsSubject(claim: string, subjects: readonly (string | undefined)[]): boolean {
+  const instruction = wording(claim);
+  return subjects.length > 0 && subjects.every(subject => {
+    if (!subject) return false;
+    // A "revert:" prefix changes the meaning of the instruction that follows.
+    const title = subject.trim().replace(/\s+\(#\d+\)$/u, "")
+      .replace(/^(?:build|chore|ci|docs|feat|fix|perf|refactor|style|test)(?:\([^()]+\))?!?:\s+/iu, "");
+    return wording(title) === instruction || wording(subject) === instruction;
+  });
+}
+
+/** Leave mixed explanations verbatim. A qualification in any sentence matters. */
+export function distinctReason(claim: string, why: string): string {
+  const instruction = wording(claim);
+  for (const { segment } of SENTENCES.segment(why)) {
+    const reason = segment.trim().replace(/^(?:because\s+|why:\s*)?(?:(?:we|you) should\s+)?/iu, "");
+    if (wording(segment) !== instruction && wording(reason) !== instruction) return why;
+  }
+  return "";
+}
 
 interface Span { start: number; end: number }
 
@@ -117,6 +146,37 @@ export function unclippedQuote(quote: string, source: string, exact = false): bo
   return false;
 }
 
+// The writer quotes the instruction first. It can refer back to a series of
+// explanations, each clipped in isolation by the next sentence's qualifiers.
+// Accept only the entire paragraph, one exact sentence per source check.
+export function completeInstructionParagraph(source: string, quotes: readonly string[], claim: string): boolean {
+  const instruction = quotes[0];
+  const normalized = squash(source);
+  if (!instruction || quotes.length < 2 || quotes.length > 4 || new Set(quotes).size !== quotes.length
+    || !unclippedQuote(instruction, source, true) || !statesAction(instruction)
+    || MODAL.test(instruction) || /\b(?:always|never|must|shall)\b/iu.test(claim)
+    || quotes.some(q => !q || q !== squash(q) || normalized.indexOf(q) !== normalized.lastIndexOf(q)
+      || polarityMismatch(claim, q))) return false;
+  const start = source.indexOf(instruction);
+  const block = quoteBlocks(source).find(span => span.end === start + instruction.length);
+  if (!block) return false;
+  const sentences = sentenceSpans(source, block).map(s => source.slice(s.start, s.end).trim());
+  if (sentences.length !== quotes.length || sentences.at(-1) !== instruction
+    || sentences.some(s => !quotes.includes(s))) return false;
+  // A second action or an explicit exception is never background context.
+  if (sentences.slice(0, -1).some(s => statesAction(s, "pitfall") || FOLLOW_ON.test(s)
+    || /\b(?:if|when|unless|except|otherwise|without|before|after|until)\b/iu.test(s))) return false;
+  const restrictions = (text: string) => [...text.toLowerCase().replace(INLINE_CODE, "")
+    .matchAll(new RegExp(RESTRICTION.source, "giu"))].map(([term]) => term === "when" ? "if" : term);
+  const present = restrictions(claim);
+  for (const term of restrictions(sentences.join(" "))) {
+    const index = present.indexOf(term);
+    if (index < 0) return false;
+    present.splice(index, 1);
+  }
+  return present.every(term => term === "if");
+}
+
 /** Only consider a containing sentence, then a containing paragraph or list item. */
 export function quoteExpansions(quote: string, source: string): string[] {
   const sentences = new Set<string>(), paragraphs = new Set<string>();
@@ -168,13 +228,23 @@ const FRAGMENT = /^(?:we|it|this|that|and|or|no)\b/u;
 // Openings of a description rather than an instruction: an article, a pronoun or a gerund.
 const DESCRIBING = /^(?:the|a|an|this|that|these|those|it|its|there|[a-z]+ing)\b/iu;
 
+// Splitting a sentence needs positive evidence of a new instruction. The
+// permissive fallback for complete writer sentences also accepts noun phrases.
+export function independentAction(text: string): boolean {
+  const prose = text.replace(/`[^`]*`/gu, " ");
+  if (prose.includes("`") || /\b(?:when|if|unless|except|before|after|once|until|while|whenever)\b/iu.test(prose)
+    || /^(?:for|in|to|only)\b/iu.test(prose)) return false;
+  return IMPERATIVE.test(prose) || /^(?:take|regenerate)\b/iu.test(prose) || CONVENTION.test(prose);
+}
+
 /**
  * A pitfall must say what to do: every imprecise pitfall in OSS-92 only described its trap. Other
  * kinds read as instructions unless they open like a description, since an imperative list is never complete.
  */
-export function statesAction(claim: string, kind?: string): boolean {
+export function statesAction(claim: string, kind?: string, annotations = false): boolean {
   const text = squash(claim);
   if (IMPERATIVE.test(text) || MODAL.test(text) || CONVENTION.test(text)) return true;
+  if (annotations && /^(?:decorate|annotate) .+?\bwith \x60?@[A-Za-z_]\w*\b/iu.test(text)) return true;
   return kind !== "pitfall" && !DESCRIBING.test(text);
 }
 

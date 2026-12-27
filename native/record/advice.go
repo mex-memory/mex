@@ -19,6 +19,8 @@ type AdviceContext struct {
 	EntryHash  string `json:"entry_hash"`
 	Verdict    string `json:"verdict"`
 	InputsHash string `json:"inputs_hash"`
+	RulePath   string `json:"rule_path,omitempty"`
+	RuleCursor *int64 `json:"rule_cursor,omitempty"`
 }
 type AdviceEffect struct {
 	Version  int                `json:"version"`
@@ -41,7 +43,7 @@ func (e AdviceEffect) Assessment(kind, heldHash, branch string) string {
 	if kind == "outdated-since" && e.Observed != nil && e.Observed.Branch == branch && e.Observed.Verdict == "held" && e.Observed.InputsHash == heldHash {
 		return "checks held at this action (matches historical baseline)"
 	}
-	return "review this action (timing unverified)"
+	return "check whether the note was still right when this ran"
 }
 
 func (h *Hooks) CurrentEpoch(session, agent string) (Epoch, bool, error) {

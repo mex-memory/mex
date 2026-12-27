@@ -6,11 +6,13 @@ import { quoteCeiling } from "../plan.js";
 import { Reviewers } from "../reviewers.js";
 import { repository, type SourceWindow } from "../source.js";
 import { addHarvestEvidence, censusFor, censusQuote, DEFAULT_HARVEST_BUDGET, emptyHarvestEvidence, estimateCensus, estimateHarvest, forecastCounts, harvestRawCeiling, projectHarvestSpend } from "./estimate.js";
-import { Gaps, mergeGapLines, rankCandidates, safeRaw } from "./evidence.js";
+import { cleanText, Gaps, mergeGapLines, rankCandidates, safeRaw } from "./evidence.js";
 import { templateLines } from "./description.js";
 import { Familiarity } from "./familiarity.js";
-import { changeCandidates, changes, discussions, fillReviewGroup, observeAuthors, PREVIEW_WIDTH_CAP, PREVIEW_WIDTH_START, readyThreads, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
-import { localCandidates, localInventory, readRevert, revertedPulls } from "./local.js";
+import { byPoint, pendingReviews } from "./cursor.js";
+import { changeCandidates, changes, fillReviewGroup, observeAuthors, PREVIEW_WIDTH_CAP, PREVIEW_WIDTH_START, readyThreads, recentPull, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
+import { newestRecentPulls, recentInput, recentReservation } from "../recent-decisions.js";
+import { localCandidates, localInventory, readRevert, revertedPulls, revertReasonDiscussion } from "./local.js";
 import { oid, RegionReader } from "./regions.js";
 import type { Candidate, ForgeSource, HarvestBatch, HarvestCursor, HarvestDeps, HarvestLane, HarvestOptions, HarvestPlan,
   HarvestPoint, HarvestScan, HarvestSource, ReviewFillGroup, SearchPage } from "./types.js";
@@ -40,8 +42,8 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
   const gaps = new Set(plan.gaps);
   const descriptions = { decisions: 0, plain: 0 };
   let final = cursor;
-  // One quote for the walk. Each batch prices the next candidates, not everything already kept.
-  const quote = deps.quote ?? censusQuote(plan.agent);
+  // Only a capped walk needs a running quote. Both get the final census below.
+  const quote = plan.budget === "unlimited" ? undefined : deps.quote ?? censusQuote(plan.agent);
   // A token can keep a few independent pages in flight. Anonymous stays one
   // call at a time: the client already spaces those, and this walk does not change that.
   const paced = deps.client && !deps.client.anonymous
@@ -69,8 +71,11 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
     capture.descriptions = descriptions;
   }
   const census = censusFor(candidates, tree);
-  const { total: estimate, ceiling } = estimateCensus(census, plan.agent);
-  return { ...plan, census, estimate, ceiling, gaps: mergeGapLines([...gaps]) };
+  const { total, ceiling } = estimateCensus(census, plan.agent);
+  const prompt = plan.recentDecisions && recentInput(final?.recentPulls ?? [], candidates, plan.until, true, true, true).prompt;
+  const reserve = plan.recentDecisions && (prompt || final?.recentRefs?.length || final?.recentLocal?.length)
+    ? recentReservation(plan.agent, prompt || undefined) : { estimate: 0, ceiling: 0 };
+  return { ...plan, census, estimate: total + reserve.estimate, ceiling: ceiling + reserve.ceiling, gaps: mergeGapLines([...gaps]) };
 }
 
 const priming = new WeakMap<object, Promise<void>>();
@@ -79,9 +84,6 @@ const FORGE_PER_BATCH = 4;
 // run still continues at the same pull request. A timeout splits the larger query and shrinks `width`.
 const LOCAL_PER_BATCH = 2;
 const SEARCHES_PER_BATCH = 6;
-// Novu needed hundreds of requests even with the old cut-off. The host's quota
-// handles ordinary pauses; this ceiling catches a runaway harvest.
-const DEFAULT_REQUEST_BUDGET = 10_000;
 const FORGE_BUDGET_GAP = "Learning reached its forge request budget.";
 const GITLAB_REVIEWS_GAP = "GitLab merge requests are not read in this version.";
 const GITHUB_SOURCE_GAP = "Review history requires an authenticated GitHub source.";
@@ -89,7 +91,6 @@ const SECOND = 1000;
 const localSources = ["revert", "cause", "adr", "doc"] as const;
 const forgeSource = (source: HarvestSource): source is ForgeSource => source === "merged" || source === "closed" || source === "issue";
 const documentSource = (source: string) => source === "doc" || source === "adr";
-const byPoint = (a: HarvestPoint, b: HarvestPoint) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id, "en");
 
 function bands(window: SourceWindow): SourceWindow[] {
   const from = Math.ceil(Date.parse(window.since) / SECOND), to = Math.floor(Date.parse(window.until) / SECOND);
@@ -120,6 +121,10 @@ function clientFor(plan: Pick<HarvestOptions, "source">, deps: HarvestDeps) {
 
 function cacheKey(query: string, variables: Record<string, unknown>): string {
   return query + "\0" + JSON.stringify(variables);
+}
+
+function requestAvailable(plan: Pick<HarvestPlan, "requestBudget">, used: number) {
+  return plan.requestBudget === "unlimited" || used < plan.requestBudget;
 }
 
 function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNullable<HarvestCursor["run"]>,
@@ -154,6 +159,18 @@ function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNulla
   };
 }
 
+/** Merge checks run after harvest, under the same source and request limit. */
+export async function practiceClient(plan: Pick<HarvestPlan, "id" | "source" | "requestBudget">,
+  cursor: HarvestCursor | undefined, open: () => Promise<HarvestDeps["client"]>, signal?: AbortSignal) {
+  if (signal?.aborted) throw new Stopped();
+  const run = cursor?.run;
+  if (plan.source.host !== "github.com" || !run || run.id !== plan.id) return;
+  const available = () => requestAvailable(plan, run.requests);
+  if (!available()) return;
+  const client = clientFor(plan, { client: await open() });
+  if (client) return countedClient(client, run, available, new Gaps(), { signal });
+}
+
 async function openTree(options: HarvestOptions, deps: HarvestDeps): Promise<PinnedTree> {
   if (deps.tree?.root === options.checkout && deps.tree.head === options.head) return deps.tree;
   const tree = await PinnedTree.open(options.checkout, options.head);
@@ -166,14 +183,25 @@ export async function fillReviewBatch(plan: HarvestPlan, group: ReviewFillGroup,
   if (!deps.savedChange) return;
   const tree = await openTree(plan, deps);
   const run = cursor.run ??= { id: plan.id, evidence: emptyHarvestEvidence, requests: 0 };
-  const gaps = new Gaps(), available = () => run.requests < plan.requestBudget;
+  const gaps = new Gaps(), available = () => requestAvailable(plan, run.requests);
   const raw = clientFor(plan, deps), client = raw && countedClient(raw, run, available, gaps, deps);
-  const reader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps));
+  const reader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps), deps.signal);
   const familiarity = await Familiarity.open(plan.source.slug, tree, cursor.familiarity ??= {}, deps.teams);
   const evidence = await fillReviewGroup(plan, group, deps.savedChange, familiarity, reader, deps, gaps);
   if (!evidence) return;
-  if (reader.limitReached) gaps.messages.add("Some code regions exceeded the local read limit.");
   return { evidence, gaps: gaps.list() };
+}
+
+// Validate persisted plans as well as new requests. A missing or malformed
+// allowance on a resumed job must never grant unlimited work.
+function checkBudget(mode: HarvestPlan["mode"], budget: HarvestPlan["budget"], requestBudget: HarvestPlan["requestBudget"]) {
+  if (mode !== "backfill" && mode !== "weekly") throw new Error("Invalid learning harvest mode.");
+  if (budget === "unlimited" ? mode !== "backfill" : !Number.isSafeInteger(budget) || budget < 0) {
+    throw new Error("Invalid learning token budget.");
+  }
+  if (requestBudget !== "unlimited" && (!Number.isSafeInteger(requestBudget) || requestBudget < 0)) {
+    throw new Error("Invalid learning request budget.");
+  }
 }
 
 /** Inventory is measured at the pinned tree and forge. The token quote is a forecast. */
@@ -182,12 +210,12 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
     || repository(options.source.host, options.source.slug)?.slug !== options.source.slug
     || safeRaw(options.source.slug) !== options.source.slug
     || options.defaultHead !== undefined && !oid.test(options.defaultHead)) throw new Error("Invalid learning harvest window or repository.");
-  const budget = options.budget ?? DEFAULT_HARVEST_BUDGET;
-  if (!Number.isSafeInteger(budget) || budget < 0) throw new Error("Invalid learning token budget.");
-  const requestBudget = options.requestBudget ?? DEFAULT_REQUEST_BUDGET;
-  if (!Number.isSafeInteger(requestBudget) || requestBudget < 0) throw new Error("Invalid learning request budget.");
+  const mode = options.mode === undefined ? "backfill" : options.mode;
+  const budget = options.budget === undefined
+    ? (mode === "weekly" ? DEFAULT_HARVEST_BUDGET : "unlimited") : options.budget;
+  const requestBudget = options.requestBudget === undefined ? "unlimited" : options.requestBudget;
+  checkBudget(mode, budget, requestBudget);
   const normalized = { ...options, since: new Date(options.since).toISOString(), until: new Date(options.until).toISOString() };
-  const mode = options.mode ?? "backfill";
   const prior = cursor?.[mode];
   const sameWindow = prior && matchesWindow(prior, normalized);
   const gaps = new Gaps(), client = clientFor(options, deps);
@@ -199,7 +227,7 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   const remote = !options.defaultHead && (await command(options.checkout, "git", ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
   const defaultHead = options.defaultHead ?? (remote && oid.test(remote) ? remote : options.head);
   const sources: ForgeSource[] = [...(deps.reviewItems ? [] : ["merged", "closed"] as const), ...(options.issues ? ["issue"] as const : [])];
-  const requests = client && requestBudget > 0 ? sources.flatMap(source => bands(normalized).flatMap(window => {
+  const requests = client && requestBudget !== 0 ? sources.flatMap(source => bands(normalized).flatMap(window => {
     const boundary = sameWindow ? prior.boundary[source] : cursor?.sources[source]?.[mode === "weekly" ? "newest" : "oldest"];
     const clipped = intersects(window, mode === "weekly" ? boundary?.at : undefined);
     if (clipped && mode === "backfill" && boundary && boundary.at < clipped.until) clipped.until = boundary.at;
@@ -233,8 +261,11 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   };
   const projected = estimateHarvest(forecastCounts({ merged: count("merged"), closed: count("closed"), issue: options.issues ? count("issue") : 0,
     revert: localCount("revert"), cause: localCount("cause"), adr: localCount("adr"), doc: localCount("doc") }), options.agent);
-  const estimate = Math.min(projected.total, budget);
-  const ceiling = Math.min(projected.ceiling, quoteCeiling(budget));
+  const recentSources = count("merged") || count("closed") || localCount("revert") || localCount("adr")
+    || cursor?.recentRefs?.length || cursor?.recentLocal?.length;
+  const reserve = options.recentDecisions && recentSources ? recentReservation(options.agent) : { estimate: 0, ceiling: 0 };
+  const estimate = (budget === "unlimited" ? projected.total : Math.min(projected.total, budget)) + reserve.estimate;
+  const ceiling = (budget === "unlimited" ? projected.ceiling : Math.min(projected.ceiling, quoteCeiling(budget))) + reserve.ceiling;
   return { ...normalized, id: randomUUID(), mode, budget, requestBudget, defaultHead, inventory, gaps: gaps.list(), estimate, ceiling };
 }
 
@@ -248,12 +279,25 @@ function scanFor(plan: HarvestPlan, cursor: HarvestCursor): HarvestScan {
   ]));
   const forge: HarvestLane[] = [];
   const totals: HarvestScan["totals"] = {};
+  const partial: HarvestScan["partial"] = [];
   if (plan.inventory.pulls && !sameWindow) {
+    // Select the same reviews as the GitHub read. Carry only partial groups
+    // still in this inventory, with their previously emitted evidence IDs.
+    const pending = plan.mode === "backfill" ? pendingReviews(cursor, plan) : undefined;
     for (const source of ["merged", "closed"] as const) {
       const edge = cursor.sources[source];
-      const ready = plan.inventory.pulls.filter(item => item.source === source && (!edge ||
-        (plan.mode === "weekly" ? item.point.at > edge.newest.at : byPoint(item.point, edge.oldest) < 0))).map(item => item.point);
-      totals[source] = ready.length;
+      const ready: HarvestPoint[] = [];
+      let count = 0;
+      for (const item of plan.inventory.pulls) {
+        if (item.source !== source) continue;
+        const wanted = pending ? pending(source, item.point) : !edge || item.point.at > edge.newest.at;
+        if (!wanted) continue;
+        count++;
+        const started = pending && old?.partial.find(prev => prev.source === source && byPoint(prev.point, item.point) === 0);
+        if (started) partial.push(started);
+        else ready.push(item.point);
+      }
+      totals[source] = count;
       // Keep a few lanes to preserve the regular batch size.
       for (let lane = 0; lane < Math.min(ready.length, FORGE_PER_BATCH); lane++) {
         forge.push({ source, remaining: [], ready: ready.filter((_, index) => index % FORGE_PER_BATCH === lane) });
@@ -285,7 +329,7 @@ function scanFor(plan: HarvestPlan, cursor: HarvestCursor): HarvestScan {
   });
   // Round-robin time bands while making room for local evidence in each batch.
   const lanes = [...forge.filter(lane => lane.source === "merged"), ...local, ...forge.filter(lane => lane.source !== "merged")];
-  return { window: { since: plan.since, until: plan.until }, head: plan.head, lanes, next: 0, partial: [], boundary, completed: {}, totals };
+  return { window: { since: plan.since, until: plan.until }, head: plan.head, lanes, next: 0, partial, boundary, completed: {}, totals };
 }
 
 function matchesWindow(scan: HarvestScan, window: SourceWindow): boolean {
@@ -395,7 +439,12 @@ async function fill(plan: HarvestPlan, cursor: HarvestCursor, scan: HarvestScan,
       .filter(point => !excluded.has(point.id) && (!initial ||
         (plan.mode === "weekly" ? point.at > initial.at : byPoint(point, initial) < 0)))
       .sort((a, b) => byPoint(b, a));
-    for (const { silent, bot, ...point } of found) {
+    for (const { silent, bot, title, ...point } of found) {
+      if (plan.recentDecisions && silent && !bot && title && lane.source !== "issue") {
+        const clean = cleanText(title, gaps, new Reviewers(), 180);
+        if (clean) cursor.recentPulls = newestRecentPulls([...(cursor.recentPulls ?? []),
+          { source: lane.source, point, title: clean, paths: [], texts: [] }], plan.until);
+      }
       if (!silent) { lane.ready.push(point); continue; }
       // Nothing to read in it, so it costs no request.
       finished(cursor, lane.source, point);
@@ -517,7 +566,16 @@ function noteUnreadLimit(gaps: Gaps, scan: HarvestScan, plan: HarvestPlan): void
 }
 
 export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | undefined, deps: HarvestDeps = {}): Promise<HarvestBatch> {
+  checkBudget(plan.mode, plan.budget, plan.requestBudget);
   const next: HarvestCursor = structuredClone(cursor ?? { sources: {} });
+  if (plan.recentDecisions && deps.recentHeaders?.length) {
+    const reviewers = new Reviewers(), gaps = new Gaps();
+    const headers = deps.recentHeaders.flatMap(pull => {
+      const title = cleanText(pull.title, gaps, reviewers, 180);
+      return title ? [{ ...pull, title }] : [];
+    });
+    next.recentPulls = newestRecentPulls([...(next.recentPulls ?? []), ...headers], plan.until);
+  }
   // All search totals come from a single inventory request.
   const run: NonNullable<HarvestCursor["run"]> = next.run?.id === plan.id ? next.run : {
     id: plan.id, evidence: emptyHarvestEvidence, requests: Number(plan.inventory.bands.length > 0),
@@ -528,14 +586,16 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   const descriptions = { decisions: 0, plain: 0 };
   const gaps = new Gaps();
   // Plan gaps are recorded once, on the first batch of a run. A resumed cursor already has evidence.
-  const freshRun = projectHarvestSpend(run.evidence, plan.agent) === 0;
-  if (freshRun) for (const gap of plan.gaps) gaps.messages.add(gap);
+  const rawBefore = projectHarvestSpend(run.evidence, plan.agent);
+  if (rawBefore === 0) for (const gap of plan.gaps) gaps.messages.add(gap);
   const candidates: Candidate[] = [];
-  // Agent files are not part of the quote. The stop skips the tree walk.
-  const quote = deps.quote ?? censusQuote(plan.agent);
-  quote.ensure(deps.included ?? []);
-  // Keep the walk on the original harvest pricing when the displayed estimate changes.
-  const already = quote.total("harvest");
+  // An unlimited walk needs only the running evidence counts, not a second
+  // copy of the whole candidate set for repeated pricing and prefix probes.
+  const limit = plan.budget === "unlimited" ? undefined : {
+    tokens: plan.budget, raw: harvestRawCeiling(plan.budget), quote: deps.quote ?? censusQuote(plan.agent),
+  };
+  limit?.quote.ensure(deps.included ?? []);
+  const already = limit?.quote.total("harvest") ?? rawBefore;
   let budgetStopped = false;
   let hitLearningLimit = false;
   let reading: "reviews" | "past fixes" | "docs" | undefined;
@@ -558,10 +618,10 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     if (hitLearningLimit) noteUnreadLimit(gaps, scan, plan);
     const done = budgetStopped || !scanHasWork(scan, plan) && matchesWindow(scan, plan);
     if (done) seenPulls.delete(plan.id);
-    const spentEstimate = quote.total("harvest") - already;
+    const spentEstimate = (limit?.quote.total("harvest") ?? projectHarvestSpend(run.evidence, plan.agent)) - already;
     const ordered = candidates.sort(rankCandidates);
     // The next batch prices this rank order. Several groups in one batch can differ from keep order.
-    quote.align(ordered);
+    limit?.quote.align(ordered);
     return { candidates: ordered, cursor: next, spentEstimate, gaps: gaps.list(), descriptions, done };
   };
   // A finished quote can still name a group it already fetched and put back. Another query would read those pages again.
@@ -569,15 +629,13 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     budgetStopped = scanHasWork(scan, plan);
     return result();
   }
-  const rawCeiling = harvestRawCeiling(plan.budget);
-  const rawNext = projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent);
-  // The evidence estimate bounds the walk. The raw ceiling also stops shapes that estimate underprices.
-  if (scanHasWork(scan, plan) && (already >= plan.budget || rawNext > rawCeiling)) {
+  if (limit && scanHasWork(scan, plan) && (already >= limit.tokens ||
+      projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent) > limit.raw)) {
     hitLearningLimit = true;
     budgetStopped = true;
     return result();
   }
-  const available = () => run.requests < plan.requestBudget;
+  const available = () => requestAvailable(plan, run.requests);
   const rawClient = blobClientFor(plan, deps);
   const blobClient = rawClient && countedClient(rawClient, run, available, gaps, deps);
   const client = plan.source.host === "github.com" ? blobClient : undefined;
@@ -650,21 +708,21 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     ? await openTree({ ...plan, head: scan.head }, deps) : tree;
   const read = client ? new ReviewRead(client, gaps, run.access ??= {}) : undefined;
   const reviewers = read?.reviewers ?? new Reviewers();
-  const reader = new RegionReader(tree.root, blobClient && reviewedFiles(blobClient, available, gaps));
+  const reader = new RegionReader(tree.root, blobClient && reviewedFiles(blobClient, available, gaps), deps.signal);
   // Local history and reviewed files can be read at different times while retaining their own bounds.
-  const reviewReader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps));
+  const reviewReader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps), deps.signal);
   const changesByPull = client ? await changes(client, forge, gaps, available) : [];
-  const familiarity = !deps.censusOnly && changesByPull.some(change => change.threads.length)
+  const familiarity = !deps.censusOnly && changesByPull.some(change => change.item.source === "merged" && change.threads.length)
     ? await Familiarity.open(plan.source.slug, tree, next.familiarity ??= {}, deps.teams) : undefined;
   const reverts = new Map<string, Awaited<ReturnType<typeof readRevert>>>();
-  for (const item of work) if (item.source === "revert") reverts.set(item.point.id, await readRevert(plan, item.point));
+  for (const item of work) if (item.source === "revert") reverts.set(item.point.id, await readRevert(plan, item.point, deps.signal));
   const relatedPulls = [...new Set([...reverts.values()].flatMap(revert => revert && !revert.reason ? revert.reasonPulls : []))];
   if (client && relatedPulls.length && !available()) gaps.messages.add(FORGE_BUDGET_GAP);
   const related = client && available() ? await revertDiscussion(client, relatedPulls, gaps) : new Map();
   const threads = new Map<string, Awaited<ReturnType<typeof readyThreads>>>();
   if (read) {
     observeAuthors(read, changesByPull, related);
-    for (const change of changesByPull) {
+    for (const change of changesByPull) if (change.item.source === "merged") {
       threads.set(itemKey({ ...change.item, emitted: [] }), await readyThreads(change, read, familiarity, plan.until));
     }
   }
@@ -674,18 +732,19 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   for (const item of work) {
     const change = byItem.get(item as ForgeItem);
     const revert = reverts.get(item.point.id);
-    let discussion;
-    if (revert && !revert.reason && read) for (const pull of revert.reasonPulls) {
-      const pr = related.get(pull);
-      const comments = pr && await read.comments(discussions(pr), revert.record.at);
-      if (comments?.length) { discussion = read.discussion(comments); break; }
-    }
+    const discussion = revert && !revert.reason && read
+      ? await revertReasonDiscussion(revert, related, read, plan.until) : undefined;
     const found = change && read ? await changeCandidates(plan, change, threads.get(itemKey(item)) ?? [], read, familiarity, reviewReader, deps, gaps,
         template, item.emitted.length ? undefined : descriptions)
       : await localCandidates(plan, item.source, item.point, docTree, reader, gaps, reviewers, revert, discussion);
     foundByItem.set(item, found);
   }
-  if (reader.limitReached || reviewReader.limitReached) gaps.messages.add("Some code regions exceeded the local read limit.");
+  // Plain discussion comments have no direct permission field. Reuse grants
+  // established by changeCandidates in this batch, without another forge call.
+  if (plan.recentDecisions && read) {
+    const recent = changesByPull.flatMap(change => recentPull(change, plan, template, reviewers, gaps, read) ?? []);
+    if (recent.length) next.recentPulls = newestRecentPulls([...recent, ...(next.recentPulls ?? [])], plan.until);
+  }
   const ranked = [...foundByItem].flatMap(([item, found]) =>
     found.filter(candidate => !item.emitted.includes(candidate.id)).map(candidate => ({ item, candidate })))
     .sort((a, b) => rankCandidates(a.candidate, b.candidate));
@@ -702,18 +761,20 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     }
     affordable.push(entry);
   }
-  const cache = new Map<number, boolean>();
-  const fits = (n: number) => {
-    const cached = cache.get(n);
-    if (cached !== undefined) return cached;
-    let evidence = run.evidence;
-    for (let i = 0; i < n; i++) evidence = addHarvestEvidence(evidence, affordable[i]!.candidate);
-    const priced = projectHarvestSpend(evidence, plan.agent) <= rawCeiling
-      && quote.total("harvest", affordable.slice(0, n).map(entry => entry.candidate)) <= plan.budget;
-    cache.set(n, priced);
-    return priced;
-  };
-  const keep = prefixThatFits(affordable.length, fits);
+  let keep = affordable.length;
+  if (limit) {
+    const cache = new Map<number, boolean>();
+    keep = prefixThatFits(affordable.length, n => {
+      const cached = cache.get(n);
+      if (cached !== undefined) return cached;
+      let evidence = run.evidence;
+      for (let i = 0; i < n; i++) evidence = addHarvestEvidence(evidence, affordable[i]!.candidate);
+      const priced = projectHarvestSpend(evidence, plan.agent) <= limit.raw
+        && limit.quote.total("harvest", affordable.slice(0, n).map(entry => entry.candidate)) <= limit.tokens;
+      cache.set(n, priced);
+      return priced;
+    });
+  }
   if (keep < affordable.length) {
     hitLearningLimit = true;
     budgetStopped = true;
@@ -727,7 +788,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     keptNow.push(entry.candidate);
   }
   run.evidence = evidence;
-  quote.add(keptNow);
+  limit?.quote.add(keptNow);
   if (deps.reviewFill) {
     const kept = new Set(keptNow.filter(candidate => candidate.kind === "review-thread").map(candidate => candidate.id));
     const group: ReviewFillGroup = [];
@@ -810,4 +871,45 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   if (kind) report(kind);
   await consume(work);
   return result();
+}
+
+/** Weekly harvests only new changes. Reread the older PRs that still fit the
+ * recent sample by number, without repeating the search. */
+export async function finishRecentPulls(plan: HarvestPlan, cursor: HarvestCursor, deps: HarvestDeps): Promise<string[]> {
+  const current = cursor.recentPulls ?? [];
+  const selected = newestRecentPulls([...current, ...(cursor.recentRefs ?? [])], plan.until);
+  const seen = new Set(current.map(item => item.point.id));
+  const missing = selected.filter(item => !seen.has(item.point.id));
+  const gaps = new Gaps();
+  const raw = clientFor(plan, deps), run = cursor.run;
+  const available = () => !!run && requestAvailable(plan, run.requests);
+  if (missing.length && raw && run) {
+    const client = countedClient(raw, run, available, gaps, deps);
+    const tree = await openTree(plan, deps), template = await templateLines(tree);
+    const reviewers = new Reviewers();
+    const read = new ReviewRead(client, gaps);
+    for (let start = 0; start < missing.length && available(); start += PREVIEW_WIDTH_START) {
+      let group;
+      try { group = await changes(client, missing.slice(start, start + PREVIEW_WIDTH_START), gaps, available); }
+      catch (error) {
+        if (!(error instanceof SourceError)) throw error;
+        gaps.messages.add("Some older pull requests could not be reread for recent decisions.");
+        break;
+      }
+      observeAuthors(read, group, new Map());
+      for (const change of group) {
+        const pull = recentPull(change, plan, template, read.reviewers, gaps, read);
+        if (pull) current.push(pull);
+      }
+    }
+  }
+  const undone = revertedPulls(plan.inventory);
+  for (const pull of cursor.recentRefs ?? []) if (pull.reverted) undone.add(Number(pull.point.id));
+  cursor.recentPulls = newestRecentPulls(current, plan.until).map(pull =>
+    undone.has(Number(pull.point.id)) ? { ...pull, reverted: true } : pull);
+  // Keep coordinates and whether the team reverted the merge. Even a missing row may be readable next week.
+  cursor.recentRefs = selected.map(({ source, point }) => ({
+    source, point, ...(undone.has(Number(point.id)) ? { reverted: true } : {}),
+  }));
+  return gaps.list();
 }

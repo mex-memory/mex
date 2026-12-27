@@ -4,7 +4,7 @@
  * each checkout with shifts waiting, which re-parses the edited files and
  * clears their shifts. Kept small: the background loop checks it often.
  */
-import { execFileSync } from "node:child_process";
+import { runGit } from "../git-run.js";
 import { existsSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { queueJob } from "../record/background.js";
@@ -49,10 +49,9 @@ const MAX_HEAD_CHECKS = 32;
 
 export type HeadOf = (checkout: string) => string | undefined;
 const headOf: HeadOf = checkout => {
-  try {
-    return execFileSync("git", ["-C", checkout, "rev-parse", "-q", "--verify", "HEAD"],
-      { encoding: "utf8", timeout: 5_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
-  } catch { return undefined; }
+  const result = runGit({ args: ["-C", checkout, "rev-parse", "-q", "--verify", "HEAD"] });
+  if (result.kind !== "ok") return undefined;
+  return result.stdout.trim() || undefined;
 };
 
 /**

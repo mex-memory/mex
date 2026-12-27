@@ -193,12 +193,19 @@ full parse.
 
 Both use SQLite WAL. Node writers wait at most 5,000 ms for a lock. Go readers
 retain a 10 ms busy timeout and 100 ms SQL operation deadline. Go writers use a
-200 ms busy/wait budget within a 250 ms SQL operation deadline. Session writes
-use waits of at most 25 ms per attempt, resetting SQLite's exponential backoff
+200 ms busy/wait budget within a 250 ms SQL operation deadline. Every Go write
+to `hooks.db`, lever state and session pause included, takes the lock with
+waits of at most 25 ms per attempt, resetting SQLite's exponential backoff
 without restarting the total 200 ms budget; this prevents a busy writer from
 continually missing short lock-release windows. The remaining operation time
 allows commit/cleanup. A lock that remains unavailable returns an ignorable
-error. Already-current hooks files need no migration write lock on each open.
+error. Already-current hooks files need no migration write lock on each open,
+and no recovery lock either: a whole store at the current schema opens
+without `hooks.db.recover-lock`. Only a store to create, migrate or set aside
+takes it. Every open used to take it through its header read, so hooks
+started together queued on it and failed `record-open` under load; a lost
+delivery write only delays a hint to a later moment (nothing is marked
+given, so nothing repeats), but it is wasted work.
 Node read-only connections use a 10 ms busy timeout. Hooks never wait for the
 background process. A missing, busy, unreadable or incompatible file produces
 an error the hook caller ignores, allowing the agent call. Never use SQLite's
@@ -414,18 +421,27 @@ Both implementations use this exact rule:
    filesystem spelling (case aliases converge), then lowercases ASCII letters;
    other systems preserve case. Unicode case conversion is never used to
    rewrite a physical filename.
-2. Ask Git for the checkout top level, whether the repo is shallow, and
-   `git rev-list --max-parents=0 HEAD`. Each invocation is bounded to 1,500 ms.
-3. For a non-shallow repository with root commits, select the lexicographically
-   smallest lowercase full root hash reachable from `HEAD` only. The ID is `g-`
-   plus the first 24 lowercase hex characters of SHA-256 of that hash's UTF-8
-   bytes (no newline). The checkout path is the real top level.
-4. With no commits, a shallow repository, missing Git, or a Git error/timeout,
-   use `f-` plus the first 24 lowercase hex characters of SHA-256 of the real
-   folder path (UTF-8, no newline). If Git already established a top level,
-   use that path; otherwise use the requested real folder. Record `kind=folder`
-   honestly. A shallow clone cannot prove its historical root, so its folder
-   ID intentionally changes to a Git ID when full history becomes available.
+2. Ask Git for the checkout top level and whether the repo is shallow. Each of
+   those calls is bounded to 1,500 ms.
+3. For a non-shallow repository, ask `git rev-list --max-parents=0 HEAD` once,
+   bounded to 10 seconds and not started again. The walk is the whole history:
+   a 35,000-commit history can take most of a second when the machine is idle,
+   and a shorter bound then reports a different id under load. Select the
+   lexicographically smallest lowercase full root hash reachable from `HEAD`
+   only. The ID is `g-` plus the first 24 lowercase hex characters of SHA-256
+   of that hash's UTF-8 bytes (no newline). The checkout path is the real top
+   level.
+4. A shallow repository, or a branch with no commit yet, uses `f-` plus the
+   first 24 lowercase hex characters of SHA-256 of the real top level (UTF-8,
+   no newline). Record `kind=folder`. Those two are provisional: the folder id
+   changes to a Git id when the history can be read. Missing Git, or Git
+   saying this is not a work tree, uses the same `f-` form for the real folder
+   and is not provisional.
+5. If Git does not answer, or it answers with an error for a work tree and the
+   branch is not a verified unborn branch, there is no id. Callers must not
+   store a folder id, and must not write notes, jobs, a graph, or a hook
+   checkout under a guessed id. A later run tries again. Hooks do not run this
+   lookup.
 
 Ordinary clones and worktrees whose HEADs share historical roots initially
 share a Git ID. Fetching unrelated orphan refs does not affect the candidate.
@@ -446,10 +462,12 @@ implicitly absorb their subfolders.
 
 Only folder IDs caused by a verified unborn symbolic HEAD or a shallow clone
 are provisional. `checkouts.provisional` is nullable TEXT with CHECK values
-`unborn` / `shallow`; NULL is pinned. Missing Git and other errors honestly
-produce folder kind without inventing an unborn/shallow reason. A later Node
-open retries resolution only for a provisional row. If it still resolves to a
-folder, keep the stored ID, its data and marker. If it resolves to Git:
+`unborn` / `shallow`; NULL is pinned. Missing Git and "not a work tree"
+produce folder kind without inventing an unborn/shallow reason. A timeout or
+any other failure to read the root does not produce a folder id. A later Node
+open retries resolution only for a provisional row. If Git still has not
+produced a root, keep the stored provisional id, its data and marker. If it
+resolves to Git:
 
 - In one record.db transaction, create/reuse the Git project, preserve checkout
   switches, clear the provisional marker and update checkout/job/model-call/
@@ -828,8 +846,15 @@ until the reader has caught up). A `demo` kind exists only when
 - **Version handshake.** A CLI of a different version that finds a live process
   sets `request = 'exit'` and starts its own. The old process finishes its
   batch, releases the lease and exits; the new one waits up to 30 s for it.
-- **Limits.** Idle exit after 15 minutes with no pending work and no open Hub
-  (`background.idle_minutes`). Memory cap 1024 MB of resident memory
+- **Limits.** Idle exit after 15 minutes when nothing can start: no runnable job,
+  no job waiting on a backoff, lock or lease that still names a time it clears by,
+  and no open Hub (`background.idle_minutes`). A job waiting on a setting or the
+  environment stays queued and does not keep the helper up. So does a queued job
+  the helper is not allowed to start because automatic work is off for that repo:
+  the job stays queued, and the next command or session start runs it once work
+  is allowed. A wait that should clear by itself carries that time. After the
+  time plus the idle window, with the job still waiting, it no longer keeps the
+  helper up. Memory cap 1024 MB of resident memory
   (`background.memory_mb`): over it, the process exits between batches and the
   job resumes later. Off with `MEX_BACKGROUND=0` or `background.enabled =
   false`. `MEX_BACKGROUND_*_MS` variables shorten the timings for tests.
@@ -1048,7 +1073,52 @@ Hooks migrations 0011 (ledger settlements), 0012 (pricing), and 0013
 for search answers, budget lanes, and false-send counts. Earlier settlements
 without session metrics remain available to the per-lever ledger.
 
+### Session activity and person notices (hooks migration 17)
+
+Claude Code and Codex record Stop send-backs, follow-up requests, edit stops,
+and crossings in `session_events`. Each row carries the source rule and
+check, its title, bounded paths, and the outcome once a later Stop has
+evidence. A send-back the agent ended its turn without doing is stored as
+`missed`, the word schema 17 allows, and read as `skipped`: the send-back
+lets the agent skip a chore the person asked it not to do, and say so. MEX reads the journal for evidence and never runs the requested
+command. Session events and outbox rows expire with the journal's 90-day age
+limit.
+
+`session_outbox` keeps pending notice text and records the successful display
+moment. The shim uses a per-session file to find queued work without opening
+SQLite on an idle pre-tool hook. It sends at most one line per hook reply.
+Explicit controls have their own reply. Activity uses one merged line per
+turn and a session cap. Unprompted information has a separate one-per-session
+budget. A compaction nudge is outside that budget: it shows once per context
+and again after compaction, because the context it describes is new.
+Checkout notices can wait for a later session in that checkout.
+
+Queued lines wait for a session start, prompt or Stop that the host shows.
+Claude Code names its surface in `CLAUDE_CODE_ENTRYPOINT`: the terminal
+(`cli`) shows session start lines; the desktop app and VS Code hide them
+and show the prompt and Stop. An unknown surface uses the prompt and Stop.
+Codex names its surface in the rollout's first line (`session_meta.payload.
+originator`), read once per session from its first 4 KiB and kept in the
+session's heartbeat; `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` is the fallback.
+The terminal (`codex-tui`) and an unknown or missing surface use the prompt
+and Stop. VS Code (`codex_vscode`) does too, except a blocking Stop: it shows
+the send-back reason but not the line, so the line waits for the follow-up
+Stop or the next prompt. The app (`Codex Desktop`) shows no line at any
+moment, so its lines stay pending and `mex what` lists them. Tool hooks
+never read the outbox. The table is
+`personDisplay` in `native/internal/hook/person_lines.go`. A successful full stdout write
+records a receipt. A short write leaves the line pending. A short notice
+about a proposed rule change never counts as seeing its diff: the person sees
+it in `mex review`, which asks Go to record the receipt (see knowledge-judge.md).
+
 ### Capture journal: edit rows and retention (hooks migration 15)
+
+Claude Code and Codex keep attributed shell runner verdicts as part indexes.
+Migration 18 lets a command row keep several verdicts when the output
+identifies its reporters. The journal counts the extra bytes toward retention.
+Earlier rows with a single verdict still work. The journal keeps no runner
+output. When two parts could have printed the same result, that result cannot
+establish that either part failed.
 
 - **Edit rows.** `journal.kind` also takes `edit`: one row per file a
   successful main-agent edit, write or patch changed, with `text` the path
@@ -1066,6 +1136,12 @@ without session metrics remain available to the per-lever ledger.
   as an `item_completed` event whose `CommandExecution` item has that id and
   its `exit_code`. Node reads the code from the rollout off the hook path
   (`src/knowledge/codex-exits.ts`): the fail-pass job and the producer gate.
+  Stop reads it too, in the hook, only when a check needs that command's
+  result: the rollout is read backward in 64 KiB chunks, newest first, and
+  stops at the call's item, at a chunk whose first line is more than 60 s
+  older than the command's journal row (the item is written just before the
+  PostToolUse hook), or after 8 MiB; a line is parsed only when it names the
+  call. Not found means unknown, as before.
 - **Migration 15** rebuilds `journal` for the new CHECK in one transaction:
   rows, ids, the `journal_session_id` index and the AUTOINCREMENT allocation
   point are kept, so ids are never reused.
@@ -1215,6 +1291,47 @@ missing or unreadable file means "MEX is off here", which is the safe answer.
 | `<record directory>/check-entries/<key>.json` | the check evaluator (the shim's free stage, `mex check`) | the check evaluator | a cache of parsed entry files by path, size and modification time (`docs/design/knowledge-checks.md`); `key` is the short hash of the checkout root; safe to delete |
 | `<record directory>/check-entries/<key>.stage` | the shim, when the free stage hands its rest to a detached run | the shim | empty lock file: one detached `--check-stage` run per checkout; older than 40 s means its run died |
 | `<record directory>/delivery-entries/<key>.json` | Go delivery snapshot loader | Go delivery | bounded cache of full parsed entries by path, size and modification time; key is the short hash of project id, newline and checkout; source metadata is checked on every load; safe to delete |
+
+### hook-errors.json
+
+The shim writes `<record directory>/hook-errors.json` when a hook fails and
+still lets the agent continue. The file is not SQLite, so it can be written
+when `hooks.db` is the thing that failed. Version stays 1. A reader that sees
+another version, or a kind it does not know (`panic`, `parse`, `delivery`,
+`busy`), ignores the whole file. `code` is optional. A file from before codes
+existed still reads.
+
+Counts are totals. `recent` keeps the last 20 details. The person line counts
+the totals since that line last showed, not the length of `recent`. Two hooks
+failing at once share `hook-errors.json.recover-lock`, the same lock helper
+the speed bump uses. The lock is taken only while recording an error.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | `1` |
+| `counts` | Lifetime totals by kind |
+| `codes` | Lifetime totals by code |
+| `code_since` | When each code was first recorded |
+| `first` | When the first error was recorded |
+| `shown`, `shown_at`, `error_since` | What the non-busy line has already named |
+| `busy_shown`, `busy_since` | What the busy line has already named |
+| `recent` | `{at, agent, event, kind, code, detail}` for the last 20 |
+
+| Code | Kind | Meaning | What to do |
+| --- | --- | --- | --- |
+| `panic` | panic | MEX recovered from a crash in a hook | If it repeats, run mex install and report the details |
+| `parse` | parse | A hook payload could not be read | If it repeats, run mex install |
+| `delivery` | delivery | MEX could not finish a hook's work | If it repeats, report the details |
+| `speed-bump` | delivery | The speed bump could not check an edit | Your agent kept working. If it repeats, report the details |
+| `stop-check` | delivery | The stop checks could not run | Your agent kept working. If it repeats, report the details |
+| `lever` | delivery | A presentation lever could not run | Your agent kept working. If it repeats, report the details |
+| `notice` | delivery | A notice could not be prepared | Your agent kept working. If it repeats, report the details |
+| `locked` | busy | The local record was locked, so MEX skipped the hook | Your agent kept working. It usually clears on its own |
+| `deadline` | busy | A hook ran out of time, so MEX skipped it | If this keeps happening, run mex doctor |
+| `killed` | busy | The host stopped a hook before MEX could finish | If this keeps happening, run mex doctor |
+
+A busy code is announced only when three or more are still unshown. One or
+two is a blip. The line names the real count.
 
 File heartbeats remain for calls that do not open SQLite. Lifecycle transactions
 also update `sessions.last_seen_at`; `mex-hook --status` reads both sources and

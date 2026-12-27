@@ -35,8 +35,14 @@ unresolved work. A model batch contains at most five entries sharing a source
 file. Hints retain their separate disposable lifecycle; unknown entries and
 retired or ambiguous duplicate IDs are not certified by the judge.
 
-Every model call uses the shared text-only runner with role `cheap`, purpose
-`judge`, and an automatic allowance reservation. Model names, the machine-wide
+Judgment and check repair use the shared text-only runner with the
+`maintenance` role and an automatic allowance reservation. Claude Code uses
+`claude-haiku-5-5` and Codex uses `gpt-6-luna`, both at high effort.
+Both requests use an isolated text session. The runner supplies the
+prepared evidence without loading the repository's agent instructions
+or opening tools. Manual checks and the dashboard timer never invoke it.
+An unsupported effort setting cannot trigger a lower-effort retry.
+Model names, the machine-wide
 queue, usage accounting, cap and window policies stay with that runner. A cap
 hold leaves the job waiting at the same batch without counting a failure.
 An edit holds an already queued job too; it cannot bypass the idle deadline
@@ -74,6 +80,13 @@ Unrecordable checks leave the answer `cannot-tell`.
 An answer cannot certify a fact whose complete checks prove it broken; that
 disagreement also remains `cannot-tell`. Locally retired entries are skipped.
 
+For a fact pinned to a single supporting Python or JavaScript/TypeScript
+definition, an explicit direct call to a qualified name requires matching
+call tokens inside the changed definition. A comment, docstring or call
+through a different receiver cannot support confirmation of the old
+wording. The evaluator can veto a confirmation. It never uses the token
+match alone as proof of behavior. The judge can still propose a rewrite.
+
 Results are labelled `checked by model`. The existing `judgements` table
 holds the outcome keyed by project, entry and exact evidence hash. A bounded
 `settings` value under the project scope, key
@@ -90,7 +103,16 @@ did not change. Cached answers bind those observations too. Publication checks
 runner ownership under the local record transaction. An in-flight change
 discards the answer. A branch or HEAD
 change between batches ends the old job with a gap; a subsequent hook request
-can start a job for the new position.
+can start a job for the new position. The native confirmation reader accepts
+a detached checkout only at its exact full commit ID and with an empty
+branch. Branch ownership checks still require a named branch.
+
+An identical index rebuild alone does not expire an exact supporting
+symbol whose complete outline and file contents match. This also applies
+to an accompanying exact scope with confirmed indexed membership and a
+live supporting literal. An index mismatch, changed span, changed evidence
+file, missing target, new entry revision or different Git position requires
+fresh evidence. Old keys are never reinterpreted as new confirmations.
 
 Judgments and their structured payload commit together before the generic job
 checkpoint. A killed runner can replay that batch without another call when
@@ -122,11 +144,23 @@ never executes a Git command. One proof file per checkout is limited to
 128 files / 64 KiB, with source files limited to 64 KiB.
 
 An owned team rewrite first queues its exact diff for the originating session's
-person-visible hook channel. It waits until Go has written the complete reply
-and recorded a `notices_shown` receipt. It then rechecks branch, HEAD, original
+person-visible hook channel. Agents without managed MEX lines show the whole
+diff there, and Go records a `notices_shown` receipt once the complete reply
+is written. Claude Code and Codex sessions show only "A rule update was
+proposed · run mex review in a terminal", which never counts as a receipt. Bare
+`mex review` asks the hook binary (`--judge-preview`) for the session's unseen
+previews that still match the branch and prints each exact diff. Only a person
+at an interactive terminal (both streams TTYs, no agent or CI variable, no
+`--json`) who answers yes gives the receipt: Go records it for that session
+only if the SHA-256 of the text shown still matches, and the binary itself
+refuses when an agent variable is set. `mex what`, typed or in a terminal,
+says a rule update is waiting until then, for hosts such as the Codex app that
+show no lines. A preview nobody sees within five minutes moves to Review.
+The fix then rechecks branch, HEAD, original
 entry, all source hashes, evaluator observations, ownership, retirement,
 consent and runner ownership before applying through the existing team writer.
-A visible follow-up says which file changed and that it belongs in the same PR.
+A visible follow-up says which file changed and that it belongs in the same PR;
+for Claude Code and Codex, `mex review` says so when the receipt is recorded.
 Final publication runs under a Git-owned, verify-only prepared transaction
 holding HEAD and its referent. The branch, inputs, ownership and consent are
 checked again under those locks. The transaction always aborts, disables

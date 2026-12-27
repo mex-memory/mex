@@ -294,8 +294,12 @@ func evaluateSurfaceGates(ctx context.Context, c *sql.Conn, project string) ([]s
 	return notices, nil
 }
 
-func claimSurfaceNotices(ctx context.Context, c *sql.Conn, project string) ([]string, error) {
-	rows, err := c.QueryContext(ctx, `UPDATE surface_gates SET announced=1 WHERE project_id=? AND state='off' AND announced=0 RETURNING surface`, project)
+func claimSurfaceNotices(ctx context.Context, c *sql.Conn, project string, deferred bool) ([]string, error) {
+	query := `UPDATE surface_gates SET announced=1 WHERE project_id=? AND state='off' AND announced=0 RETURNING surface`
+	if deferred {
+		query = `SELECT surface FROM surface_gates WHERE project_id=? AND state='off' AND announced=0 ORDER BY surface LIMIT 32`
+	}
+	rows, err := c.QueryContext(ctx, query, project)
 	if err != nil {
 		return nil, err
 	}
@@ -305,7 +309,17 @@ func claimSurfaceNotices(ctx context.Context, c *sql.Conn, project string) ([]st
 		if err = rows.Scan(&id); err != nil {
 			break
 		}
-		notices = append(notices, fmt.Sprintf("MEX: %s turned off after two failed efficacy checks.", id))
+		if deferred {
+			notices = append(notices, id)
+		} else {
+			notices = append(notices, fmt.Sprintf("MEX: %s turned off after two failed efficacy checks.", id))
+		}
 	}
 	return notices, errors.Join(err, rows.Err(), rows.Close())
+}
+
+func (h *Hooks) MarkSurfaceNotice(project, surface string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), h.budget.writer)
+	defer cancel()
+	return h.write(ctx, `UPDATE surface_gates SET announced=1 WHERE project_id=? AND surface=? AND state='off'`, project, surface)
 }

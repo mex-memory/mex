@@ -5,6 +5,8 @@
  * at any point leaves the previous file (written atomically) and the runner
  * redoes the batch; the gate leaves unchanged entries as they are.
  */
+import { setupPrerequisite } from "../setup-job-state.js";
+import { nestedRepoMatcher } from "../nested-repos.js";
 import { closeSync, openSync, readSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { join } from "node:path";
@@ -13,8 +15,9 @@ import { registerJobKind, type JobRow } from "../../record/jobs.js";
 import type { RecordLocation } from "../../record/location.js";
 import { ENTRIES_KEY, ENTRIES_VERSION, entriesProposedAt } from "./freshness.js";
 import { isTestDataPath } from "../../shared/code-corpus.js";
+import { bindGitCheckout } from "../../record/git-checkout.js";
 
-export interface CodeFactsParams { checkout: string; }
+export interface CodeFactsParams { checkout: string; setupRun?: string }
 export interface CodeFactsFile {
   version: 1;
   built_at: string;
@@ -45,17 +48,29 @@ const GIT_TIMEOUT_MS = 120_000;
  * answers Ctrl+C at once.
  */
 function gitAsync(root: string, args: string[], maxBuffer = 64 << 20): Promise<string> {
+  const checkout = bindGitCheckout(root, ["-c", "core.quotePath=off", ...args]);
   return new Promise((resolve, reject) => {
-    execFile("git", ["-C", root, "-c", "core.quotePath=off", ...args],
-      { encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    const done = (error: Error | null, stdout: unknown) => {
+      let text = "";
+      try { text = checkout.rewrite(String(stdout ?? "")); }
+      finally { checkout.close(); }
+      if (error) reject(error);
+      else resolve(text);
+    };
+    try {
+      execFile("git", checkout.args, { encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true }, done);
+    } catch (error) { done(error as Error, ""); }
   });
 }
 const breathe = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function git(root: string, args: string[], maxBuffer = 64 << 20): string {
-  return execFileSync("git", ["-C", root, "-c", "core.quotePath=off", ...args], {
-    encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
-  });
+  const checkout = bindGitCheckout(root, ["-c", "core.quotePath=off", ...args]);
+  try {
+    return checkout.rewrite(execFileSync("git", checkout.args, {
+      encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+    }));
+  } finally { checkout.close(); }
 }
 
 function readHead(path: string): string {
@@ -105,10 +120,11 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
     : `reading the last ${cap.toLocaleString("en-US")} commits`);
   const history = mine.parseLog(await gitAsync(root, ["log", "--no-renames", "--no-merges", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", "-n", String(cap), head]));
   if (!history.length) return skippedFacts("no commits", head);
-  onCommits?.(history.map(commit => ({ files: commit.files, time: commit.time ?? 0, subject: commit.subject ?? "" })));
-  const commits = history.map(commit => ({ ...commit, files: commit.files.filter(path => !isTestDataPath(path)) }));
+  const nested = nestedRepoMatcher(root);
+  onCommits?.(history.map(commit => ({ files: commit.files.filter(path => !nested(path)), time: commit.time ?? 0, subject: commit.subject ?? "" })));
+  const commits = history.map(commit => ({ ...commit, files: commit.files.filter(path => !nested(path) && !isTestDataPath(path)) }));
   const tracked = (await gitAsync(root, ["ls-files", "-z"])).split("\0")
-    .filter(path => path && !isTestDataPath(path)).slice(0, MAX_FILES);
+    .filter(path => path && !nested(path) && !isTestDataPath(path)).slice(0, MAX_FILES);
   const current = new Set(tracked);
   const keep = (path: string) => current.has(path);
 
@@ -191,6 +207,11 @@ registerJobKind<CodeFactsParams, { builds: number }>({
   scope: "project",
   // One atomic file write; running the batch twice gives the same file.
   sideEffects: "idempotent",
+  blockedBy: setupPrerequisite,
+  joins(open, params) {
+    const current = JSON.parse(open.params) as typeof params;
+    return params.setupRun === undefined || current.setupRun === params.setupRun && current.checkout === params.checkout;
+  },
   async runBatch({ job, params, checkpoint, writer, progress }) {
     const { readFactFile, writeFactFile } = await import("../facts.js");
     const projectId = job.project_id!;

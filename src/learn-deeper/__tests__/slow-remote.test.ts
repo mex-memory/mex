@@ -9,7 +9,13 @@ import * as launcher from "../../hooks/shim/launcher.js";
 import { openRecord } from "../../record/index.js";
 import { offerLearning } from "../offer.js";
 
-const recorded = vi.hoisted(() => ({ calls: [] as { args: string[]; timeout?: number }[] }));
+const recorded = vi.hoisted(() => {
+  const gitWords = (args: readonly unknown[]) => {
+    const list = args.map(String);
+    return list[0] === "-C" ? list.slice(2) : list;
+  };
+  return { calls: [] as { args: string[]; timeout?: number }[], gitWords };
+});
 
 vi.mock("node:child_process", async importOriginal => {
   const real = await importOriginal<typeof import("node:child_process")>();
@@ -20,7 +26,8 @@ vi.mock("node:child_process", async importOriginal => {
     const timeout = "timeout" in options ? Number(options.timeout) : undefined;
     recorded.calls.push({ args: args.map(String), timeout });
     const done = callback as (error: NodeJS.ErrnoException | null, stdout: string, stderr: string) => void;
-    if (file === "git" && args[0] === "remote" && args[1] === "get-url") {
+    const words = recorded.gitWords(args);
+    if (file === "git" && words[0] === "remote" && words[1] === "get-url") {
       let settled = false;
       const finish = (error: NodeJS.ErrnoException | null, stdout = "", stderr = "") => {
         if (settled) return;
@@ -94,7 +101,7 @@ it("still offers deep analysis when git remote get-url takes longer than a file 
   const confirm = vi.fn(async () => false);
   await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm });
   expect(confirm).toHaveBeenCalled();
-  const timeouts = (command: string) => recorded.calls.filter(call => call.args[0] === command).map(call => call.timeout ?? 0);
+  const timeouts = (command: string) => recorded.calls.filter(call => recorded.gitWords(call.args)[0] === command).map(call => call.timeout ?? 0);
   expect(timeouts("remote").some(value => value >= 30_000)).toBe(true);
   expect(timeouts("rev-parse").some(value => value >= 30_000)).toBe(true);
   expect(timeouts("ls-tree").some(value => value >= 30_000)).toBe(true);

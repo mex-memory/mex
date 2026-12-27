@@ -116,6 +116,30 @@ describe("a just-written binary", () => {
     expect(result.ok).toBe(true);
   });
 
+  it.runIf(process.platform === "win32")("gives a fresh copy of an older executable the existing install budget", async () => {
+    const original = join(tmp, "older-hook");
+    const copy = join(tmp, "copied-hook");
+    writeFileSync(original, "fixture");
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    utimesSync(original, old, old);
+    // Keep creation of the copy in a separate filesystem clock tick.
+    await new Promise(resolve => setTimeout(resolve, 30));
+    copyFileSync(original, copy);
+    const calls: number[] = [];
+    const result = selfTestBinary(copy, undefined, (_path, timeout) => {
+      calls.push(timeout);
+      return calls.length === 1 ? { ok: false, timedOut: true } : { ok: true, version: "1" };
+    });
+    expect(calls).toEqual([20_000, 20_000]);
+    expect(result.ok).toBe(true);
+    const explicit: number[] = [];
+    selfTestBinary(copy, 121, (_path, timeout) => {
+      explicit.push(timeout);
+      return { ok: false, timedOut: true };
+    });
+    expect(explicit).toEqual([121]);
+  });
+
   it("does not retry a warm binary or a real failure", () => {
     const file = join(tmp, "warm-hook");
     writeFileSync(file, "");
@@ -244,7 +268,7 @@ describe.skipIf(!realBinary)("with the real Go binary", () => {
 
   it("knows where MEX is on from the checkouts Node registered, and says so once elsewhere", () => {
     const base = mkdtempSync(join(tmp, "home-"));
-    const env = { ...process.env, MEX_HOME: base, HOME: base, USERPROFILE: base };
+    const env = { ...process.env, MEX_HOME: base, HOME: base, USERPROFILE: base, CLAUDE_CODE_ENTRYPOINT: "" };
     const on = join(base, "on-repo");
     const plain = join(base, "plain-repo");
     for (const repo of [on, plain]) mkdirSync(join(repo, ".git"), { recursive: true });
@@ -260,7 +284,13 @@ describe.skipIf(!realBinary)("with the real Go binary", () => {
       },
     });
     expect(start(on)).toBe("{}\n"); // The start brief is stable: never resent.
-    expect(JSON.parse(start(plain))).toEqual({ systemMessage: "MEX is off here. Run `mex` to turn it on." });
+    // A host that doesn't say where it shows lines gets them at the next prompt, not at start.
+    const prompt = (cwd: string) => execFileSync(built, ["claude-code", "UserPromptSubmit"], {
+      input: JSON.stringify({ session_id: "s", hook_event_name: "UserPromptSubmit", prompt: "hello", cwd }), encoding: "utf8", env,
+    });
+    expect(start(plain)).toBe("{}\n");
+    expect(JSON.parse(prompt(plain))).toEqual({ systemMessage: "MEX · Off in this repo · run mex in a terminal to turn it on" });
+    expect(prompt(plain)).toBe("{}\n");
     expect(start(plain)).toBe("{}\n");
   });
 });

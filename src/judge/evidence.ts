@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { gitMissingSentence, gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { createHash } from "node:crypto";
 import { posix, relative, sep } from "node:path";
 import { containedDirectory, readBoundedTextFile, readEntryFile } from "../knowledge/files.js";
@@ -162,20 +162,30 @@ export function coherent(candidates: Candidate[], snapshot: Evidence): boolean {
     }));
 }
 
+function gitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env, GIT_NO_REPLACE_OBJECTS: "1" };
+  for (const key of ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_PREFIX"]) delete env[key];
+  return env;
+}
+const ABSENT = /not a git repository|ambiguous argument|unknown revision|needed a single revision/i;
 export function git(checkout: string, args: string[], bytes = 128 << 10): Promise<string | undefined> {
-  const env={...process.env,GIT_NO_REPLACE_OBJECTS:"1"};
-  for(const key of ["GIT_DIR","GIT_WORK_TREE","GIT_COMMON_DIR","GIT_INDEX_FILE","GIT_NAMESPACE","GIT_PREFIX"]) delete (env as NodeJS.ProcessEnv)[key];
-  return new Promise(resolve => {
-    execFile("git", ["--literal-pathspecs", "-C", checkout, ...args], {
-      encoding: "utf8", windowsHide: true, timeout: 5_000, maxBuffer: bytes, env,
-    }, (error, stdout) => resolve(error ? undefined : stdout));
-  });
+  const result = runGit({ args: ["--literal-pathspecs", "-C", checkout, ...args], maxBuffer: bytes, env: gitEnv() });
+  return Promise.resolve(result.kind === "ok" ? result.stdout : undefined);
+}
+/** The checkout's branch and commit. A slow git throws; a detached or unborn HEAD is a real null. */
+export function readPosition(checkout: string): Position {
+  const one = (args: string[]): string | null => {
+    const result = runGit({ args: ["--literal-pathspecs", "-C", checkout, ...args], maxBuffer: 4096, env: gitEnv() });
+    if (result.kind === "ok") return result.stdout.trim() || null;
+    if (result.kind === "missing") return null;
+    if (result.kind === "exit" && (result.status === 1 || ABSENT.test(result.stderr))) return null;
+    if (result.kind === "unanswered") throw new Error(gitSlowSentence("read the branch"));
+    throw new Error(result.kind === "exit" ? gitRefusedSentence(result.stderr, "read the branch") : gitMissingSentence("read the branch"));
+  };
+  return { branch: one(["symbolic-ref", "--quiet", "HEAD"]), head: one(["rev-parse", "--verify", "HEAD"]) };
 }
 export async function position(checkout: string): Promise<Position> {
-  const [branch, head] = await Promise.all([
-    git(checkout, ["symbolic-ref", "--quiet", "HEAD"]), git(checkout, ["rev-parse", "--verify", "HEAD"]),
-  ]);
-  return { branch: branch?.trim() || null, head: head?.trim() || null };
+  return readPosition(checkout);
 }
 export function samePosition(a: Position, b: Position): boolean { return a.branch === b.branch && a.head === b.head; }
 

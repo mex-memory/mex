@@ -74,9 +74,10 @@ func TestFiringsAreCountedAndDemoteToTheDigest(t *testing.T) {
 	if !strings.Contains(out, "`httpError`, never a bare throw") || strings.Contains(out, "typed body") {
 		t.Fatalf("not demoted to a digest line: %q", out)
 	}
-	if got := f.rows("session_id='digest'"); len(got) != 1 || !strings.Contains(got[0], ":given:digest:") {
+	if got := f.rows("session_id='digest'"); len(got) != 1 || !strings.Contains(got[0], ":given:digest:one-line") {
 		t.Fatalf("ledger: %v", got)
 	}
+	mustBeEmpty(t, f.start("resume"))
 	// An edit that adds the anti-pattern is a violation: out of the digest.
 	f.session = "broke"
 	f.send(f.event(contract.PostToolBatch, editDone(f, "apps/api/c.ts", "throw new Error('y')")))

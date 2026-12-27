@@ -1,15 +1,50 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { ENTRY_KINDS, EntryIdSchema, KnowledgeError, KNOWLEDGE_LIMITS, parseEntry, type KnowledgeEntry } from "../knowledge/entry.js";
+import { ENTRY_KINDS, EntryIdSchema, isLearnedEntry, KnowledgeError, KNOWLEDGE_LIMITS, parseEntry, type KnowledgeEntry } from "../knowledge/entry.js";
+import { coversMostCode } from "../knowledge/learned-scope.js";
+import { readNotes } from "../knowledge/personal-store.js";
+import { globToRegExp } from "../file-index/glob.js";
 import { claimHash } from "../knowledge/state.js";
 import type { RecordReader, RecordWriter } from "../record/index.js";
-import { command, repoPath } from "./git.js";
+import { command, repoPath, type PinnedTree } from "./git.js";
 import type { LearningPlan } from "./plan.js";
+import type { RecentSource } from "./recent-decisions.js";
 import { repository, sourceDigest, type LearningSource, type Repository } from "./source.js";
 
 export const MANIFEST_PATH = ".mex/sources.json";
 export const MANIFEST_BYTES = 1 << 20;
 const MAX_TEAM_FILES = 256;
+
+/** Rank hot paths against existing scoped entries in the approved tree and the local notes. */
+export async function knownHotPaths(tree: PinnedTree, hotPaths: readonly string[], home: string, project: string): Promise<Set<string>> {
+  const covered = new Set<string>();
+  if (!hotPaths.length) return covered;
+  const include = (raw: string | undefined, personal = false) => {
+    if (!raw || Buffer.byteLength(raw) > KNOWLEDGE_LIMITS.entryBytes) return;
+    try {
+      const { mex } = parseEntry(raw);
+      if (mex.status !== "active" || mex.kind === "hint" || personal && !isLearnedEntry(mex)
+        || coversMostCode(mex.scope, () => [])) return;
+      for (const glob of mex.scope.map(globToRegExp)) for (const path of hotPaths) {
+        if (glob.test(path)) covered.add(path);
+      }
+    } catch (error) {
+      if (!(error instanceof KnowledgeError)) throw error;
+    }
+  };
+  try {
+    for (const raw of readNotes(home, project).files.values()) include(raw, true);
+  } catch (error) {
+    // Ranking is optional when the note store cannot supply a consistent snapshot.
+    if (!(error instanceof KnowledgeError)) throw error;
+  }
+  const files = tree.knowledgePaths().filter(path => path.startsWith("learned/")).slice(0, MAX_TEAM_FILES);
+  for (let i = 0; i < files.length && covered.size < hotPaths.length; i += 8) {
+    const entries = await Promise.all(files.slice(i, i + 8).map(path => tree.readKnowledge(path)));
+    for (const raw of entries) include(raw);
+  }
+  return covered;
+}
 const hash = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
 const gitHash = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 const repositorySchema = z.object({ host: z.enum(["github.com", "gitlab.com"]), slug: z.string().max(220) }).strict()
@@ -66,7 +101,25 @@ const NoteProof = z.object({ origin: repositorySchema.optional(), source: reposi
   evidenceDay: z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).optional() }).strict();
 export const noteKey = (id: string) => `learning.deep.note.${id}`;
 
-function readProof(value: string | undefined, raw: string): z.infer<typeof NoteProof> | undefined {
+/** Network checks use GraphQL node ids. Portable note proofs use the same
+ * forge identities as ordinary learning, never a comment id as a thread id. */
+export function recentProofSources(sources: readonly RecentSource[]): SourceRef[] {
+  const unique = new Map<string, SourceRef>();
+  for (const source of sources) {
+    const { candidate, link, pull } = source;
+    let id = candidate?.id;
+    if (source.node && pull && link.startsWith("https://github.com/")) {
+      const fragment = /#(issuecomment-|pullrequestreview-|discussion_r)([1-9]\d*)$/u.exec(link);
+      if (fragment) id = `github:${fragment[1]}:${fragment[2]}`;
+      else if (source.where === "description") id = `gh:pr:${pull}`;
+    }
+    const hash = source.hash ?? candidate?.hash;
+    if (id && hash && ForgeSource.safeParse({ id, hash, link }).success) unique.set(id, { id, hash, link });
+  }
+  return [...unique.values()].slice(-8);
+}
+
+export function readProof(value: string | undefined, raw: string): z.infer<typeof NoteProof> | undefined {
   if (!value || Buffer.byteLength(value) > 20_000) return undefined;
   try {
     const proof = NoteProof.parse(JSON.parse(value));

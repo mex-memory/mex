@@ -164,6 +164,23 @@ func TestMergedCards(t *testing.T) {
 	if strings.Contains(text, "parse strips the query string.") || folded["mx_note01"] {
 		t.Fatalf("replaced note merged: %q %v", text, folded)
 	}
+	// Folding a learned reminder must preserve its checked form. If the
+	// attribution doesn't fit, let the normal renderer handle the entry.
+	p := &plan[1]
+	p.item.Entry.Source.Producer = "learn-deeper"
+	p.item.Entry.Source.Label = "Learned, trial. Learned from 1 PR"
+	p.oneLine = "[learned, trial] [advisory from PR #42] Check parse allocations."
+	text, folded = mergedCards([]answerCard{card}, plan, receipts)
+	if !folded["mx_note02"] || !strings.Contains(text, p.oneLine) || strings.Contains(text, "parse is hot") {
+		t.Fatalf("lost trial attribution: %q %v", text, folded)
+	}
+	for _, line := range []string{"", strings.Repeat("a", mergedCardChars)} {
+		p.oneLine = line
+		text, folded = mergedCards([]answerCard{card}, plan, receipts)
+		if folded["mx_note02"] || strings.Contains(text, "parse is hot") {
+			t.Fatalf("raw trial merged: %q %v", text, folded)
+		}
+	}
 }
 
 func TestAttachSymbolCards(t *testing.T) {

@@ -1,11 +1,16 @@
 package capture
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/shellparse"
+	"github.com/mex-memory/mex/native/record"
 )
 
 func prompt(text string) contract.Event {
@@ -65,10 +70,23 @@ func TestSubagentsTypeNothing(t *testing.T) {
 	if rows := Rows(ev, Env{}); rows != nil {
 		t.Fatal(rows)
 	}
+	// A subagent's command goes to the hook's subagent record, never the
+	// journal: its failure is not the person's last failing command.
 	cmd := shell(contract.PostToolFailure, "claude-code", "npm test", &contract.ToolOutput{})
-	cmd.AgentID = "sub-1"
-	if rows := Rows(cmd, Env{}); rows != nil {
-		t.Fatal(rows)
+	cmd.SessionID, cmd.ProjectID, cmd.AgentID = "s", "p", "sub-1"
+	dir := t.TempDir()
+	var kept []record.JournalRow
+	if err := Save(cmd, Env{RecordDirectory: dir, Subagent: func(_ string, rows []record.JournalRow) error {
+		kept = append(kept, rows...)
+		return nil
+	}}); err != nil || len(kept) != 1 || kept[0].Kind != "command" || kept[0].Text != "npm test" {
+		t.Fatalf("%+v %v", kept, err)
+	}
+	if err := Save(cmd, Env{RecordDirectory: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hooks.db")); !os.IsNotExist(err) {
+		t.Fatalf("a subagent's row reached the journal: %v", err)
 	}
 }
 
@@ -175,6 +193,26 @@ func TestRowsAreBounded(t *testing.T) {
 	}
 }
 
+func TestLongScriptKeepsTheCheckAfterIt(t *testing.T) {
+	body := strings.Repeat("s=1\n", 600)
+	cmd := "cat > /tmp/edit.py <<'EOF'\n" + body + "EOF\nnode edit.mjs; npm run check; git status --short\n"
+	if len(cmd) <= MaxCommand {
+		t.Fatalf("fixture is not long enough: %d", len(cmd))
+	}
+	rows := Rows(shell(contract.PostTool, "claude-code", cmd, &contract.ToolOutput{OK: true}), Env{})
+	if len(rows) != 1 || rows[0].Kind != "command" {
+		t.Fatal(rows)
+	}
+	text := rows[0].Text
+	if len(text) > MaxCommand || strings.Contains(text, "s=1") || !strings.Contains(text, "node edit.mjs") || !strings.Contains(text, "npm run check") {
+		t.Fatalf("stored command lost the check: %d %q", len(text), text)
+	}
+	// The script body must not become the stored command's head.
+	if strings.HasPrefix(text, "s=1") || strings.Contains(text, shellparse.TruncatedPart) {
+		t.Fatalf("stored %q", text)
+	}
+}
+
 func TestNoteCommand(t *testing.T) {
 	cases := map[string]string{
 		"mex note: tests need Docker running":    "tests need Docker running",
@@ -243,7 +281,7 @@ func TestEditRowsArePathsInTheCheckout(t *testing.T) {
 		name string
 		ev   contract.Event
 		want string
-	}{"subagent", sub, ""})
+	}{"subagent", sub, "w.md"})
 	for _, c := range cases {
 		var got []string
 		for _, r := range Rows(c.ev, Env{}) {
@@ -255,5 +293,164 @@ func TestEditRowsArePathsInTheCheckout(t *testing.T) {
 		if strings.Join(got, ",") != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestShellWriteIsAnEditBeforeTheCommand(t *testing.T) {
+	root := t.TempDir()
+	ok := &contract.ToolOutput{OK: true}
+	rowText := func(ev contract.Event) string {
+		var parts []string
+		for _, r := range Rows(ev, Env{}) {
+			parts = append(parts, r.Kind+":"+r.Text)
+		}
+		return strings.Join(parts, "|")
+	}
+	wrote := shell(contract.PostTool, "claude-code", "echo hello > core/order.js", ok)
+	wrote.Checkout = root
+	wrote.Cwd = root
+	if got := rowText(wrote); got != "edit:core/order.js|command:echo hello > core/order.js" {
+		t.Fatalf("edit then command: %q", got)
+	}
+	// A failed check still wrote the file. The exit stays on the command.
+	one := 1
+	failed := shell(contract.PostToolFailure, "claude-code", "echo hello > core/order.js; npm run check", &contract.ToolOutput{OK: false, ExitCode: &one})
+	failed.Checkout = root
+	failed.Cwd = root
+	if got := rowText(failed); got != "edit:core/order.js|command:echo hello > core/order.js; npm run check" {
+		t.Fatalf("failed command dropped the edit: %q", got)
+	}
+	stopped := shell(contract.PostToolFailure, "claude-code", "echo hello > core/order.js", &contract.ToolOutput{OK: false, Interrupted: true, ExitCode: &one})
+	stopped.Checkout = root
+	stopped.Cwd = root
+	if got := rowText(stopped); strings.Contains(got, "edit:") {
+		t.Fatalf("an interrupted command recorded an edit: %q", got)
+	}
+	status := shell(contract.PostToolFailure, "claude-code", "git status --short", &contract.ToolOutput{OK: false, ExitCode: &one})
+	status.Checkout = root
+	status.Cwd = root
+	if got := rowText(status); strings.Contains(got, "edit:") {
+		t.Fatalf("a failed status recorded an edit: %q", got)
+	}
+	jsonFile := shell(contract.PostTool, "codex", "Set-Content routes.json -Value $body", ok)
+	jsonFile.Checkout = root
+	jsonFile.Cwd = root
+	if got := rowText(jsonFile); got != "edit:routes.json|command:Set-Content routes.json -Value $body" {
+		t.Fatalf("routes.json: %q", got)
+	}
+	for _, cmd := range []string{
+		"echo hello",
+		"echo 'cat > core/a.js'",
+		"cat core/a.js > /dev/null",
+		"echo hello > /tmp/edit.mjs",
+		"git show HEAD:core/order.js",
+	} {
+		ev := shell(contract.PostTool, "claude-code", cmd, ok)
+		ev.Checkout = root
+		ev.Cwd = root
+		got := rowText(ev)
+		if strings.Contains(got, "edit:") {
+			t.Errorf("%q counted as an edit: %s", cmd, got)
+		}
+	}
+}
+
+func TestUnnamedShellWriteIsJournaledFromGit(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-c", "user.name=mex", "-c", "user.email=fixture@example.com"}, args...)...)
+		c.Dir = root
+		c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+filepath.Join(root, "empty-gitconfig"), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "core"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(root, "core", "order.js")
+	if err := os.WriteFile(file, []byte("export const n = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("init")
+	git("add", "-A")
+	git("commit", "-m", "base")
+	tracked, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("export const n = 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "core", "order.js.tmp"), []byte("scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok := &contract.ToolOutput{OK: true}
+	text := func(ev contract.Event, env Env) string {
+		t.Helper()
+		var parts []string
+		for _, r := range Rows(ev, env) {
+			parts = append(parts, r.Kind+":"+r.Text)
+		}
+		return strings.Join(parts, "|")
+	}
+	// Give the same-size rewrite a different timestamp from the index.
+	// Counting back from wall time could set it back to the staged stamp.
+	mtime := tracked.ModTime().Add(3 * time.Second)
+	env := Env{Now: mtime.Add(time.Second)}
+	ok.Duration = 30 * time.Second
+	if err := os.Chtimes(file, mtime, mtime); err != nil {
+		t.Fatal(err)
+	}
+	share := &Share{}
+	if patch, _, ok := share.Snapshot(t.Context(), root); !ok || !strings.Contains(patch, "+++ b/core/order.js") {
+		t.Fatal("the fixture's same-size rewrite is missing from the Git snapshot")
+	}
+	env.Share = share
+	wrote := shell(contract.PostTool, "claude-code", "node scripts/fix.js", ok)
+	wrote.Checkout = root
+	wrote.Cwd = root
+	if got := text(wrote, env); got != "edit:core/order.js|command:node scripts/fix.js" {
+		t.Fatalf("unnamed write: %q", got)
+	}
+	rows := Rows(wrote, env)
+	if len(rows) != 2 || rows[0].ShellPart != -1 {
+		t.Fatalf("dirty file must carry discovered origin: %+v", rows)
+	}
+	if got := text(wrote, Env{Now: env.Now.Add(time.Minute), Share: share}); strings.Contains(got, "edit:") {
+		t.Fatalf("a file written before the call was attributed: %q", got)
+	}
+	code := 1
+	failed := wrote
+	tool := *wrote.Tool
+	tool.Output = &contract.ToolOutput{ExitCode: &code, Duration: ok.Duration}
+	failed.Kind, failed.Tool = contract.PostToolFailure, &tool
+	if got := text(failed, env); strings.Contains(got, "edit:") {
+		t.Fatalf("a failed call claimed a dirty file it didn't name: %q", got)
+	}
+	before := GitCalls()
+	logged := shell(contract.PostTool, "claude-code", "git log -1", ok)
+	logged.Checkout = root
+	logged.Cwd = root
+	if got := text(logged, env); strings.Contains(got, "edit:") || GitCalls() != before {
+		t.Fatalf("git log journaled an edit or started git: %q calls %d -> %d", got, before, GitCalls())
+	}
+	moved := shell(contract.PostTool, "claude-code", "git stash pop", ok)
+	moved.Checkout = root
+	moved.Cwd = root
+	before = GitCalls()
+	if got := text(moved, env); strings.Contains(got, "edit:") || GitCalls() != before {
+		t.Fatalf("stash pop journaled files or started git: %q", got)
+	}
+	attributed := shell(contract.PostTool, "claude-code", "node scripts/fix.js", ok)
+	attributed.Checkout = root
+	attributed.Cwd = root
+	if got := text(attributed, Env{Now: env.Now, Share: share, Attributed: []string{"core/order.js"}}); strings.Contains(got, "edit:") {
+		t.Fatalf("already recorded edit journaled again: %q", got)
+	}
+	before = GitCalls()
+	if got := text(wrote, Env{Now: env.Now, Share: share}); got != "edit:core/order.js|command:node scripts/fix.js" || GitCalls() != before {
+		t.Fatalf("shared snapshot was not reused: %q calls %d -> %d", got, before, GitCalls())
 	}
 }

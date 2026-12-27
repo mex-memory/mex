@@ -6,7 +6,7 @@
  * project's history when the checkout its facts came from has a new HEAD, at most once per
  * REMINE_MS. Only projects already mined (by `mex`) are refreshed.
  */
-import { execFileSync } from "node:child_process";
+import { runGit } from "../../git-run.js";
 import type { RecordWriter } from "../../record/index.js";
 import type { EnqueueOptions, EnqueueResult } from "../../record/jobs.js";
 import { automaticWorkEnabled } from "../../controls/index.js";
@@ -20,10 +20,9 @@ const MAX_PROJECTS = 32;
 
 export type HeadReader = (checkout: string) => string | undefined;
 const readHead: HeadReader = checkout => {
-  try {
-    return execFileSync("git", ["-C", checkout, "rev-parse", "-q", "--verify", "HEAD"],
-      { encoding: "utf8", timeout: 5_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim() || undefined;
-  } catch { return undefined; }
+  const result = runGit({ args: ["-C", checkout, "rev-parse", "-q", "--verify", "HEAD"] });
+  if (result.kind !== "ok") return undefined;
+  return result.stdout.trim() || undefined;
 };
 
 /** Bumped when the entries made from the same facts change, so the next run proposes them again. */

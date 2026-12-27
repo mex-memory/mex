@@ -102,8 +102,20 @@ func TestBugHistoryStartsInShadow(t *testing.T) {
 }
 
 func TestTestCommandsAndHistoryPaths(t *testing.T) {
-	for cmd, want := range map[string]bool{"npm test": true, "pnpm run test -- a": true, "go test ./...": true, "cd x && pytest -q": true, "make check": true,
-		"cargo nextest run": true, "npm run build": false, "echo test": false, "git log": false, "latest": false} {
+	for cmd, want := range map[string]bool{
+		"npm test": true, "pnpm run test -- a": true, "go test ./...": true, "cd x && pytest -q": true,
+		"cargo nextest run": true, "mvn verify": true, "./gradlew check": true, "./gradlew build": true,
+		"make check": false, "echo \"npm test\"": false, "echo --test": false,
+		"mvn verify -DskipTests": false, "./gradlew assemble": false, "mvn compile": false,
+		"npm run build": false, "echo test": false, "git log": false, "latest": false,
+		"node node_modules/vitest/vitest.mjs run src/a.test.ts": true, "node --max-old-space-size=4096 ../../node_modules/vitest/vitest.mjs": true,
+		"node node_modules/.bin/jest": true, "node node_modules/jest/bin/jest.js --ci": true, "node node_modules/mocha/bin/mocha.js": true,
+		"node node_modules/@playwright/test/cli.js test": true, "node node_modules/ava/entrypoints/cli.mjs": true,
+		"node node_modules/tap/dist/esm/run.mjs": true, "node node_modules/uvu/bin.js tests": true,
+		"pwsh -File run.ps1 -CommandArgs @('node_modules/vitest/vitest.mjs', 'run')": true,
+		"node node_modules/typescript/bin/tsc":                                       false, "node node_modules/vitest": false, "node scripts/vitest.mjs": false,
+		"node node_modules/.bin/eslint .": false, "echo node_modules/vitest/vitest.mjs": false,
+	} {
 		if testCommand(cmd) != want {
 			t.Error(cmd)
 		}

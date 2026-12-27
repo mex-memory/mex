@@ -41,7 +41,7 @@ func TestAdviceEffectsKeepPerActionProofAndDoNotMergeAcrossTransitions(t *testin
 	if got := rows[0].Assessment("outdated-since", rows[0].Observed.InputsHash, req.Branch); !strings.Contains(got, "checks held at this action") {
 		t.Fatal(got)
 	}
-	if got := rows[1].Assessment("outdated-since", rows[0].Observed.InputsHash, req.Branch); !strings.Contains(got, "review this action") {
+	if got := rows[1].Assessment("outdated-since", rows[0].Observed.InputsHash, req.Branch); got != "check whether the note was still right when this ran" {
 		t.Fatal(got)
 	}
 	if got := rows[0].Assessment("wrong-all-along", "", req.Branch); !strings.Contains(got, "suspect") {

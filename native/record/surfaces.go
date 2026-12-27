@@ -289,31 +289,40 @@ func surfaceTargetJSON(t SurfaceTarget) (string, error) {
 	return string(b), nil
 }
 
-func addSurfaceWindow(ctx context.Context, c *sql.Conn, req DeliveryRequest, e Epoch, r Receipt) error {
-	if r.Correction || r.EntryID == "mex:start-brief" || (r.Action != "given" && r.Action != "replaced" && r.Action != "shadow" && r.Action != "held-back" && r.Action != "control") {
+// A batch lives only inside CheckAndMark's write transaction. Settlement
+// precedes admission, so only these inserts change the pending count.
+type surfaceWindowBatch struct {
+	pending int
+	byID    map[string]*surfaceFiringTotal
+	totals  []*surfaceFiringTotal // first receipt order
+}
+
+type surfaceFiringTotal struct {
+	id, surface, action        string
+	repeated, receipts, tokens int
+	created                    int64
+}
+
+func hasSurfaceTarget(c DeliveryCandidate) bool {
+	t := c.Target
+	return !c.Correction && c.EntryID != "mex:start-brief" &&
+		(len(t.Scopes)+len(t.Paths)+len(t.Names)+len(t.Commands) > 0 || t.Failure != "")
+}
+
+func (b *surfaceWindowBatch) add(ctx context.Context, c *sql.Conn, req DeliveryRequest, e Epoch, r Receipt) error {
+	if !hasSurfaceTarget(r.DeliveryCandidate) || (r.Action != "given" && r.Action != "replaced" && r.Action != "shadow" && r.Action != "held-back" && r.Action != "control") {
 		return nil
 	}
-	if len(r.Target.Scopes)+len(r.Target.Paths)+len(r.Target.Names)+len(r.Target.Commands) == 0 && r.Target.Failure == "" {
-		return nil
+	if b.byID == nil {
+		if err := c.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM surface_windows WHERE session_id=? AND agent_id=? AND settled=0 LIMIT 1000)`, req.Session.SessionID, req.AgentID).Scan(&b.pending); err != nil {
+			return err
+		}
+		b.byID = map[string]*surfaceFiringTotal{}
 	}
-	var full bool
-	if err := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM surface_windows WHERE session_id=? AND agent_id=? AND settled=0 LIMIT 1 OFFSET 999)`, req.Session.SessionID, req.AgentID).Scan(&full); err != nil {
-		return err
-	}
-	if full {
+	if b.pending >= 1000 {
 		return errors.New("surface pending bound")
 	}
 	target, err := surfaceTargetJSON(r.Target)
-	if err != nil {
-		return err
-	}
-	var repeated int
-	if r.Action == "given" || r.Action == "replaced" || r.Action == "shadow" {
-		if _, err = c.ExecContext(ctx, `INSERT OR IGNORE INTO surface_session_first VALUES(?,?,?,?,?,?)`, req.Session.SessionID, req.AgentID, req.Session.ProjectID, req.Session.Checkout, r.Surface, r.BlockID); err != nil {
-			return err
-		}
-	}
-	err = c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM surface_session_first WHERE session_id=? AND agent_id=? AND project_id=? AND checkout=? AND surface=? AND block_id<>?)`, req.Session.SessionID, req.AgentID, req.Session.ProjectID, req.Session.Checkout, r.Surface, r.BlockID).Scan(&repeated)
 	if err != nil {
 		return err
 	}
@@ -322,16 +331,31 @@ func addSurfaceWindow(ctx context.Context, c *sql.Conn, req DeliveryRequest, e E
 		action = "given"
 	}
 	firing := r.BlockID + ":" + r.Surface + ":" + action
-	claim, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO surface_firings(id,session_id,agent_id,epoch,project_id,checkout,surface,action,repeated) VALUES(?,?,?,?,?,?,?,?,?)`, firing, req.Session.SessionID, req.AgentID, e.Number, req.Session.ProjectID, req.Session.Checkout, r.Surface, action, repeated)
-	if err != nil {
-		return err
-	}
-	newFiring, err := claim.RowsAffected()
-	if err != nil {
-		return err
-	}
-	if _, err = c.ExecContext(ctx, `UPDATE surface_firings SET pending=pending+1,tokens=tokens+? WHERE id=?`, r.Tokens, firing); err != nil {
-		return err
+	// Several receipts can belong to one firing. Claim it once, but
+	// preserve every window, its own target, and its contribution to totals.
+	total := b.byID[firing]
+	if total == nil {
+		var repeated int
+		if action == "given" || action == "shadow" {
+			if _, err = c.ExecContext(ctx, `INSERT OR IGNORE INTO surface_session_first VALUES(?,?,?,?,?,?)`, req.Session.SessionID, req.AgentID, req.Session.ProjectID, req.Session.Checkout, r.Surface, r.BlockID); err != nil {
+				return err
+			}
+		}
+		err = c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM surface_session_first WHERE session_id=? AND agent_id=? AND project_id=? AND checkout=? AND surface=? AND block_id<>?)`, req.Session.SessionID, req.AgentID, req.Session.ProjectID, req.Session.Checkout, r.Surface, r.BlockID).Scan(&repeated)
+		if err != nil {
+			return err
+		}
+		claim, err := c.ExecContext(ctx, `INSERT OR IGNORE INTO surface_firings(id,session_id,agent_id,epoch,project_id,checkout,surface,action,repeated) VALUES(?,?,?,?,?,?,?,?,?)`, firing, req.Session.SessionID, req.AgentID, e.Number, req.Session.ProjectID, req.Session.Checkout, r.Surface, action, repeated)
+		if err != nil {
+			return err
+		}
+		newFiring, err := claim.RowsAffected()
+		if err != nil {
+			return err
+		}
+		total = &surfaceFiringTotal{id: firing, surface: r.Surface, action: action, repeated: repeated, created: newFiring}
+		b.byID[firing] = total
+		b.totals = append(b.totals, total)
 	}
 	window := 40
 	observed := 0
@@ -341,22 +365,41 @@ func addSurfaceWindow(ctx context.Context, c *sql.Conn, req DeliveryRequest, e E
 			observed = -1
 		}
 	}
-	_, err = c.ExecContext(ctx, `INSERT INTO surface_windows(delivery_id,session_id,agent_id,epoch,project_id,checkout,expires,target,repeated,firing_id,observed) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, r.ID, req.Session.SessionID, req.AgentID, e.Number, req.Session.ProjectID, req.Session.Checkout, e.ToolCalls+window, target, repeated, firing, observed)
+	_, err = c.ExecContext(ctx, `INSERT INTO surface_windows(delivery_id,session_id,agent_id,epoch,project_id,checkout,expires,target,repeated,firing_id,observed) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, r.ID, req.Session.SessionID, req.AgentID, e.Number, req.Session.ProjectID, req.Session.Checkout, e.ToolCalls+window, target, total.repeated, firing, observed)
 	if err != nil {
 		return err
 	}
-	_, err = c.ExecContext(ctx, `INSERT INTO surface_stats(project_id,checkout,surface,action,repeated,firings,tokens,receipts) VALUES(?,?,?,?,?,?,?,1) ON CONFLICT(project_id,checkout,surface,action,repeated) DO UPDATE SET firings=firings+excluded.firings,tokens=tokens+excluded.tokens,receipts=receipts+1`, req.Session.ProjectID, req.Session.Checkout, r.Surface, action, repeated, newFiring, r.Tokens)
-	if err == nil && newFiring > 0 {
+	b.pending++
+	total.receipts++
+	total.tokens += r.Tokens
+	return nil
+}
+
+// Admission consults individual windows and settled statistics only. Flush
+// the new pending totals before pruning or evaluating gates, under the same lock.
+func (b *surfaceWindowBatch) flush(ctx context.Context, c *sql.Conn, req DeliveryRequest) error {
+	for _, t := range b.totals {
+		if _, err := c.ExecContext(ctx, `UPDATE surface_firings SET pending=pending+?,tokens=tokens+? WHERE id=?`, t.receipts, t.tokens, t.id); err != nil {
+			return err
+		}
+		if _, err := c.ExecContext(ctx, `INSERT INTO surface_stats(project_id,checkout,surface,action,repeated,firings,tokens,receipts) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(project_id,checkout,surface,action,repeated) DO UPDATE SET firings=firings+excluded.firings,tokens=tokens+excluded.tokens,receipts=receipts+excluded.receipts`, req.Session.ProjectID, req.Session.Checkout, t.surface, t.action, t.repeated, t.created, t.tokens, t.receipts); err != nil {
+			return err
+		}
+		if t.created == 0 {
+			continue
+		}
 		kind := "control"
-		if r.Action == "given" || r.Action == "replaced" {
+		if t.action == "given" {
 			kind = "live"
 		}
-		if r.Action == "shadow" {
+		if t.action == "shadow" {
 			kind = "shadow"
 		}
-		err = surfaceCounter(ctx, c, req, kind)
+		if err := surfaceCounter(ctx, c, req, kind); err != nil {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 func surfaceCounter(ctx context.Context, c *sql.Conn, req DeliveryRequest, kind string) error {
@@ -415,12 +458,33 @@ func SurfacePending(directory, session, agent string) bool {
 	info, err := os.Lstat(surfacePendingPath(directory, session, agent))
 	return err == nil && info.IsDir() && info.Mode()&os.ModeSymlink == 0
 }
+
+// Creating the first marker can stall on a busy filesystem. Do that work
+// before taking SQLite's writer lock. The marker can only trigger a lookup.
+// A competing writer can retire it, so syncSurfacePending still checks the
+// actual windows and the marker under the lock before every commit.
+func (h *Hooks) prepareSurfaceHint(req DeliveryRequest) {
+	for _, c := range req.Candidates {
+		if c.Action == "withheld" || !hasSurfaceTarget(c) {
+			continue
+		}
+		if !SurfacePending(h.directory, req.Session.SessionID, req.AgentID) {
+			_, _ = h.setSurfacePending(req, true)
+		}
+		return
+	}
+}
+
 func (h *Hooks) syncSurfacePending(ctx context.Context, c *sql.Conn, req DeliveryRequest) (func(bool), error) {
-	noop := func(bool) {}
 	var pending bool
 	if err := c.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM surface_windows WHERE session_id=? AND agent_id=? AND settled=0)`, req.Session.SessionID, req.AgentID).Scan(&pending); err != nil {
-		return noop, err
+		return func(bool) {}, err
 	}
+	return h.setSurfacePending(req, pending)
+}
+
+func (h *Hooks) setSurfacePending(req DeliveryRequest, pending bool) (func(bool), error) {
+	noop := func(bool) {}
 	p := surfacePendingPath(h.directory, req.Session.SessionID, req.AgentID)
 	if !pending {
 		if _, err := os.Lstat(p); os.IsNotExist(err) {
