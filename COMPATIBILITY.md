@@ -1,5 +1,11 @@
 # Compatibility
 
+## Unreleased
+
+`Claim`, exported from the package root, has a new optional field on dependency
+and version claims: `ecosystem: "npm" | "python"`. Existing code can leave it
+out.
+
 ## MEX 0.9.0
 
 This release supports **Claude Code and Codex**. Other agents listed below

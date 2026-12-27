@@ -6,8 +6,13 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `mex check` no longer reports Python packages as missing when a project has a `requirements.txt` or `setup.py`. Packages listed under an npm or JavaScript heading are still checked (#207).
 - `mex check` no longer reports a version-shaped reference such as `release/2.1.0` or `python/3.11` as `MISSING_PATH` (#201).
 - `mex check` no longer reports alternation shorthand such as `tests/a|b|c.test.ts` as `MISSING_PATH` (#202).
+
+### Added
+
+- The exported `Claim` type has an optional `ecosystem` field, `"npm"` or `"python"`, on dependency and version claims.
 
 ## [0.9.0]
 
