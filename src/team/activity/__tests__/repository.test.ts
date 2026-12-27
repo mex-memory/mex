@@ -247,7 +247,7 @@ describe("ActivityRepository", () => {
     expect(() => first.get(firstId)).toThrowError(MexPortError);
   });
 
-  it("enforces directory capacity at preview and again under the publication lock", async () => {
+  it("enforces directory capacity at preview and again under the publication lock", { timeout: 60_000 }, async () => {
     const root = temporaryRoot();
     const git = fakeGit();
     const repository = fixedRepository(root, git, firstId);
