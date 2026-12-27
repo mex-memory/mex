@@ -59,6 +59,13 @@ describe("setup lock (#310)", () => {
     acquireSetupLock(mexDir).release();
   });
 
+  it("reclaims when the plan cannot be read", () => {
+    const mexDir = join(fixture(), ".mex");
+    writeLock(mexDir, { pid: exitedPid(), host: hostname() });
+    writeFileSync(join(mexDir, "local/setup-plan.json"), "not json");
+    acquireSetupLock(mexDir).release();
+  });
+
   it("refuses a second setup while one holds the checkout, and frees it on release", () => {
     const mexDir = join(fixture(), ".mex");
     const first = acquireSetupLock(mexDir);
