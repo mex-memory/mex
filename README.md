@@ -1,321 +1,221 @@
 <div align="center">
 
-<img src="mascot/mex-mascot.svg" alt="mex mascot" width="80">
+<h1 id="mex">
+  <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="560">
+</h1>
 
-<br>
+**Living project memory for coding agents.**
 
-<img src="mascot/mex-ascii.svg" alt="MEX ASCII logo" width="520">
+MEX understands how your code connects, learns from your team's decisions, and checks what still holds as your codebase changes.
 
-**Persistent project memory for AI coding agents.**
-
-[![npm version](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
-[![npm downloads](https://img.shields.io/npm/dm/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
-[![GitHub stars](https://img.shields.io/badge/stars-1.2K%2B-111111)](https://github.com/theDakshJaitly/mex/stargazers)
+[![npm](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
+[![GitHub stars](https://img.shields.io/github/stars/mex-memory/mex?style=flat)](https://github.com/mex-memory/mex/stargazers)
 [![Website](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
-[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/KV5u8yuBp)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/theDakshJaitly/mex/actions/workflows/ci.yml/badge.svg)](https://github.com/theDakshJaitly/mex/actions/workflows/ci.yml)
-[![Node.js >=20](https://img.shields.io/badge/node-%3E%3D20-339933)](package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6)](package.json)
-[![Agent memory](https://img.shields.io/badge/agent%20memory-compatible-6f8cff)](README.md)
-[![MCP](https://img.shields.io/badge/MCP-compatible-6f8cff)](#mcp-server)
+[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)<br>
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/LICENSE)
+[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/package.json)
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
+[![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
+
+**English** · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [Español](README.es.md) · [Português&nbsp;(Brasil)](README.pt-BR.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Русский](README.ru.md)
+
+[Install](#install) · [How&nbsp;it&nbsp;works](#how-it-works) · [Deep&nbsp;Analysis](#deep-analysis) · [Dashboard](#dashboard) · [Key&nbsp;commands](#key-commands) · [FAQ](#faq)
 
 </div>
 
----
-
-AI agents forget everything between sessions. mex gives them permanent, navigable project memory so every session starts with the right context instead of a cold prompt dump.
-
-```bash
-npx mex-agent setup
-```
-
 <p align="center">
-  <img src="screenshots/mex-DashNew.jpg" alt="mex operational memory dashboard" width="640">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/diagrams/readme/final/click-dark.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/diagrams/readme/final/click-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/readme/final/click-dark.gif">
+    <img src="docs/diagrams/readme/final/click-light.gif" width="896" alt="In Click, Claude writes a passing test. MEX surfaces an earlier review and Claude removes #3362 from the docstring before finishing.">
+  </picture>
 </p>
 
-## Why mex?
+<p align="center">
+  <strong>The tests passed. MEX caught what Click’s reviewers kept flagging.</strong><br>
+  <sub>Illustrated from two Claude Code sessions in Click</sub><br>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">Watch both runs</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Read the review</a> · <a href="docs/testing-0.9/README.md">Test notes</a></sub>
+</p>
 
-Most agent memory setups become one giant instruction file. That works for a while, then it floods the context window, burns tokens, and drifts away from the real codebase.
+A Click maintainer asked contributors five times to keep issue numbers in the changelog. In both sessions, Claude put `#3362` in a test docstring. Without MEX, it stayed there. With MEX, Claude saw the guidance from [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514), removed the reference and ran the tests again.
 
-| Without mex | With mex |
-|-------------|----------|
-| Giant `CLAUDE.md` / rules files | Small anchor file plus routed context |
-| Agents forget decisions and conventions | Decisions, patterns, and project state persist |
-| Docs silently drift from code | `mex check` catches stale or broken scaffold claims |
-| Every session starts cold | Agents load only the files relevant to the task |
-| Repeated work stays tribal | New patterns grow from real tasks |
+## Install
 
-## What It Does
+You need Node.js 22.17 or newer on macOS, Linux or Windows, plus Claude Code or Codex. [Upgrading from MEX 0.8](#upgrading-from-mex-08)
 
-mex creates a structured markdown scaffold for agent memory:
-
-- `AGENTS.md` / `CLAUDE.md` — tiny tool-loaded anchor
-- `ROUTER.md` — routing table for task-specific context
-- `context/` — architecture, stack, setup, decisions, conventions
-- `patterns/` — reusable task guides with gotchas and verification steps
-- `.mex/events/decisions.jsonl` — append-only notes through `mex log`
-
-The CLI keeps that scaffold honest. It checks paths, commands, dependencies, pattern indexes, staleness, and script coverage without spending AI tokens. When drift appears, `mex sync` builds targeted prompts so the agent fixes only the stale pieces.
-
-## Quick Start
-
-The npm package is named `mex-agent` because `mex` was already taken. The CLI command is still `mex`.
-
-```bash
-npx mex-agent setup
-```
-
-Setup creates the `.mex/` scaffold, asks which AI tool you use, pre-scans your codebase, and generates a targeted prompt to populate the memory files. It takes about five minutes.
-
-At the end of setup, you can install mex globally:
-
-```bash
-mex check        # drift score
-mex sync         # fix drift
-```
-
-If you skip global install, use npx:
-
-```bash
-npx mex-agent check
-npx mex-agent sync
-```
-
-Install globally later at any time:
-
-```bash
+```sh
 npm install -g mex-agent
+cd your-repo
+mex
 ```
 
-### Windows
+Choose your project in the local dashboard and start setup. Prefer the terminal? Run `mex --terminal`. Install MEX globally so the hooks have a stable path. A temporary `npx` install won’t work for hooks.
 
-The recommended `npx mex-agent setup` flow runs in any terminal (Command Prompt, PowerShell, or WSL) and does not need bash, so most Windows users do not have to think about this section.
+**Using Codex?** Approve the hooks once with `/hooks` in the CLI or **Review hooks** in the app. Until then, Codex skips them.
 
-> **Windows users (legacy `setup.sh` flow):** Run all commands inside WSL or Git Bash. Do not mix environments.
+Setup reads your commands, rule files and code structure without calling a model. Deep Analysis is optional. Some background checks can use your agent plan even if you skip it.
 
-If you previously installed via the legacy `setup.sh` script, building inside WSL and then running the CLI from a native Windows terminal causes "module not found" errors because `node_modules` and path resolution differ between the two filesystems. Run install, build, and CLI commands inside the same environment: either entirely in WSL / Git Bash, or entirely in native Windows via `npx mex-agent`.
+Try saving a command your agent often misses. For a project with a `test:unit` script, run the following.
 
-See [issue #10](https://github.com/theDakshJaitly/mex/issues/10) for context.
-
-## How It Works
-
-![mex context routing flow](docs/diagrams/context-routing.svg)
-
-The agent starts with a tiny auto-loaded file. That file points to `ROUTER.md`, and the router loads only the context needed for the current task. After meaningful work, the GROW step updates project state, decisions, and task patterns so the scaffold becomes more useful over time.
-
-Editable source: [docs/diagrams/context-routing.excalidraw](docs/diagrams/context-routing.excalidraw)
-
-## Drift Detection
-
-Eleven checkers validate your scaffold against the real codebase. Zero tokens, zero AI.
-
-| Checker | What it catches |
-|---------|----------------|
-| **path** | Referenced file paths that do not exist on disk |
-| **edges** | YAML frontmatter edge targets pointing to missing files |
-| **index-sync** | `patterns/INDEX.md` out of sync with actual pattern files |
-| **staleness** | Scaffold files not updated in 30+ days or 50+ commits |
-| **command** | `npm run X` / `make X` references scripts that do not exist |
-| **dependency** | Claimed dependencies missing from `package.json` |
-| **cross-file** | Same dependency with different versions across files |
-| **script-coverage** | `package.json` scripts not mentioned in any scaffold file |
-| **tool-config-sync** | Installed AI tool config files (e.g. `CLAUDE.md`, `.cursorrules`) out of sync with each other |
-| **todo-fixme** | Unresolved `TODO` / `FIXME` markers left in scaffold markdown |
-| **broken-link** | Markdown links to local files that do not exist on disk |
-
-Scoring starts at 100. mex deducts 10 per error, 3 per warning, and 1 per info.
-
-![mex drift detection and sync loop](docs/diagrams/drift-sync.svg)
-
-Editable source: [docs/diagrams/drift-sync.excalidraw](docs/diagrams/drift-sync.excalidraw)
-
-## Commands
-
-All commands run from your project root. If you did not install globally, replace `mex` with `npx mex-agent`.
-
-| Command | What it does |
-|---------|-------------|
-| `mex` | Open the interactive terminal dashboard |
-| `mex tui` | Open the interactive terminal dashboard explicitly |
-| `mex setup` | First-time setup: create `.mex/` scaffold and populate with AI |
-| `mex setup --mode agent-memory` | Create templates for persistent-agent / homelab memory workspaces |
-| `mex setup --dry-run` | Preview what setup would do without making changes |
-| `mex check` | Run drift checkers and output a scored report |
-| `mex check --quiet` | One-liner: `mex: drift score 92/100 (1 warning)` |
-| `mex check --json` | Full report as JSON |
-| `mex check --fix` | Check and jump straight to sync if errors are found |
-| `mex sync` | Detect drift, choose mode, let AI fix, verify, repeat |
-| `mex sync --dry-run` | Preview targeted prompts without executing |
-| `mex sync --warnings` | Include warning-only files in sync |
-| `mex init` | Pre-scan codebase and build a structured brief for AI |
-| `mex init --json` | Raw scanner brief as JSON |
-| `mex log <message>` | Append a note, decision, risk, or todo |
-| `mex timeline` | View recent event log entries |
-| `mex heartbeat` | Run lightweight persistent-agent health checks once |
-| `mex doctor` | Friendly scaffold health summary |
-| `mex watch` | Install post-commit hook |
-| `mex watch --interval` | Run heartbeat repeatedly in the foreground |
-| `mex watch --uninstall` | Remove the hook |
-| `mex completion <shell>` | Print shell completions |
-| `mex commands` | List commands and scripts with descriptions |
-
-## Supported Tools
-
-`mex setup` asks which tool you use and creates the right config file.
-
-| Tool | Config file |
-|------|-------------|
-| Claude Code | `CLAUDE.md` |
-| Cursor | `.cursorrules` |
-| Windsurf | `.windsurfrules` |
-| GitHub Copilot | `.github/copilot-instructions.md` |
-| OpenCode | `.opencode/opencode.json` |
-| Codex | `AGENTS.md` |
-
-Neovim users can use [docs/vim-neovim.md](docs/vim-neovim.md) for Claude Code, Avante.nvim, Copilot.vim, and generic plugin setups.
-
-## MCP Server
-
-`packages/mex-mcp` exposes mex to AI agents over the [Model Context Protocol](https://modelcontextprotocol.io) as native tool calls — no shelling out, structured JSON back. It imports `mex-agent` directly, so the tools run the same code as the CLI and never drift from it.
-
-| Tool | Equivalent CLI | Returns |
-|------|----------------|---------|
-| `mex_check` | `mex check --json` | Drift report — score, issues, files checked |
-| `mex_log` | `mex log` / `mex timeline` | Appends an event (`decision`/`note`/`risk`/`todo`) or reads recent ones |
-| `mex_timeline` | `mex timeline` | Events filtered by kind/date, newest first |
-| `mex_heartbeat` | `mex heartbeat` | Health check — stale files, memory cleanup due |
-| `mex_read_file` | — | A scaffold file's contents, sandboxed to `.mex/` |
-
-Every tool takes an optional `projectRoot` (defaults to the current directory), so one server can target any project. Run `mex setup` first — the tools need a `.mex/` scaffold.
-
-Configure your client (Claude Code / Cursor `.mcp.json`):
-
-```json
-{
-  "mcpServers": {
-    "mex": {
-      "command": "node",
-      "args": ["packages/mex-mcp/dist/index.js"]
-    }
-  }
-}
+```sh
+mex note "Run npm run test:unit before pushing"
+mex check
+mex brief --agent claude-code
 ```
 
-Build it with `npm run build --workspace mex-mcp` first. Once published, this becomes `"command": "npx", "args": ["mex-mcp"]`.
+For a preview of what Codex will receive, run `mex brief --agent codex`. Both agents can use the same project notes.
 
-At session start an agent orients with two calls:
+## How it works
 
-```
-mex_check()                   # is the scaffold drifting?
-mex_read_file("ROUTER.md")    # load the router, then pull only the context it needs
-```
+1. **Save or learn.** Write a note in your own words or let Deep Analysis extract guidance from reviews.
+2. **Check the evidence.** MEX can tie a note to the file, symbol or script it describes and check whether it still exists.
+3. **Bring it into a session.** Hooks can supply relevant guidance at startup, on a prompt or when the agent uses a tool.
+4. **Catch a missed step.** Before the agent finishes, a Stop check can ask it to take another pass for a skipped test, a required CI step or a missing file such as a changeset.
 
-## Before / After
+We ran ten tasks per client, each with and without MEX. With MEX, Codex received verified project commands before its first tool call in **9 of 10** sessions and Claude Code in **8 of 10**. Without MEX, the count was **0 of 10** for each client. Both could still find the commands later. Final pass counts were unchanged. [See the session results](docs/testing-0.9/README.md#live-sessions)
 
-Real output from testing mex on Agrow, an AI-powered agricultural voice helpline.
+### Trace a change across files
 
-**Scaffold before setup:**
-
-```markdown
-## Current Project State
-<!-- What is working. What is not yet built. Known issues.
-     Update this section whenever significant work is completed. -->
-```
-
-**Scaffold after setup:**
-
-```markdown
-## Current Project State
-
-**Working:**
-- Voice call pipeline (Twilio -> STT -> LLM -> TTS -> response)
-- Multi-provider STT with configurable selection
-- RAG system with Supabase pgvector
-- Streaming pipeline with barge-in support
-
-**Not yet built:**
-- Admin dashboard for call monitoring
-- Automated test suite
-- Multi-turn conversation memory across calls
-
-**Known issues:**
-- Sarvam AI STT bypass active; ElevenLabs fallback in use
-```
-
-**Patterns directory after setup:**
+Hono has two functions named [`mergePath`](https://github.com/honojs/hono/blob/676c8f80fcafc49e6e74c847a8f0d9c44cc7faee/src/utils/url.ts#L187). If you change the URL helper, ask for callers of that specific definition to see which routes and requests might be affected.
 
 ```text
-patterns/
-├── add-api-client.md
-├── add-language-support.md
-├── debug-pipeline.md
-└── add-rag-documents.md
+$ mex graph callers src/utils/url.ts:mergePath
+Callers (25):
+  src/hono-base.ts:271  in basePath
+  src/hono-base.ts:401  in mount
+  src/hono-base.ts:406  in #addRoute
+  src/hono-base.ts:409  in #addRoute
+  src/hono-base.ts:530  in request
+  …
 ```
 
-## Real World Results
+Run `mex graph` to refresh the code map. MEX supports TypeScript, JavaScript, Python, Rust and C#.
 
-Independently tested by a community member on **OpenClaw** across 10 structured homelab scenarios covering Ubuntu 24.04, Kubernetes, Docker, Ansible, Terraform, networking, and monitoring. 10/10 tests passed. Drift score: 100/100.
+On **195 of 200** sampled definitions with unique names in Hono and Zod (**97.5%**), MEX returned exactly the same caller locations as the TypeScript language service. [Inspect the sample and the five misses](docs/testing-0.9/README.md#caller-lists)
 
-| Scenario | Without mex | With mex | Saved |
-|----------|-------------|----------|-------|
-| "How does K8s work?" | ~3,300 tokens | ~1,450 tokens | 56% |
-| "Open UFW port" | ~3,300 tokens | ~1,050 tokens | 68% |
-| "Explain Docker" | ~3,300 tokens | ~1,100 tokens | 67% |
-| Multi-context query | ~3,300 tokens | ~1,650 tokens | 50% |
+## Keep advice current
 
-**~60% average token reduction per session.**
+Suppose a teammate renames `test:unit` to `test`. Your saved note still names the old command. MEX checks `package.json` and can withhold that note or point the agent to the current code.
 
-## Agent Memory Mode
-
-`mex setup --mode agent-memory` creates a scaffold for persistent agents whose "project" is an operational environment rather than a code repo. It adds a `HEARTBEAT.md` contract and templates that frame mex as structured, task-routed memory:
-
-- `ROUTER.md` tracks current operational state and routes the agent to the right memory files.
-- `context/` stores architecture, stack, conventions, setup, and decisions.
-- `patterns/` stores recurring runbooks.
-- `.mex/events/decisions.jsonl` stores append-only notes and rationale through `mex log`.
-
-`mex heartbeat` is intentionally lighter than `mex check`: it reads `last_updated` frontmatter and memory cleanup metadata, prints `HEARTBEAT_OK` when clean, and reports only when the agent needs to review stale context or memory files. Use `mex watch --interval` to run heartbeat repeatedly in a persistent-agent workspace.
-
-## Configuration
-
-Optional settings live in `.mex/config.json`. Missing values fall back to defaults.
-
-```json
-{
-  "staleness": {
-    "warnDays": 30,
-    "errorDays": 90,
-    "warnCommits": 50,
-    "errorCommits": 200
-  },
-  "heartbeat": {
-    "staleDays": 7,
-    "memoryCleanupDays": 7,
-    "dailyMemoryRetentionDays": 14
-  },
-  "watch": {
-    "intervalMinutes": 30
-  }
-}
+```text
+$ mex check
+  withheld  [personal] Run npm run test:unit before pushing
+      supporting key: package.json has no /scripts/test:unit
 ```
 
-## Telemetry
+This abridged output shows why MEX withheld the note. `mex check` runs locally and saves the results without calling a model.
 
-mex collects anonymous, opt-out usage data (command name, version, OS — never paths, args, file contents, IP, or personal data) to understand how the tool is used. Audit the exact payload with `mex telemetry inspect`, and opt out any time with `DO_NOT_TRACK=1`, `MEX_TELEMETRY=0`, or `mex config set telemetry off`. Full details: [TELEMETRY.md](TELEMETRY.md).
+We replayed project guidance at three revisions each of Hono, Fastify, Flask, Click and Novu.
 
-## Ecosystem
+- MEX left out the outdated text in **99.2%** of checks on stale advice (122/123). It stayed silent in 89 cases and pointed to current code in 33.
+- MEX returned the full text in **93.2%** of checks on valid advice (1,668/1,789).
 
-mex is provider-neutral. Integration guides, sponsored examples, and community recipes should be useful on their own, clearly labeled, and live in docs rather than silently changing the default experience.
+We checked some entries more than once. Of the 33 distinct claims we saw in both states, MEX handled 19 correctly at every revision we tested. [How the replay worked](docs/testing-0.9/README.md#project-guidance)
 
-## Contributing
+## Deep Analysis
 
-Contributions welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and guidelines.
+Some of your team’s most useful decisions live in pull request comments. Deep Analysis turns review feedback into rules, checks them against the current checkout and links each rule to its source.
 
-## Changelog
+<p align="center"><a href="docs/diagrams/readme/final/deep-analysis-overview.png"><img src="docs/diagrams/readme/final/deep-analysis-overview.png" alt="How Deep Analysis uses project history to derive a rule, check it against the code and bring it into an agent session." width="860"></a></p>
 
-See [CHANGELOG.md](CHANGELOG.md) for release history.
+```sh
+mex learn --dry-run
+mex learn
+mex learn --review
+```
 
-## License
+- **Preview first.** The dry run counts sources from the past 18 months without calling a model. `mex learn` shows the agent and asks for approval before using your plan.
+- **Review the rules.** MEX checks proposed rules against their evidence and the current code. Some start as trials. Use `mex learn --review` to keep or drop rules from the latest run.
+- **Sources.** You need a GitHub.com or GitLab.com remote. For GitHub reviews, sign in with `gh auth login`. On GitLab, MEX uses local history and contributor docs. It does not import merge request discussions yet.
 
-[MIT](LICENSE)
+In the Click example, the Stop check surfaced the rule after the test passed. The reviewer had explained why the convention matters.
+
+> The docs and comments must stand on their own.
+>
+> — davidism, [Review on pallets/click #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514)
+
+**The same request came up in five pull requests**<br>
+[#3237](https://github.com/pallets/click/pull/3237#discussion_r2869482651) · [#3245](https://github.com/pallets/click/pull/3245#discussion_r3058311821) · [#3239](https://github.com/pallets/click/pull/3239#discussion_r3058361631) · [#3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514) · [#3902](https://github.com/pallets/click/pull/3902#discussion_r4443766637)<br>
+A separate cleanup followed in [#3905](https://github.com/pallets/click/pull/3905).
+
+<p align="center"><a href="docs/diagrams/readme/click-same-fix-5-prs-light.png"><img src="docs/diagrams/readme/click-same-fix-5-prs-light.png" width="760" alt="Five Click reviews asking contributors to keep issue and PR references out of documentation and comments, followed by cleanup PR #3905."></a></p>
+
+We chose these two sessions to illustrate the feature. Across all 12 runs, the issue number remained in 3 of 4 runs without MEX and 3 of 8 with it. A relevant rule can arrive late or never reach a session. [About the recording](docs/testing-0.9/README.md#the-click-recording)
+
+## Dashboard
+
+Run `mex` to open the dashboard on your computer. In **Activity**, select a session to see which context the agent received and when.
+
+In the Click example below, look for **Gave 1 rule** beside the command Claude ran. The orange box shows what MEX sent. **Open review comment** takes you back to the maintainer’s original request on PR #3333.
+
+<p align="center"><a href="docs/diagrams/readme/dashboard-activity-click.png"><img src="docs/diagrams/readme/dashboard-activity-click.png" alt="Activity detail for a Claude Code session in Click, showing the rule MEX supplied and its source review." width="760"></a></p>
+
+<p align="center"><sub><a href="docs/diagrams/readme/dashboard-activity-click.png">View full size</a></sub></p>
+
+- **Home** summarizes the past seven days and highlights items that need your attention.
+- **Knowledge** lets you inspect a rule, open its source, run **Check now**, edit it or mark it wrong.
+- **Settings** controls agent connections, background work, privacy and uninstall options.
+
+## Key commands
+
+| Command | What it does |
+| --- | --- |
+| `mex` | Open the dashboard or start setup. |
+| `mex note "<text>"` | Save a personal note for this project. |
+| `mex recall "<query>"` | Find saved guidance. |
+| `mex check` | Recheck notes against the code. |
+| `mex graph` | Build or refresh the code map. |
+| `mex learn` | Start Deep Analysis after approval. |
+| `mex jobs` | See running jobs. |
+| `mex off --for 2h` | Pause MEX in this repo for two hours. |
+| `mex uninstall` | Remove integrations and keep your notes. |
+
+Run `mex --help` for all commands.
+
+## Privacy, cost and footprint
+
+- **Local storage.** Personal notes live on this machine. When MEX supplies context, your agent receives it. MEX needs no account, API key or MCP server.
+- **Agent usage.** Deep Analysis uses your Claude Code or Codex plan after approval. It can refresh every 7–14 days when idle. Run `mex learn --no-weekly` for a one-time analysis.
+- **Background checks.** Some automatic checks use your plan. By default, MEX uses 3% of recent weighted usage to estimate a weekly budget. Some checks have a minimum allowance. This budget does not cap your bill. You can pause automatic work without disabling manual commands.
+- **Telemetry.** Usage counts are on by default. Reports use a random installation ID and exclude code, file paths, prompts and repo names. Inspect the report or opt out at any time.
+
+Pause automatic work, inspect telemetry or opt out with the corresponding command.
+
+```sh
+mex config set background.enabled off
+mex telemetry inspect
+mex telemetry off
+```
+
+## FAQ
+
+**Can I keep my existing `CLAUDE.md` and `AGENTS.md`?**
+
+Yes. MEX reads them and leaves them intact. It can add its own ignored rule files. Notes can also include checks that detect when the code changes.
+
+**How do I share knowledge with my team?**
+
+MEX reads tracked rule files and existing notes in `.mex/learned/`. Run `mex handoff` to write a handoff under `.mex/handoffs/`. Review and commit it to share it. Personal notes stay local. MEX 0.9 has no `mex share` command.
+
+**How do I turn it off?**
+
+Run `mex off` for this repo. To remove the integrations, preview the changes with `mex uninstall --dry-run`, run `mex uninstall` and then `npm uninstall -g mex-agent`.
+
+## Upgrading from MEX 0.8
+
+Save unrelated edits, update the CLI with `npm install -g mex-agent` and run `mex` in your existing repo. Preview the migration before applying it.
+
+```sh
+mex upgrade
+mex upgrade --diff
+```
+
+Review skipped items and personal notes, then run `mex upgrade --apply --expect <revision>` with the revision from the preview. Eligible timeline decisions become personal notes. Original event logs stay intact.
+
+Tracked changes go to a local review branch. Nothing is pushed by default. Update everyone to 0.9 before merging. The 0.8 Hub, wiki commands, MCP server, Inbox and Relay are retired. [Migration guide](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/COMPATIBILITY.md)
+
+## More
+
+[Release notes](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/RELEASE_NOTES.md) · [Changelog](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/CHANGELOG.md) · [Telemetry](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/TELEMETRY.md) · [Security](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/SECURITY.md) · [Test notes](docs/testing-0.9/README.md) · [Discord](https://discord.gg/FEdNsQ4Qt4) · [mexmemory.com](https://mexmemory.com) · [MIT license](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/LICENSE)

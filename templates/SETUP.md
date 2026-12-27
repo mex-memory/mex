@@ -4,17 +4,43 @@ This file contains the prompts to populate the scaffold. It is NOT the dev envir
 
 This scaffold is currently empty. Follow the steps below to populate it for your project.
 
-## Recommended: Use setup.sh
+## Recommended: Use `mex setup`
 
 ```bash
-.mex/setup.sh
+mex setup
 ```
 
-The script handles everything automatically:
-1. Detects your project state (existing codebase, fresh project, or partial)
-2. Asks which AI tool you use and copies the right config file
-3. Pre-scans your codebase with `mex init` to build a structured brief (~5-8k tokens vs ~50k from AI exploration)
-4. Builds and runs the population prompt — or prints it for manual paste
+This opens the terminal setup HUD. Highlight your AI tool and press Enter to
+select it and start; Space optionally selects additional integrations. Use
+`mex setup --browser` for browser setup, or `mex setup --dry-run` for a read-only
+terminal preview. `--cli` remains an alias for the default terminal flow.
+
+Setup runs the following steps, then opens the Hub for review and completion:
+1. Detects your project state without overwriting existing scaffold files
+2. Protects `.mex/graph.db*`, `.mex/wiki.db*`, and `.mex/local/` from Git
+3. Installs the project instructions for your selected AI tools
+4. Scans the codebase and builds the local code graph
+5. Hands the terminal to the first selected available Claude Code or Codex CLI; exiting the agent returns to MEX for file checks, with a manual prompt when population is incomplete (browser setup uses a background agent session)
+6. Captures grounding, migrates the populated Markdown, builds the Wiki index, and validates it
+7. Shows the exact setup diff for an explicit local commit, with a manual Git option
+8. Shows a completion guide, optional global install at the running version, and optional contact details before **Open Hub**
+
+Global install and contact submission are optional. Email is needed only if you
+choose to send contact details; name is optional. Contact details go through the
+embedded form service and stay out of project files and usage telemetry.
+The introductory Hub tour begins after opening the full Hub.
+
+For scripts, use `--yes` and repeatable `--tool` flags (or `--tool none`).
+Piped input/output and CI also use plain output and never launch an agent or
+long-lived Hub. Exit 2 means population is pending; populate the scaffold and
+rerun setup to continue. Exit 0 means preparation is complete. Use
+`mex setup --browser` to open the commit and completion page afterward.
+
+For Claude Code and Codex, setup also copies the packaged `mex-inbox` and
+`mex-relay` skills into the project. No plugin or separate skill installer is
+needed. A plain `npm install` delivers the payload without changing the
+repository; after upgrading the package, run `mex skills sync` to install the
+new packaged copies for the tools recorded in `.mex/config.json`.
 
 If you want to populate manually instead, use the prompts below.
 
@@ -69,9 +95,11 @@ If yes, create additional domain-specific context files in context/.
 Examples: a project with a complex auth system gets context/auth.md.
 A data pipeline gets context/ingestion.md. A project with Stripe gets
 context/payments.md. Use the same YAML frontmatter format (name,
-description, triggers, edges, last_updated). Only create these for
-domains that have real depth — not for simple integrations that fit
-in a few lines of architecture.md.
+description, triggers, edges, last_updated), plus a `type` key that
+says what the file is so the Wiki indexes it: `type: component` for a
+subsystem or domain (the usual case), `type: guide` for a runbook, or
+`type: convention` for rules. Only create these for domains that have real depth — not for simple
+integrations that fit in a few lines of architecture.md.
 
 After populating context/ files, update ROUTER.md:
 - Fill in the Current Project State section based on what you found
@@ -105,14 +133,18 @@ section using anchor links (see INDEX.md annotation for format).
 
 PASS 3 — Wire the web:
 
+Setup links each fact to its file for you, so do not wire section links by
+hand. Add cross-entity relationships only when the content gives evidence for
+them; never invent links to meet a count or duplicate inverse backlinks.
+
 Re-read every file you just wrote (context/ files, pattern files, ROUTER.md).
 For each file, add or update the `edges` array in the YAML frontmatter.
 Each edge should point to another scaffold file that is meaningfully related,
 with a `condition` explaining when an agent should follow that edge.
 
 Rules for edges:
-- Every context/ file should have at least 2 edges
-- Every pattern file should have at least 1 edge (usually to the relevant context file)
+- Add only meaningful edges supported by the content; there is no minimum count
+- Link a pattern to its relevant context file when the content supports it
 - Edges should be bidirectional where it makes sense (if A links to B, consider B linking to A)
 - Use relative paths (e.g., context/stack.md, patterns/add-endpoint.md)
 - Pattern files can edge to other patterns (e.g., debug pattern → related task pattern)
@@ -164,7 +196,10 @@ or too shallow? If yes, create additional domain-specific context files
 in context/. Examples: a project with a complex auth system gets
 context/auth.md. A data pipeline gets context/ingestion.md. A project
 with Stripe gets context/payments.md. Use the same YAML frontmatter
-format (name, description, triggers, edges, last_updated). Only create
+format (name, description, triggers, edges, last_updated), plus a
+`type` key that says what the file is so the Wiki indexes it:
+`type: component` for a subsystem or domain (the usual case),
+`type: guide` for a runbook, or `type: convention` for rules. Only create
 these for domains that have real depth — not for simple integrations
 that fit in a few lines of architecture.md. For fresh projects, mark
 domain-specific unknowns with "[TO BE DETERMINED — populate after first
@@ -190,14 +225,17 @@ pattern file you created.
 
 PASS 3 — Wire the web:
 
+Setup links each fact to its file for you, so do not wire section links by
+hand. Semantic dependencies need evidence, not link quotas.
+
 Re-read every file you just wrote (context/ files, pattern files, ROUTER.md).
 For each file, add or update the `edges` array in the YAML frontmatter.
 Each edge should point to another scaffold file that is meaningfully related,
 with a `condition` explaining when an agent should follow that edge.
 
 Rules for edges:
-- Every context/ file should have at least 2 edges
-- Every pattern file should have at least 1 edge
+- Add only meaningful edges supported by the content; there is no minimum count
+- Link a pattern to its relevant context file when the content supports it
 - Edges should be bidirectional where it makes sense
 - Use relative paths (e.g., context/stack.md, patterns/add-endpoint.md)
 
@@ -209,6 +247,17 @@ in any scaffold file.
 ---
 
 ## After Setup
+
+Start a new Claude Code or Codex session so the new project skills and
+instructions are guaranteed to load. Claude uses `/mex-inbox` and `/mex-relay`;
+Codex uses `$mex-inbox` and `$mex-relay`. Clear natural-language requests work
+too. Commit the project skill copies so teammates receive them; MEX never
+stages, commits, or pushes them automatically.
+
+Setup prints the scoped Git commands for the selected tools. Review those files
+and commit them before running `mex hub`; Hub requires `.mex/config.json` to
+match the version committed at the current Git `HEAD`. The local Graph/Wiki
+databases and `.mex/local/` remain ignored.
 
 **Verify** by starting a fresh session and asking your agent:
 "Read `.mex/ROUTER.md` and tell me what you now know about this project."
@@ -224,5 +273,6 @@ A well-populated scaffold should give the agent enough to:
 Once the scaffold is populated, use these to keep it aligned with your codebase:
 
 - **`mex check`** — detect drift (zero tokens, zero AI)
-- **`.mex/sync.sh`** — interactive drift check + targeted or full resync
+- **`mex sync`** — interactive drift check + targeted resync
+- **`mex skills sync`** — safely receive updated official agent skills after a package upgrade
 - **`mex watch`** — auto drift score after every commit

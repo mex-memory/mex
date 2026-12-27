@@ -9,10 +9,12 @@
  * Any change here is a breaking change — bump the major version and update
  * the doc.
  */
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { plantGraph } from "../src/graph/__tests__/plant-graph.js";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import * as publicApi from "../src/index.js";
 
 import {
   // functions
@@ -75,6 +77,7 @@ describe("public API — function exports", () => {
     expect(typeof findConfig).toBe("function");
     expect(typeof createConfig).toBe("function");
     expect(typeof getScaffoldIdentity).toBe("function");
+    expect("runDriftCheckWithGraphStatus" in publicApi).toBe(false);
   });
 });
 
@@ -221,6 +224,7 @@ describe("public API — runDriftCheck", () => {
     expect(Array.isArray(report.issues)).toBe(true);
     expect(typeof report.filesChecked).toBe("number");
     expect(typeof report.timestamp).toBe("string");
+    expect("graphStatus" in report).toBe(false);
   });
 
   it("accepts scaffoldPatterns override without throwing", async () => {
@@ -230,16 +234,66 @@ describe("public API — runDriftCheck", () => {
     const report = await runDriftCheck(config, opts);
     expect(report).toBeDefined();
   });
+
+  it("retains the legacy grounding runtime loader behavior", async () => {
+    mkdirSync(join(tmpDir, ".mex/context"), { recursive: true });
+    writeFileSync(join(tmpDir, ".mex/context/architecture.md"), "# Architecture\n\nExisting context.\n");
+    const checker = vi.fn(() => [{
+      code: "GROUNDING_DRIFT",
+      severity: "warning" as const,
+      file: ".mex/context/architecture.md",
+      line: null,
+      message: "Legacy injected grounding finding.",
+    }]);
+    const close = vi.fn();
+    type InjectedRuntime = NonNullable<Awaited<ReturnType<
+      NonNullable<RunDriftCheckOpts["groundingRuntimeLoader"]>
+    >>>;
+    const runtime = { checker, close } as unknown as InjectedRuntime;
+    const groundingRuntimeLoader = vi.fn(async () => runtime);
+
+    const report = await runDriftCheck(config, {
+      groundingRuntimeLoader,
+      graphWarning: () => {},
+    });
+
+    expect(groundingRuntimeLoader).toHaveBeenCalledWith(config);
+    expect(checker).toHaveBeenCalled();
+    expect(report.issues).toContainEqual(expect.objectContaining({
+      code: "GROUNDING_DRIFT",
+      message: "Legacy injected grounding finding.",
+    }));
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  it("includes a primary diagnostic when the stripped public report has no repair command", async () => {
+    mkdirSync(join(tmpDir, ".mex/context"), { recursive: true });
+    mkdirSync(join(tmpDir, "src"), { recursive: true });
+    writeFileSync(join(tmpDir, ".mex/context/architecture.md"), "# Architecture\n\nExisting context.\n");
+    plantGraph(tmpDir, "not a sqlite database");
+    symlinkSync(tmpdir(), join(tmpDir, "src/unsafe.ts"), "dir");
+    const warnings: string[] = [];
+
+    const report = await runDriftCheck(config, {
+      graphWarning: (message) => warnings.push(message),
+    });
+
+    expect("graphStatus" in report).toBe(false);
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain("Code graph is corrupt");
+    expect(warnings[0]).toContain("GRAPH_INDEX_CORRUPT");
+  });
 });
 
-describe("public API — runDriftCheck scopes checkPaths to ROUTER.md", () => {
-  it("does not produce MISSING_PATH issues from non-ROUTER.md files", async () => {
+describe("public API — runDriftCheck path claims", () => {
+  it("does not produce MISSING_PATH issues from non-path inline code", async () => {
     mkdirSync(join(tmpDir, ".mex/context"), { recursive: true });
     writeFileSync(
       join(tmpDir, ".mex/ROUTER.md"),
       "---\nedges:\n  - target: context/architecture.md\n---\n# Router\n\nSee [architecture](context/architecture.md).\n",
     );
-    // architecture.md has inline code that looks like paths but isn't real files
+    // architecture.md is checked too, so its inline code must be recognised as
+    // config values rather than files
     writeFileSync(
       join(tmpDir, ".mex/context/architecture.md"),
       "# Architecture\n\nUse `csi.kubeletRootDir: /var/lib/kubelet` and `192.168.5.0/24`.\n",
@@ -261,7 +315,7 @@ describe("public API — runDriftCheck scopes checkPaths to ROUTER.md", () => {
     expect(pathIssues[0].message).toContain("src/totally/missing.ts");
   });
 
-  it("only flags ROUTER.md paths when both ROUTER.md and AGENTS.md have missing paths", async () => {
+  it("flags missing paths in every scaffold file, not only ROUTER.md", async () => {
     writeFileSync(
       join(tmpDir, ".mex/ROUTER.md"),
       "# Router\n\nSee `src/missing.ts`.\n",
@@ -272,9 +326,13 @@ describe("public API — runDriftCheck scopes checkPaths to ROUTER.md", () => {
     );
     const report = await runDriftCheck(config);
     const pathIssues = report.issues.filter((i) => i.code === "MISSING_PATH");
-    // Only the ROUTER.md path should be flagged
-    expect(pathIssues).toHaveLength(1);
-    expect(pathIssues[0].message).toContain("src/missing.ts");
+    // #80 scoped this to ROUTER.md, which left the rest of the scaffold
+    // unchecked. Both files make a path claim, so both are answered for.
+    expect(pathIssues).toHaveLength(2);
+    expect(pathIssues.map((i) => i.file).sort()).toEqual([
+      ".mex/AGENTS.md",
+      ".mex/ROUTER.md",
+    ]);
   });
 });
 
