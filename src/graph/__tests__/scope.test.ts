@@ -1216,10 +1216,11 @@ describe("scored scope selection", () => {
   it("does not let stopword tokens in the task phrasing win an exact-match boost", () => {
     const onNode = node("function:on", "on", 1);
     const graph: GraphEngine = {
+      coverageFor: () => ({ indexed: false, reason: "excluded" }),
       build: vi.fn(), sync: vi.fn(), close: vi.fn(),
       searchNodes: vi.fn((query: string) => (query === "on" ? [onNode] : [])),
       getNode: (id) => (id === onNode.id ? onNode : null),
-      getCallers: () => [], getCallees: () => [],
+      getCallers: () => [], getCallees: () => [], getIncoming: () => [], getOutgoing: () => [],
     };
     const { candidates } = selectScope(graph, "find every call site that invokes mark_failed on a model", 10);
     const onCandidate = candidates.find((c) => c.id === "function:on");
