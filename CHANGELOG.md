@@ -8,6 +8,8 @@ All notable changes to this project will be documented in this file.
 
 - `mex check` recognizes unread `requirements.txt` and `setup.py` manifests without parsing or executing them. Their presence suppresses uncertain Python and unlabelled missing-name claims while preserving npm checks identified by explicit ecosystem headings (including parent headings) or scoped npm names. Version lookup and cross-file version comparisons distinguish explicitly identified npm and Python packages with the same name. Existing discovery, symlink, and resource limits remain in force; presence-only files do not consume manifest byte budgets (#207).
 - Ecosystem headings require unambiguous labels: generic `Node` and mixed headings such as `JavaScript and Rust Dependencies` do not assign npm. Adding another ecosystem no longer hides an incompatible unlabelled version claim; unlabelled versions that match a known candidate remain compatible.
+- `mex check` no longer reports a version-shaped reference such as `release/2.1.0` or `python/3.11` as `MISSING_PATH` (#201).
+- `mex check` no longer reports alternation shorthand such as `tests/a|b|c.test.ts` as `MISSING_PATH` (#202).
 
 ### Added
 
