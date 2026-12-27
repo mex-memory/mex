@@ -1,3 +1,4 @@
+import { earlyAgentsEnabled } from "../model-runner/agents.js";
 import { scaffoldIsAuthored } from "./population-audit.js";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -101,6 +102,7 @@ export function ensureToolAnchors(
 ): string[] {
   const notes: string[] = [];
 
+  if (!earlyAgentsEnabled()) return notes;
   for (const tool of new Set(tools)) {
     const config = TOOL_ANCHORS[tool];
     if (!config) continue;
@@ -170,11 +172,12 @@ const warn = (msg: string) => console.log(`${chalk.yellow("!")} ${msg}`);
 export function setupCommitCheckpointCommands(selectedTools: readonly AiTool[]): string[] {
   const commands = ["git status --short", "git add .mex"];
   if (selectedTools.includes("claude")) {
-    commands.push("git add CLAUDE.md .claude/skills/mex-inbox .claude/skills/mex-relay .claude/skills/mex-statechart");
+    commands.push("git add CLAUDE.md .claude/skills/mex-statechart");
   }
   if (selectedTools.includes("codex")) {
-    commands.push("git add AGENTS.md .agents/skills/mex-inbox .agents/skills/mex-relay .agents/skills/mex-statechart");
+    commands.push("git add AGENTS.md .agents/skills/mex-statechart");
   }
+  if (!earlyAgentsEnabled()) return commands;
   if (selectedTools.includes("cursor")) commands.push("git add .cursorrules");
   if (selectedTools.includes("windsurf")) commands.push("git add .windsurfrules");
   if (selectedTools.includes("copilot")) commands.push("git add .github/copilot-instructions.md");

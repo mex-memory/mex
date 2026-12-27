@@ -6,7 +6,7 @@
  * health, and `wiki migrate` never backfilled a `bodyHash` — each degrading
  * silently in a checkout with a fresh `graph.db`.
  *
- * The graph is reached here exactly as the Project Hub reaches it: through the
+ * The graph is reached here exactly as the dashboard reaches it: through the
  * repository graph port's fresh, revocable snapshot, which re-proves database
  * and source freshness before anything derived from it escapes. A Wiki command
  * never opens `graph.db` itself, never sees a stale snapshot, and never

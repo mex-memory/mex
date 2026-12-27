@@ -4,6 +4,147 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+
+- `mex check` no longer reports a version-shaped reference such as `release/2.1.0` or `python/3.11` as `MISSING_PATH` (#201).
+- `mex check` no longer reports alternation shorthand such as `tests/a|b|c.test.ts` as `MISSING_PATH` (#202).
+
+## [0.9.0]
+
+- Bare `mex` opens the local dashboard. It covers Home, Knowledge, Activity, Setup, and Settings, including the Deep analysis offer. `mex --terminal` keeps setup in the terminal.
+- Deep analysis (`mex learn`) stays optional. `mex learn --dry-run` shows source counts for what it would read and makes no model calls. A run uses the Claude Code or Codex plan only after approval. `mex cancel` asks before stopping live jobs in this repo. `mex jobs cancel <n>` stops one job. `mex learn --review` lists the rules it learned so you can keep or drop them. `mex learn --no-weekly` runs once. `mex config set learning.weekly off --project` pauses later refreshes.
+- Setup still reads the repo without a model call. It finds commands, rule files, code facts, and a code map. It asks a few questions when it needs help.
+- Stop checks can send the agent back once for a missed CI step, an untested change, or a missing required file such as a changeset.
+- Agent defaults cover keeping changes focused and following the repo's conventions. Turn them off with `mex config set agent.defaults off`.
+- Personal notes stay in the MEX home folder on this machine. Team files already tracked in the repository stay in git. When MEX delivers notes or rules, the agent sees the relevant context. Deep analysis and some background work can use the Claude Code or Codex plan.
+- Telemetry stays on by default, shows a notice after an upgrade from 0.8, keeps a pre-existing opt-out, and tags reports with a pseudonymous installation ID.
+- Upgrade from 0.8 with `mex upgrade` for a preview. `mex upgrade --diff` shows the tracked changes. Apply the exact revision with `mex upgrade --apply --expect <revision>`. Tracked changes commit to a local branch. Only `--pr` requests a push. Local-only imports commit nothing. Eligible 0.8.5 timeline decision rows import as personal notes. Other event kinds remain in the original files.
+- This release supports Claude Code and Codex.
+
+## [0.9.0-beta.2.1]
+
+A fix release for 0.9.0-beta.2.
+
+### Fixed
+
+- A slow, killed or missing git is no longer read as "not tracked", "not a repo", "not merged" or an empty list. A quick read gets a second, longer look, and if git still doesn't answer MEX changes nothing and says so. When git refuses, MEX quotes git's `fatal:` line.
+- On Windows, a checkout whose path is 260 characters or longer gets its git id and git reads with Git for Windows 2.45. A git that refuses such a folder gets a message asking to move the checkout to a shorter path, not "not a git repo".
+- `mex uninstall` run soon after `mex setup` stopped with "Cannot verify the background process" and left `.git/info/exclude` changed. Uninstall now stops MEX's own background work for this home first. Setup starts one background helper, not two.
+- File reads and edits an agent makes through shell commands count like its own Read and Edit tools.
+- A repo's own check command in CI or in `AGENTS.md` is recorded, so Stop no longer asks for a test that command already ran. A check run after the edit in the same shell command counts. Azure Pipelines, GitLab CI and CircleCI steps are read too.
+- The next session was told the last session's request word for word, so an agent could repeat a command that had already failed. A finished session now hands on nothing. An unfinished one hands on its request, its uncommitted files, and a failed test, check or build until one of the same kind passes.
+- After an agent knowingly made an edit it had been stopped for once, later sessions were told the rule no longer matched the code. The rule keeps being given until that edit is committed, and the person gets one line naming the rule and the file.
+- A background helper whose only remaining work couldn't start never stopped. It now stops after its idle time, and `mex jobs` says what is waiting and why. The local record moves to schema 9; beta.2 refuses a record beta.2.1 has used.
+- A team edit, forget, wrong, share or upgrade previewed before UTC midnight and applied after it was rejected as stale. The apply now writes what the preview showed.
+- On a checkout with `core.autocrlf=true`, every team note from the default branch was labelled "not on default branch".
+- "N lines in your rule files are out of date" was wrong about two times in three. Mentions the line tells agents not to use, placeholders, ignored paths, other repositories and version-like names are no longer flagged.
+- Uninstall removes empty folders MEX created, including ones from a beta.2 install, and keeps any folder that existed before or holds anything else.
+- A personal scoped rule in a folder with its own `.gitignore` was refused. It is now hidden by its exact path in `.git/info/exclude`, and stays hidden after the folder is renamed or moved.
+- The hooks database could be opened while another process replaced a damaged copy.
+- Go, Java, Ruby and PHP repos got "Code map built: 0 files" and doctor said the map was "built and fresh". The line now says the map doesn't cover that language yet.
+- An idle background helper was shown as "running".
+- The prompt nudge to save a note fired on one-off requests. It now fires on lasting rules.
+- Agent defaults were left out when a repo rule shared a word with them. Now only a rule that says the same thing or the opposite removes one.
+
+### Changed
+
+- Upgrading from 0.8 says on the preview, the apply result, the commit and the pull request that everyone in the repo needs MEX 0.9 before the branch merges.
+- Share and upgrade branch names use the local day.
+- A native graph package for Windows on Arm (`mex-agent-graph-win32-arm64`). The release has 13 packages.
+- A release checks that every package name exists on npm before the gates. Promotion between npm tags uses trusted publishing.
+
+## [0.9.0-beta.2]
+
+- Setup reads repo commands, instructions and code facts for free, then asks a few questions where it needs your help.
+- Optional deep analysis learns rules from past reviews, fixes and contributor docs after you approve its use of your agent plan.
+- Stop checks can send an agent back once for a missed CI step, untested code, a hand-edited generated file or the wrong lockfile.
+- Agent defaults help keep edits focused. Turn them off with `mex config set agent.defaults off`.
+- The code map has a new native engine and a built-in fallback. Windows on Arm uses the slower built-in engine.
+- This release supports Claude Code and Codex. Full support for other agents comes in MEX 0.9.0.
+
+## [0.9.0-beta.1.1] - 2026-11-18
+
+A fix release on the `next` tag; 0.8.5 stays on `latest`.
+
+### Fixed
+
+- `mex note` kept only `[unverified command removed]` when a real repository command was followed by more words, as in "Run the tests with npm run test from the repo root". The command is kept now; shell syntax or another program after it is still removed.
+- `mex upgrade` dropped whole entries whose 0.8 grounding fingerprints were longer than an entry line. They are re-encoded in the compact format with nothing lost.
+- A new session often got none of your notes. The session-start brief had 100 ms to put them together; on a machine busy starting the agent it ran out before the first note and sent an almost empty brief. Your own notes are now always considered (at most 8 are checked after the time runs out); team entries and commands still wait for the moments.
+- A note you saved while a session was open reached the rule files only after every session in that repo had been closed for 10 minutes. Your hidden local rule files are now rewritten within seconds of `mex note`, `mex edit`, `mex forget` or `mex wrong`; the shared files still wait for sessions to end.
+- A request to drop a note the code had made false was folded into a rule-file rebuild already waiting for a session, so it waited too. Rebuilds are now kept apart by checkout and by whether they must run at once; a second worktree of the same repo no longer loses its rebuild.
+- In a repository whose `AGENTS.md` is the team's own, Codex got one of your notes at session start: MEX never writes into that file, and the start brief let one note through. Your notes that no rule file carries now have their own room (up to 1,000 bytes) and are not held back by the start lane's budget.
+- A note whose words named a file, such as "never cache it in .env files", was given that file as its scope by the memory filter. It then left the always-loaded rule file and the start brief sent it only while that file was being worked on, so new sessions answered "not told". Your own notes now reach every new session whatever their scope; a scope only ranks them and still brings a note back when its files are touched.
+- `mex recall` found nothing for a word most of your notes share ("staging" in two of three notes), because the ranker leaves such words out. When it finds nothing, recall now falls back to notes that contain every word you typed.
+- `mex forget <id>`, the command MEX prints after an agent saves a note, failed with "missing required argument 'reason'". The reason is optional now.
+- A note change rewrote the local rule files of the current checkout only; every worktree of the project that is on is rewritten now.
+- Running `mex install` again (setup does it too) rewrote `~/.claude/settings.json` with the `hooks` block moved to the end, though nothing had changed. A reinstall now leaves the file alone, and a real change keeps your key order and your own hooks.
+- `mex install` and the first run found Claude Code and Codex only through their command on PATH, so people using only the desktop app or an editor extension got "No supported agent found". An agent's user settings folder (`~/.claude`, `~/.codex`, or `CLAUDE_CONFIG_DIR` / `CODEX_HOME`) now counts too.
+
+### Changed
+
+- The first screen's "Try it" suggests a note only you can write, instead of repeating the test command setup already gave your agents.
+- The install screen no longer prints the Codex-on-Windows hook timing line.
+- The Codex trust step now names the Codex app's **Review hooks** button as well as `/hooks`, and says that Codex skips MEX's hooks until they are trusted (install screen, `mex status`, README, COMPATIBILITY.md).
+- The `mex upgrade` preview lists kept files as a short list, explains files with parts that could not become notes, and says that applying pushes nothing unless `--pr` is given.
+- The README is rewritten for the 0.9 beta: install, what you get, a recorded first run and a stale-note session, everyday commands, team sharing, privacy and known limits. The Chinese, Spanish and Portuguese READMEs are translations of it, each linking to its 0.8.5 version.
+- Release scripts accept a fix release on a beta (`0.9.0-beta.1.1`), which passes that beta's gates.
+
+## [0.9.0-beta.1] - 2026-11-18
+
+Pre-release on npm's `next` tag; 0.8.5 stays on `latest`.
+
+### Added
+
+- Machine-wide Claude Code and Codex hooks, native binaries, a Node fallback and recorded uninstall restoration (#336-#339, #357, #366).
+- Personal notes, source-backed checks, local recall and edits, tombstones and branch checks (#349-#352, #355).
+- A free first screen with recipes, rule-file review, agent-memory hints, a file index and git-history findings (#346, #370).
+- Native rule files, the session-start brief and reviewed git sharing (#363-#365, #369).
+- Local records, resumable jobs, usage accounting and automatic model budgets (#340, #360, #362).
+- Previewed upgrades from 0.8 and interrupted-upgrade recovery (#372, #390).
+- Session capture, the knowledge judge, review, aliases, commit-linked decisions and hook delivery (#368, #371, #374, #375, #383, #391, #392, #395, #396).
+- Anonymous usage counts with inspection and an off switch (#342).
+- Beta.1 CLI polish: inline findings, next steps, undo instructions, status, doctor and the 0.9 help view (#397).
+- Setup's test and build commands become checked personal recipe entries, delivered through each agent's rule files (#397).
+- `mex note` checks a note when it is saved, without a model, when the note names a file and symbol with its value or a package script (#397).
+
+### Changed
+
+- Bare `mex` and `mex setup` turn MEX on here and show free local findings, without opening the old wizard or Hub.
+- `mex doctor` shows local status and fixes. `--legacy` keeps the 0.8 doctor.
+- The Hub in a 0.9 checkout prints a rebuild notice; the rebuilt Hub arrives in 0.9.0. Existing 0.8 pages remain readable before upgrading.
+- Legacy graph and team surfaces are hidden from top-level help. Old setup flags remain runnable but hidden.
+- Learning from typed statements is opt-in (`mex config set learning.statements on`); explicit notes still get their checks (#397).
+- `mex off` also removes MEX's own rule files in that repo; `mex on` writes them back (#397).
+- `mex upgrade` previews a summary and the changed files; `--diff` shows every line (#397).
+
+### Removed
+
+- The old Inbox, Workstream, Spec, terminal dashboard, watch, heartbeat, logging, timeline, pattern, init, export and skill-sync command entry points (#335). Removed commands print a replacement or state that none exists in 0.9.
+
+### Fixed
+
+- Hooks and the background launcher install through npm's `bin/mex` symlink on Linux and macOS.
+- A note the code has made false no longer reaches the agent through MEX's rule files; a changed personal fact is pointed at the current code.
+- Rule-file "out of date" findings no longer count workspace scripts, `pnpm --filter` commands, scoped paths, installed dependencies, outputs or ignored folders.
+- The command gate keeps a person's sentence around a real command.
+- The memory filter keeps a written note's words; the judge sends a proposed rewrite of a person's note to `mex review`.
+- A prompt that names a file no longer hides that file's pitfall at first read.
+- In a fresh repo, MEX's rule files are written before the first session.
+- Root-only groundings and an unreadable document no longer block `mex upgrade`.
+- `mex check` retries once when the record is busy; `mex what` no longer lists internal markers.
+- `mex install` finds Claude Code and Codex on PATH directly; a slow `where.exe` on Windows could skip an agent's hooks.
+- Setup keeps every package's test and build commands (up to 120), not the first 20.
+- When the repo has its own root `AGENTS.md` or `CLAUDE.md`, setup's root commands reach that agent in the start brief.
+- Imported rule lines keep identifiers such as `NODE_ENV`, and a code block's language tag is never taken for the rule.
+- In a repo with a `CLAUDE.md`, Claude Code gets folder-scoped notes and commands. MEX had assumed Claude reads a folder's `AGENTS.md`, which Claude Code skips while any `CLAUDE.md` is at the root or on the way.
+- A `mex handoff` can be committed: MEX's ignore block no longer hides `.mex/handoffs/`.
+- Run through `npx`, MEX no longer installs hooks into npm's temporary cache; it asks for `npm i -g mex-agent@next` instead.
+- New commands, rule-file sections and agent memory reach the agents without running `mex` again: a session start asks for a background re-read (at most every 30 minutes per repo, no model).
+- Agents save what you ask them to keep: each session starts with one line telling the agent to save a lasting fact, rule or decision you state, or anything you ask it to remember, with `mex note` in your words. Such notes read `[Claude Code noted, …]` or `[Codex noted, …]`, never `[you said]`, until you `mex edit` them. Typing `mex note:` yourself still saves your own words.
+- A rule stated in passing ("we always use pnpm here") is quoted back to the agent for that turn, so it can keep it with `mex note`. Agents also keep non-obvious things they verify, such as how to run something.
+- The command check no longer removes a tool named in a sentence ("use pnpm in this repo", "node 22 for builds"); it still removes commands the repo doesn't define.
+
 ## [0.8.5] - 2026-10-29
 
 ### Added

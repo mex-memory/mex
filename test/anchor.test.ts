@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import {
@@ -346,6 +346,14 @@ describe("checkAnchorLink", () => {
 // ── The path setup actually takes ──
 
 describe("ensureToolAnchors", () => {
+  beforeEach(() => vi.stubEnv("MEX_EARLY_AGENTS", "1"));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("does not create anchors for other agents by default", () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "");
+    ensureToolAnchors(tmpDir, templates, ["cursor", "copilot", "opencode"], false);
+    for (const file of [".cursorrules", ".github", ".opencode"]) expect(existsSync(join(tmpDir, file))).toBe(false);
+  });
   // Everything above tests the writers directly. These test the wiring setup
   // uses: the tool list in, the console reporting and the sticky notes out.
   let logs: string[];

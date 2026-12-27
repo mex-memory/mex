@@ -1,3 +1,4 @@
+import { currentGraphPath } from "../graph/storage.js";
 /**
  * Setup binds each ordinary scoped freshness proof to the graph file and HEAD
  * for the population phase. Every apply proves its linked source bytes again;
@@ -6,6 +7,7 @@
  * batches; configuration and linked sources are proved every time.
  */
 import { execFileSync } from "node:child_process";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadFreshGraphReadSession } from "../graph/read-session.js";
@@ -18,7 +20,7 @@ export interface SetupGraphFreshness {
 }
 
 /** The graph file as the reader binds it, and Git HEAD. */
-export function graphIdentity(projectRoot: string, dbPath = resolve(projectRoot, ".mex", "graph.db")): string | null {
+export function graphIdentity(projectRoot: string, dbPath = currentGraphPath(projectRoot)): string | null {
   let file: string;
   try {
     const stats = statSync(dbPath);
@@ -28,9 +30,12 @@ export function graphIdentity(projectRoot: string, dbPath = resolve(projectRoot,
   }
   let head = "none";
   try {
-    head = execFileSync("git", ["rev-parse", "--verify", "-q", "HEAD"], {
-      cwd: projectRoot, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
-    }).trim() || "none";
+    const checkout = bindGitCheckout(projectRoot, ["rev-parse", "--verify", "-q", "HEAD"]);
+    try {
+      head = checkout.rewrite(execFileSync("git", checkout.args, {
+        encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+      })).trim() || "none";
+    } finally { checkout.close(); }
   } catch { /* an unborn branch has no HEAD; that is an identity too */ }
   return `${file}|${head}`;
 }
@@ -44,7 +49,7 @@ export function createSetupGraphFreshness(projectRoot: string, dependencies: {
   let audited: Pick<InternalGraphFreshObservationToken, "canonicalDbPath" | "databaseIdentity"> | null = null;
   let changed = false;
   const loadFresh: typeof loadFreshGraphReadSession = async (projectRootArg, options = {}) => {
-    const dbPath = options.dbPath ?? resolve(projectRootArg, ".mex", "graph.db");
+    const dbPath = options.dbPath ?? currentGraphPath(projectRootArg);
     const identity = graphIdentity(root, dbPath);
     if (previous !== undefined && identity !== previous) {
       changed = true;
