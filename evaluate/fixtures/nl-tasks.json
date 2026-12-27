@@ -8,14 +8,14 @@
   {
     "id": "impact-walk",
     "query": "How is transitive blast radius computed for a symbol?",
-    "expected": ["runImpact", "transitiveCallers"],
-    "rubric": ["transitiveCallers"]
+    "expected": ["runImpact", "transitiveCallNeighbors"],
+    "rubric": ["transitiveCallNeighbors"]
   },
   {
     "id": "budget",
     "query": "How is the output token budget enforced during graph retrieval?",
-    "expected": ["BudgetedEmitter"],
-    "rubric": ["BudgetedEmitter"]
+    "expected": ["BudgetLedger"],
+    "rubric": ["BudgetLedger"]
   },
   {
     "id": "compact-fact",
