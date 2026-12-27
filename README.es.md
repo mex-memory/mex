@@ -1,340 +1,239 @@
 <div align="center">
 
-<img src="mascot/mex-mascot.svg" alt="Mascota de mex" width="80">
+<h1 id="mex">
+  <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="560">
+</h1>
 
-<br>
+**Dale a tu agente de programación una memoria que evoluciona con tu código.**
 
-<img src="mascot/mex-ascii.svg" alt="Logotipo ASCII de MEX" width="520">
+MEX aprende de las revisiones de código, contrasta las indicaciones guardadas con el repositorio y ayuda a Claude Code y Codex a rastrear el impacto de los cambios en otros archivos.
 
-**Una wiki viva para tu código, mantenida por tus agentes de programación con IA.**
-
-[English](README.md) | [简体中文](README.zh-CN.md) | **Español** | [Português (Brasil)](README.pt-BR.md)
-
-[![npm version](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
-[![npm downloads](https://img.shields.io/npm/dm/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
-[![GitHub stars](https://img.shields.io/badge/stars-1.2K%2B-111111)](https://github.com/mex-memory/mex/stargazers)
+[![npm](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
+[![GitHub stars](https://img.shields.io/github/stars/mex-memory/mex?style=flat)](https://github.com/mex-memory/mex/stargazers)
 [![Website](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
-[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/VG7ySSMQM)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/mex-memory/mex/actions/workflows/ci.yml/badge.svg)](https://github.com/mex-memory/mex/actions/workflows/ci.yml)
-[![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-339933)](package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6)](package.json)
-[![Agent memory](https://img.shields.io/badge/agent%20memory-compatible-6f8cff)](#modo-de-memoria-del-agente)
-[![MCP](https://img.shields.io/badge/MCP-compatible-6f8cff)](#servidor-mcp)
+[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)<br>
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/LICENSE)
+[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/package.json)
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
+[![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
+
+[English](README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **Español** · [Português&nbsp;(Brasil)](README.pt-BR.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Français](README.fr.md) · [Deutsch](README.de.md) · [Русский](README.ru.md)
+
+[Instalación](#install) · [Cómo&nbsp;funciona](#how-it-works) · [Deep&nbsp;Analysis](#deep-analysis) · [Panel](#dashboard) · [Comandos&nbsp;principales](#key-commands) · [Preguntas&nbsp;frecuentes](#faq)
 
 </div>
 
----
-
-mex crea un mapa de tu código, convierte lo que aprenden los agentes en Markdown estructurado y mantiene ese conocimiento conectado con la implementación que describe.
-
-Cada sesión de programación comienza con el contexto arquitectónico relevante, no con otro escaneo completo del repositorio.
-
-> **Nuevo en v0.7.0:** grafos de código locales y deterministas, conocimiento vinculado a símbolos, recuperación compacta para agentes y compatibilidad con Python y Rust además de TypeScript y JavaScript.
-
-💬 **Únete a la comunidad de mex en Discord** — comenta ideas, obtén ayuda, comparte tus opiniones y contribuye al proyecto.
-
-[Unirse a Discord →](https://discord.gg/VG7ySSMQM)
-
-```bash
-npx mex-agent setup
-```
-
 <p align="center">
-  <img src="screenshots/mex-DashNew.jpg" alt="Panel operativo de memoria de proyectos de mex" width="640">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: dark)" srcset="docs/diagrams/readme/final/click-dark.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/diagrams/readme/final/click-light.png">
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/readme/final/click-dark.gif">
+    <img src="docs/diagrams/readme/final/click-light.gif" width="896" alt="En Click, Claude escribe una prueba que pasa. MEX le muestra una revisión anterior y Claude quita #3362 del docstring antes de terminar.">
+  </picture>
 </p>
 
-## Tu código sabe más que su documentación
+<p align="center">
+  <strong>Las pruebas pasaron. MEX detectó lo que los revisores de Click habían señalado una y otra vez.</strong><br>
+  <sub>Ilustración basada en dos sesiones de Claude Code en Click</sub><br>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">Ver ambas sesiones</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Leer la revisión</a> · <a href="docs/testing-0.9/README.md">Notas sobre las pruebas</a></sub>
+</p>
 
-La arquitectura, las convenciones, los casos límite y las decisiones históricas están dispersos entre el código fuente, los pull requests, los chats y las personas que contribuyen al proyecto.
+En cinco ocasiones, uno de los responsables de Click pidió a los colaboradores que limitaran las referencias a incidencias al registro de cambios. En ambas sesiones, Claude incluyó `#3362` en el docstring de una prueba. Sin MEX, la referencia se quedó ahí. Con MEX, Claude vio la indicación de la [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514), quitó la referencia y volvió a ejecutar las pruebas.
 
-Los agentes de programación con IA redescubren ese conocimiento en cada sesión. Un enorme archivo de instrucciones puede ayudar al principio, pero termina saturando la ventana de contexto, quedándose obsoleto y alejándose de la implementación real.
+<a name="install"></a>
 
-mex crea una wiki viva dentro del repositorio que crece mientras trabajan los agentes:
+## Instalación
 
-- los agentes documentan lo aprendido en Markdown legible
-- un grafo de código determinista conecta ese conocimiento con símbolos exactos
-- el enrutamiento por tarea carga solo el contexto necesario
-- las comprobaciones de desviación detectan conocimiento afectado por cambios en el código
-- el trabajo completado incorpora decisiones, patrones y el estado actual del proyecto a la wiki
+Necesitas Node.js 22.17 o posterior en macOS, Linux o Windows, además de Claude Code o Codex. [Actualizar desde MEX 0.8](#upgrading-from-mex-08)
 
-El código sigue siendo la fuente de verdad. La wiki se convierte en su explicación mantenida.
+```sh
+npm install -g mex-agent
+cd your-repo
+mex
+```
 
-| Documentación de proyecto convencional | Wiki viva de mex |
-|---|---|
-| Se escribe una vez y se olvida gradualmente | Crece a partir del trabajo real |
-| Está desconectada de la implementación | Sus afirmaciones apuntan a símbolos exactos |
-| Se carga como un enorme archivo de instrucciones | El contexto se enruta según la tarea |
-| Las refactorizaciones invalidan documentos en silencio | Detecta símbolos modificados, movidos o eliminados |
-| Cada agente redescubre la arquitectura | Los agentes heredan descubrimientos y decisiones |
-| El conocimiento desaparece entre sesiones | Las decisiones y los patrones permanecen en el repositorio |
+Ejecuta `mex` en tu repositorio, elige el proyecto en el panel local e inicia la configuración. Si prefieres hacerlo en la terminal, ejecuta `mex --terminal`. Instala MEX de forma global porque una instalación temporal con `npx` no permite instalar los hooks.
+
+**¿Usas Codex?** Aprueba los hooks una sola vez con `/hooks` en la CLI o con **Review hooks** en la aplicación. Hasta entonces, Codex los omite.
+
+Durante la configuración, MEX lee los comandos, los archivos de reglas y la estructura del código sin consultar ningún modelo. Deep Analysis es opcional. Algunas comprobaciones en segundo plano pueden consumir parte de tu plan del agente aunque omitas este análisis.
+
+Prueba a guardar un comando que tu agente suele olvidar. Si tu proyecto tiene un script `test:unit`, ejecuta lo siguiente.
+
+```sh
+mex note "Run npm run test:unit before pushing"
+mex check
+mex brief --agent claude-code
+```
+
+Si prefieres ver qué recibirá Codex al iniciar la sesión, usa `mex brief --agent codex`. Ambos agentes pueden usar las mismas notas del proyecto.
+
+<a name="how-it-works"></a>
 
 ## Cómo funciona
 
-### 1. Crea un mapa del código
+1. **Guarda una nota o deja que MEX aprenda.** Escribe una nota con tus propias palabras o deja que Deep Analysis extraiga indicaciones de las revisiones.
+2. **Comprueba el fundamento de la nota.** MEX puede vincularla al archivo, símbolo o script que describe y comprobar si sigue existiendo.
+3. **Lleva las indicaciones a la sesión.** Los hooks pueden aportar contexto relevante al inicio, al recibir una instrucción o cuando el agente usa una herramienta.
+4. **Detecta pasos pendientes.** Antes de que el agente termine, una comprobación de Stop puede pedirle que vuelva a revisar su trabajo si omitió una prueba, se saltó un paso obligatorio de CI o falta un archivo, como un changeset.
 
-mex construye un grafo de código local y determinista con Tree-sitter y SQLite. Indexa símbolos y relaciones en TypeScript, TSX, JavaScript, JSX, Python y Rust, incluidas relaciones de rutas a manejadores de Express.
+En diez tareas por cliente, cada una con y sin MEX, Codex recibió los comandos verificados del proyecto antes de usar su primera herramienta en **9 de 10** sesiones con MEX y Claude Code en **8 de 10**. Sin MEX, ambos empezaron con esos comandos en **0 de 10** sesiones. Aun así, podían encontrarlos más adelante. El número final de tareas superadas fue el mismo en ambos casos. [Ver las sesiones con los agentes](docs/testing-0.9/README.md#live-sessions)
 
-```bash
-mex graph
-```
+### Rastrear el impacto de un cambio en otros archivos
 
-### 2. Construye la wiki
-
-Durante la configuración, tu agente usa el grafo para comprender el proyecto y completar una wiki Markdown estructurada:
-
-```text
-.mex/
-├── AGENTS.md
-├── ROUTER.md
-├── context/
-│   ├── architecture.md
-│   ├── stack.md
-│   ├── setup.md
-│   ├── decisions.md
-│   └── conventions.md
-├── patterns/
-│   ├── INDEX.md
-│   └── ...
-└── events/
-    └── decisions.jsonl
-```
-
-Siguen siendo archivos Markdown normales: legibles, revisables, versionados y editables por personas o agentes.
-
-### 3. Enruta el contexto adecuado
-
-Los agentes comienzan con un pequeño archivo de anclaje en lugar de cargar toda la wiki. Este apunta a `ROUTER.md`, que selecciona la arquitectura, decisiones, convenciones y patrones relevantes para la tarea.
+Hono tiene dos funciones llamadas [`mergePath`](https://github.com/honojs/hono/blob/676c8f80fcafc49e6e74c847a8f0d9c44cc7faee/src/utils/url.ts#L187). Si modificas la que gestiona las URL, consulta qué partes del código llaman a esa definición concreta para ver qué rutas y solicitudes podrían verse afectadas.
 
 ```text
-Tarea del agente
-    ↓
-Pequeño anclaje siempre cargado
-    ↓
-ROUTER.md
-    ↓
-Páginas relevantes de la wiki
-    ↓
-Vecindario compacto del grafo
-    ↓
-Expansión específica del código fuente
+$ mex graph callers src/utils/url.ts:mergePath
+Callers (25):
+  src/hono-base.ts:271  in basePath
+  src/hono-base.ts:401  in mount
+  src/hono-base.ts:406  in #addRoute
+  src/hono-base.ts:409  in #addRoute
+  src/hono-base.ts:530  in request
+  …
 ```
 
-![Flujo de enrutamiento de contexto de mex](docs/diagrams/context-routing.svg)
+Ejecuta `mex graph` para actualizar el mapa del código. MEX admite TypeScript, JavaScript, Python, Rust y C#.
 
-Fuente editable: [docs/diagrams/context-routing.excalidraw](docs/diagrams/context-routing.excalidraw)
+En **195 de las 200** definiciones con nombres únicos que examinamos en Hono y Zod (**97,5 %**), MEX identificó exactamente los mismos puntos de llamada que el servicio de lenguaje de TypeScript. [Consultar la muestra y los cinco casos en que hubo diferencias](docs/testing-0.9/README.md#caller-lists)
 
-### 4. Mantenla actualizada
+<a name="keep-advice-current"></a>
 
-Después de un trabajo significativo, el agente actualiza el estado del proyecto, registra decisiones y captura patrones reutilizables. mex comprueba que la wiki siga coincidiendo con el repositorio:
+## Indicaciones al día
 
-```bash
-mex check
-mex sync
+Imagina que alguien del equipo cambia el nombre de `test:unit` a `test`. La nota guardada aún indica el comando anterior. MEX comprueba `package.json` y puede omitir la nota o dirigir al agente al código actual.
+
+```text
+$ mex check
+  withheld  [personal] Run npm run test:unit before pushing
+      supporting key: package.json has no /scripts/test:unit
 ```
 
-`mex check` valida rutas, comandos, dependencias, enlaces, índices, antigüedad, configuración de herramientas y símbolos vinculados sin gastar tokens de IA. Cuando hay que reparar algo, `mex sync` entrega contexto dirigido al agente en vez de pedirle que redescubra todo el proyecto.
+Esta salida abreviada muestra por qué MEX omitió la nota. `mex check` se ejecuta localmente y guarda los resultados sin consultar ningún modelo.
 
-![Ciclo de detección y sincronización de mex](docs/diagrams/drift-sync.svg)
+Volvimos a comprobar las indicaciones de cada proyecto en tres revisiones de cada repositorio de la muestra (Hono, Fastify, Flask, Click y Novu).
 
-Fuente editable: [docs/diagrams/drift-sync.excalidraw](docs/diagrams/drift-sync.excalidraw)
+- En el **99,2 %** de las comprobaciones de indicaciones obsoletas, MEX omitió el texto desactualizado (122/123). En 89 casos no envió nada y en 33 remitió al código actual.
+- En el **93,2 %** de las comprobaciones de indicaciones vigentes, MEX devolvió el texto completo (1.668/1.789).
 
-## Vinculada al código
+Algunas entradas se comprobaron más de una vez. De las 33 afirmaciones distintas que se probaron tanto vigentes como obsoletas, MEX trató correctamente 19 en todas las revisiones. [Cómo se reprodujeron las pruebas](docs/testing-0.9/README.md#project-guidance)
 
-Las páginas de la wiki pueden conectar afirmaciones importantes con nodos exactos del grafo:
+## Deep Analysis
 
-```yaml
----
-grounds_to:
-  - node: "function:a3f8...c21"
-    fingerprint: "mh:64:9f2a..."
----
+Algunas de las decisiones más útiles de tu equipo quedan en los comentarios de las pull requests. Deep Analysis convierte las observaciones de los revisores en reglas, las contrasta con la copia local del código y enlaza cada regla con su fuente.
+
+<p align="center"><a href="docs/diagrams/readme/final/deep-analysis-overview.png"><img src="docs/diagrams/readme/final/deep-analysis-overview.png" alt="Cómo usa Deep Analysis el historial del proyecto para extraer una regla, contrastarla con el código y llevarla a una sesión del agente." width="860"></a></p>
+
+```sh
+mex learn --dry-run
+mex learn
+mex learn --review
 ```
 
-Las referencias importantes también pueden ser navegables dentro del texto:
+- **Consulta las fuentes antes de empezar.** La simulación cuenta las fuentes de los últimos 18 meses sin consultar ningún modelo. `mex learn` indica qué agente se usará y pide tu aprobación antes de consumir parte de tu plan.
+- **Revisa las reglas.** MEX contrasta las reglas propuestas con sus fuentes y el código actual. Algunas empiezan en periodo de prueba. Usa `mex learn --review` para conservar o descartar las reglas del último análisis.
+- **Fuentes.** Necesitas un repositorio remoto en GitHub.com o GitLab.com. Para acceder a las revisiones de GitHub, inicia sesión con `gh auth login`. En GitLab, MEX usa el historial local y la documentación para colaboradores. Todavía no importa los debates de las merge requests.
 
-```markdown
-La autenticación la aplica
-[`requireSession()`](mex://function:a3f8...c21).
-```
+En el ejemplo de Click, la comprobación de Stop mostró la regla después de que pasara la prueba. El revisor había explicado por qué importa esta convención.
 
-Cuando esa función cambia, se mueve o desaparece, mex identifica el conocimiento afectado. Los cambios de nombre y movimientos seguros se vuelven a vincular durante la sincronización; los casos ambiguos se presentan al agente.
+> La documentación y los comentarios deben entenderse por sí solos.
+>
+> — davidism, [Revisión en pallets/click #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514)
 
-Así, el agente puede leer ampliamente para comprender un comportamiento y vincular solo los pocos símbolos que realmente respaldan lo que escribe.
+**La misma petición apareció en cinco pull requests**<br>
+[#3237](https://github.com/pallets/click/pull/3237#discussion_r2869482651) · [#3245](https://github.com/pallets/click/pull/3245#discussion_r3058311821) · [#3239](https://github.com/pallets/click/pull/3239#discussion_r3058361631) · [#3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514) · [#3902](https://github.com/pallets/click/pull/3902#discussion_r4443766637)<br>
+Después se hizo una limpieza por separado en [#3905](https://github.com/pallets/click/pull/3905).
 
-## Recuperación compacta para agentes
+<p align="center"><a href="docs/diagrams/readme/click-same-fix-5-prs-light.png"><img src="docs/diagrams/readme/click-same-fix-5-prs-light.png" width="760" alt="Cinco revisiones de Click en las que se pidió omitir las referencias a incidencias y PR en la documentación y los comentarios, seguidas de la PR de limpieza #3905."></a></p>
 
-El grafo también funciona como capa de recuperación compacta:
+Elegimos dos sesiones para ilustrar la función. En nuestra pequeña muestra, el número de incidencia se mantuvo en 3 de 4 ejecuciones sin MEX y en 3 de 8 con MEX. Una regla relevante puede llegar tarde o no llegar nunca a la sesión. [Sobre la grabación](docs/testing-0.9/README.md#the-click-recording)
 
-```bash
-mex graph scope "seguir el flujo de autenticación"
-```
+<a name="dashboard"></a>
 
-En lugar de devolver grandes bloques de código, mex produce un vecindario puntuado de símbolos relevantes con un límite estricto de tokens estimados. La respuesta predeterminada contiene firmas compactas, relaciones, IDs de nodo y motivos de selección.
+## Panel
 
-El agente expande únicamente los símbolos necesarios:
+Ejecuta `mex` para abrir el panel en tu equipo. En **Activity**, selecciona una sesión para ver qué contexto recibió el agente y en qué momento.
 
-```bash
-mex graph get <node-id>
-```
+En la ilustración de la sesión de Click, **Gave 1 rule** indica que MEX proporcionó una regla. El texto resaltado es la regla. Debajo aparece un enlace a la revisión original de la PR #3333.
 
-También hay consultas estructurales y análisis de impacto:
+<p align="center"><a href="docs/diagrams/readme/dashboard-activity-click.png"><img src="docs/diagrams/readme/dashboard-activity-click.png" alt="Detalle de Activity de una sesión de Claude Code en Click, con la regla que proporcionó MEX y la revisión de origen." width="760"></a></p>
 
-```bash
-mex graph query where-defined authenticate
-mex graph query who-calls requireSession
-mex graph query what-calls createServer
-mex impact requireSession
-```
+<p align="center"><sub><a href="docs/diagrams/readme/dashboard-activity-click.png">Ver a tamaño completo</a></sub></p>
 
-Los comandos para agentes usan envolturas JSONL deterministas para separar metadatos, resultados y resúmenes de forma fiable.
+- **Home** resume los últimos siete días y destaca los elementos que requieren tu atención.
+- En **Knowledge** puedes consultar una regla, abrir su fuente, comprobarla con **Check now**, editarla o marcarla como incorrecta.
+- En **Settings** puedes gestionar las conexiones de los agentes, las tareas en segundo plano, la privacidad y las opciones de desinstalación.
 
-## Resultados
-
-En el benchmark del repositorio de mex:
-
-| Medición | Resultado |
-|---|---:|
-| Corpus completo ÷ alcance del grafo | **916.38×** |
-| Salida de los 3 primeros resultados de grep ÷ alcance | **10.74×** |
-| Recuperación de símbolos esperados | **100%** |
-| Tareas completadas con contexto mínimo | **5/5** |
-| Tareas mínimas que necesitaron Read/Grep | **0/5** |
-| Tareas con fuente incluida que necesitaron Read/Grep | **4/5** |
-
-El repositorio medido contenía 252 archivos de corpus, unos 733 605 tokens estimados, 154 archivos indexados, 1867 nodos y 2892 relaciones. El grafo tardó aproximadamente 7,2 segundos en construirse.
-
-Son resultados orientativos de un repositorio, seis tareas de recuperación automatizadas y cinco tareas con agentes reales. Demuestran una recuperación compacta, no un ahorro universal de tokens de extremo a extremo frente a no utilizar un grafo.
-
-Consulta los [resultados del benchmark](evaluate/RESULTS.md) y el [sistema de evaluación](evaluate/README.md) para ver la metodología, los datos, las limitaciones y los comandos de reproducción.
-
-## Inicio rápido
-
-mex requiere Node.js 22.5 o posterior. El paquete npm se llama `mex-agent` porque `mex` ya estaba ocupado; el comando de la CLI sigue siendo `mex`.
-
-```bash
-npx mex-agent setup
-```
-
-La configuración inspecciona el repositorio, construye el grafo local, crea la wiki Markdown, pide al agente que la complete usando evidencia del grafo, instala el anclaje correcto y valida el resultado.
-
-Después:
-
-```bash
-mex check                    # Comprueba la wiki y sus vínculos con el código
-mex sync                     # Repara desviaciones con instrucciones dirigidas
-mex graph scope "<task>"     # Recupera contexto compacto para una tarea
-```
-
-Si no está instalado globalmente, usa `npx mex-agent` en lugar de `mex`. Puedes instalarlo globalmente con:
-
-```bash
-npm install -g mex-agent
-```
-
-### Windows
-
-El flujo recomendado `npx mex-agent setup` funciona en Símbolo del sistema, PowerShell o WSL y no necesita bash.
-
-Con el flujo antiguo `setup.sh`, ejecuta instalación, compilación y CLI en el mismo entorno. No compiles en WSL para después ejecutar la CLI desde una terminal nativa de Windows. Consulta el [issue #10](https://github.com/mex-memory/mex/issues/10).
+<a name="key-commands"></a>
 
 ## Comandos principales
 
-| Comando | Función |
-|---|---|
-| `mex` / `mex tui` | Abre el panel interactivo de terminal |
-| `mex setup` | Crea y completa la wiki viva |
-| `mex check` | Comprueba la wiki y calcula su puntuación de desviación |
-| `mex sync` | Repara conocimiento obsoleto o incoherente |
-| `mex graph` | Construye o actualiza el grafo local |
-| `mex graph scope <task>` | Recupera contexto compacto para una tarea |
-| `mex graph get <node-id...>` | Expande símbolos exactos |
-| `mex graph query <relation> <symbol>` | Consulta relaciones estructurales |
-| `mex graph ground` | Conecta una wiki anterior a 0.7 con el grafo |
-| `mex impact <symbol\|file>` | Encuentra código y wiki afectados por un cambio |
-| `mex log <message>` | Registra una decisión, nota, riesgo o tarea |
-| `mex timeline` | Muestra eventos recientes |
-| `mex heartbeat` | Ejecuta comprobaciones para agentes persistentes |
-| `mex completion <shell>` | Imprime autocompletado de shell |
-| `mex commands` | Enumera todos los comandos y scripts |
+| Comando | Qué hace |
+| --- | --- |
+| `mex` | Abre el panel o inicia la configuración. |
+| `mex note "<text>"` | Guarda una nota personal para este proyecto. |
+| `mex recall "<query>"` | Busca indicaciones guardadas. |
+| `mex check` | Vuelve a contrastar las notas con el código. |
+| `mex graph` | Crea o actualiza el mapa del código. |
+| `mex learn` | Inicia Deep Analysis tras recibir tu aprobación. |
+| `mex jobs` | Muestra las tareas en curso. |
+| `mex off --for 2h` | Pone MEX en pausa durante dos horas en este repositorio. |
+| `mex uninstall` | Elimina las integraciones y conserva tus notas. |
 
-## Proyectos mex existentes
+Ejecuta `mex --help` para ver todos los comandos.
 
-Los proyectos anteriores a mex 0.7 pueden añadir vínculos con el grafo sin regenerar ni reescribir su documentación:
+<a name="privacy-cost-and-footprint"></a>
 
-```bash
-mex graph
-mex graph ground
+## Privacidad, coste y uso de recursos
+
+- **Almacenamiento local.** Tus notas personales se guardan en este equipo. Cuando MEX proporciona contexto, tu agente lo recibe. MEX no requiere cuenta, clave de API ni servidor MCP.
+- **Uso del agente.** Deep Analysis usa tu plan de Claude Code o Codex con tu aprobación. Puede actualizarse cada 7–14 días durante periodos de inactividad. Para ejecutar un único análisis, usa `mex learn --no-weekly`.
+- **Comprobaciones en segundo plano.** Algunas comprobaciones automáticas consumen parte de tu plan. De forma predeterminada, MEX usa el 3 % del uso ponderado reciente para estimar un presupuesto semanal. Algunas comprobaciones cuentan con una asignación mínima. Este presupuesto no limita el importe de tu factura. Puedes pausar las tareas automáticas y seguir ejecutando comandos manualmente.
+- **Telemetría.** Los recuentos de uso están activados de forma predeterminada. Los informes usan un identificador de instalación aleatorio y excluyen el código, las rutas de archivos, las instrucciones enviadas al agente y los nombres de los repositorios. Puedes consultar los informes o desactivar la telemetría en cualquier momento.
+
+Usa el comando correspondiente para pausar las tareas automáticas, consultar la telemetría o desactivarla.
+
+```sh
+mex config set background.enabled off
+mex telemetry inspect
+mex telemetry off
 ```
 
-El agente de migración conserva el texto y añade entradas `grounds_to` precisas y referencias `mex://` navegables. Es seguro volver a ejecutarlo.
+<a name="faq"></a>
 
-Sin un grafo, los comprobadores de archivos y texto siguen funcionando. Si SQLite o una gramática no se carga, las comprobaciones del grafo se omiten con una advertencia y el resto de la CLI continúa disponible.
+## Preguntas frecuentes
 
-Consulta [Compatibilidad del grafo](docs/code-graph-support.md) para conocer la matriz de lenguajes y relaciones, la degradación gradual y las limitaciones actuales.
+**¿Puedo conservar mis archivos `CLAUDE.md` y `AGENTS.md`?**
 
-## Herramientas compatibles
+Sí. MEX los lee y los deja intactos. Puede añadir sus propios archivos de reglas a los que Git no hace seguimiento. Las notas también pueden incluir comprobaciones que detectan cambios en el código.
 
-| Herramienta | Anclaje del proyecto |
-|---|---|
-| Claude Code | `CLAUDE.md` |
-| Codex | `AGENTS.md` |
-| Cursor | `.cursorrules` |
-| Windsurf | `.windsurfrules` |
-| GitHub Copilot | `.github/copilot-instructions.md` |
-| OpenCode | `.opencode/opencode.json` |
+**¿Cómo comparto conocimientos con mi equipo?**
 
-Los usuarios de Neovim pueden seguir la [guía de integración](docs/vim-neovim.md).
+MEX lee los archivos de reglas bajo control de versiones y las notas existentes en `.mex/learned/`. Ejecuta `mex handoff` para dejar un resumen en `.mex/handoffs/`. Revísalo y haz un commit para compartirlo. Tus notas personales se quedan en tu equipo. MEX 0.9 no incluye el comando `mex share`.
 
-## Servidor MCP
+**¿Cómo desactivo MEX?**
 
-`packages/mex-mcp` expone la wiki y el registro de eventos mediante herramientas Model Context Protocol y reutiliza la misma implementación que la CLI.
+Ejecuta `mex off` para este repositorio. Para eliminar las integraciones, comprueba primero los cambios con `mex uninstall --dry-run`, ejecuta `mex uninstall` y después `npm uninstall -g mex-agent`.
 
-El paquete MCP todavía no está publicado. Para desarrollo local:
+<a name="upgrading-from-mex-08"></a>
 
-```bash
-npm run build --workspace mex-mcp
+## Actualizar desde MEX 0.8
+
+Guarda los cambios ajenos a la migración, actualiza la CLI con `npm install -g mex-agent` y ejecuta `mex` en tu repositorio actual. Revisa la vista previa de la migración antes de aplicarla.
+
+```sh
+mex upgrade
+mex upgrade --diff
 ```
 
-La publicación principal de v0.7.0 sigue siendo la CLI `mex-agent`.
+Revisa los elementos omitidos y las notas personales. Después ejecuta `mex upgrade --apply --expect <revision>` con la revisión que aparece en la vista previa. Las decisiones del historial que cumplen los requisitos se convierten en notas personales. Los registros de eventos originales se conservan intactos.
 
-## Modo de memoria del agente
+Los cambios en archivos bajo control de versiones se guardan en una rama local para su revisión. De forma predeterminada, nada se envía al repositorio remoto. Todo el equipo debe actualizar a la versión 0.9 antes de fusionar la rama. Se retiran el Hub de la versión 0.8, los comandos de la wiki, el servidor MCP, Inbox y Relay. [Guía de migración](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/COMPATIBILITY.md)
 
-La experiencia principal de mex es la wiki viva del código. El mismo modelo también sirve para agentes persistentes cuyo “proyecto” es un entorno operativo:
+<a name="more"></a>
 
-```bash
-mex setup --mode agent-memory
-```
+## Más información
 
-Este modo añade un contrato `HEARTBEAT.md` y convenciones de limpieza para homelabs, infraestructura y agentes operativos de larga duración.
-
-En una prueba comunitaria independiente con OpenClaw, mex superó 10/10 escenarios estructurados y redujo el contexto cargado aproximadamente un 60 % de media. Estos resultados corresponden al modo de memoria y son independientes del benchmark del grafo.
-
-## Principios
-
-- **Markdown es la interfaz duradera.** Personas y agentes pueden leerlo y editarlo.
-- **El código es la fuente de verdad.** Las afirmaciones importantes permanecen conectadas a la implementación.
-- **El contexto debe enrutarse, no volcarse.** Los agentes cargan lo necesario.
-- **El conocimiento debe crecer del trabajo real.**
-- **El mantenimiento debe ser continuo.**
-- **La recuperación debe ser determinista.**
-
-## Telemetría
-
-mex recopila datos anónimos y opcionales —nombre del comando, versión y sistema operativo—, nunca rutas, argumentos, contenido, direcciones IP ni datos personales. Inspecciona la carga con `mex telemetry inspect` y desactívala con `DO_NOT_TRACK=1`, `MEX_TELEMETRY=0` o `mex config set telemetry off`. Más información en [TELEMETRY.md](TELEMETRY.md).
-
-## Ecosistema
-
-mex es independiente del proveedor. Las integraciones, ejemplos patrocinados y recetas de la comunidad deben ser útiles por sí mismos, estar claramente identificados y vivir en la documentación.
-
-## Contribuir
-
-Las contribuciones son bienvenidas. Consulta [CONTRIBUTING.md](CONTRIBUTING.md).
-
-## Registro de cambios
-
-Consulta [CHANGELOG.md](CHANGELOG.md).
-
-## Licencia
-
-[MIT](LICENSE)
+[Notas de la versión](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/RELEASE_NOTES.md) · [Registro de cambios](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/CHANGELOG.md) · [Telemetría](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/TELEMETRY.md) · [Seguridad](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/SECURITY.md) · [Notas sobre las pruebas](docs/testing-0.9/README.md) · [Discord](https://discord.gg/FEdNsQ4Qt4) · [mexmemory.com](https://mexmemory.com) · [Licencia MIT](https://github.com/mex-memory/mex/blob/bb4f0056b3e83803e70cc8bfc2131a693eaf74e9/LICENSE)

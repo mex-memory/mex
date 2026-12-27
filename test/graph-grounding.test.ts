@@ -24,10 +24,10 @@ function database(): DatabaseSync {
 
 function insertNode(db: DatabaseSync, id: string, bodyHash = "hash"): void {
   db.prepare(
-    `INSERT INTO nodes (id, kind, name, qualified_name, file_path, language,
+    `INSERT INTO nodes (id, kind, name, qualified_name, identity_key, file_path, language,
       start_line, end_line, start_column, end_column, body_hash, updated_at)
-     VALUES (?, 'function', ?, ?, 'src/a.ts', 'typescript', 1, 2, 0, 1, ?, 1)`,
-  ).run(id, id, id, bodyHash);
+     VALUES (?, 'function', ?, ?, ?, 'src/a.ts', 'typescript', 1, 2, 0, 1, ?, 1)`,
+  ).run(id, id, id, id, bodyHash);
 }
 
 function fingerprint(matches: number, neighbors: string[] = ["neighbor"], tokenCount = 40): Fingerprint {
@@ -48,12 +48,19 @@ describe("fingerprinting", () => {
     expect(left.tokenCount).toBe(6);
   });
 
-  it("round-trips the complete baseline through mh:K:hex", () => {
+  it("round-trips the complete baseline through mh2:K:base64url", () => {
     const original = fingerprint(64);
     const serialized = serializeFingerprint(original);
-    expect(serialized).toMatch(/^mh:64:[0-9a-f]+$/);
+    expect(serialized).toMatch(/^mh2:64:[A-Za-z0-9_-]+$/);
     expect(deserializeFingerprint(serialized)).toEqual(original);
     expect(deserializeFingerprint("mh:63:00")).toBeNull();
+    expect(deserializeFingerprint("mh2:63:AA")).toBeNull();
+  });
+
+  it("still reads a baseline committed as mh:K:hex (#233)", () => {
+    const original = fingerprint(64);
+    const committed = `mh:64:${Buffer.from(JSON.stringify(original), "utf8").toString("hex")}`;
+    expect(deserializeFingerprint(committed)).toEqual(original);
   });
 });
 
@@ -66,6 +73,25 @@ describe("FingerprintStore and MinHashReconciler", () => {
     store.upsert("candidate", value);
     expect(store.get("candidate")).toEqual(value);
     expect(store.lookup(value).map((entry) => entry.nodeId)).toEqual(["candidate"]);
+    db.close();
+  });
+
+  it("resolves legacy aliases for fingerprints and grounding baselines", () => {
+    const db = database();
+    insertNode(db, "canonical");
+    db.prepare(
+      `INSERT INTO node_aliases (alias_id, canonical_node_id, match_method, confidence, created_at)
+       VALUES ('legacy', 'canonical', 'body-hash', 0.95, 1)`,
+    ).run();
+    const store = new FingerprintStore(db);
+    const value = fingerprint(64);
+    store.upsert("canonical", value);
+    store.saveGroundedSource({
+      scaffoldFile: "docs/unit.md", nodeId: "legacy", source: "old", bodyHash: "hash",
+      fingerprint: serializeFingerprint(value),
+    });
+    expect(store.get("legacy")).toEqual(value);
+    expect(store.getGroundedSource("docs/unit.md", "canonical")).toMatchObject({ nodeId: "legacy", source: "old" });
     db.close();
   });
 
@@ -83,6 +109,30 @@ describe("FingerprintStore and MinHashReconciler", () => {
     insertNode(db, "moved");
     const store = new FingerprintStore(db);
     store.upsert("moved", fingerprint(64));
+    expect(new MinHashReconciler(store).reconcile("missing", fingerprint(64))).toEqual({ kind: "MOVED", nodeId: "moved" });
+    db.close();
+  });
+
+  it("returns AMBIGUOUS instead of guessing between equally strong candidates", () => {
+    const db = database();
+    insertNode(db, "copy-b");
+    insertNode(db, "copy-a");
+    const store = new FingerprintStore(db);
+    // An exact copy of the grounded body elsewhere: both score 1.0.
+    store.upsert("copy-b", fingerprint(64));
+    store.upsert("copy-a", fingerprint(64));
+    expect(new MinHashReconciler(store).reconcile("missing", fingerprint(64)))
+      .toEqual({ kind: "AMBIGUOUS", candidate: "copy-a" });
+    db.close();
+  });
+
+  it("still returns MOVED when the best candidate clearly leads the runner-up", () => {
+    const db = database();
+    insertNode(db, "moved");
+    insertNode(db, "similar");
+    const store = new FingerprintStore(db);
+    store.upsert("moved", fingerprint(64));
+    store.upsert("similar", fingerprint(48, ["other"]));
     expect(new MinHashReconciler(store).reconcile("missing", fingerprint(64))).toEqual({ kind: "MOVED", nodeId: "moved" });
     db.close();
   });
@@ -122,6 +172,7 @@ function graph(nodes: GraphNode[]): GraphEngine {
     searchNodes: () => [],
     getNode: (id) => nodes.find((entry) => entry.id === id) ?? null,
     getCallers: () => [], getCallees: () => [], close: () => {},
+    getIncoming: () => [], getOutgoing: () => [],
   };
 }
 
@@ -135,23 +186,39 @@ describe("grounding checker", () => {
       bodyHash: "old-hash", fingerprint: serializeFingerprint(baseline),
     });
     const reconciler = new MinHashReconciler(store);
-    const fm = { grounds_to: [{ node: "current", fingerprint: serializeFingerprint(baseline) }] };
+    const fm = { grounds_to: [{ node: "current", fingerprint: serializeFingerprint(baseline), bodyHash: "old-hash" }] };
     expect(createGroundingChecker(graph([node("current", "old-hash")]), reconciler)(fm, "/repo/.mex/context.md", "context.md", "/repo", "/repo/.mex")).toEqual([]);
     const issues = createGroundingChecker(graph([node("current", "new-hash")]), reconciler)(fm, "/repo/.mex/context.md", "context.md", "/repo", "/repo/.mex");
     expect(issues).toMatchObject([{ code: "GROUNDING_DRIFT", severity: "warning" }]);
     db.close();
   });
 
-  it("reports GONE and AMBIGUOUS, and silently rebinds MOVED", () => {
+  it("reports GONE and AMBIGUOUS, and rebinds MOVED with an unscored notice", () => {
     const baseline = fingerprint(64);
-    const grounding = { node: "missing", fingerprint: serializeFingerprint(baseline) };
-    const check = (reconciler: Reconciler) => createGroundingChecker(graph([]), reconciler)(
+    const grounding = { node: "missing", fingerprint: serializeFingerprint(baseline), bodyHash: "old-hash" };
+    const check = (reconciler: Reconciler) => createGroundingChecker(graph([node("new-id", "new-hash")]), {
+      getFingerprint: () => baseline,
+      ...reconciler,
+    } as Reconciler)(
       { grounds_to: [grounding] }, "/repo/.mex/context.md", "context.md", "/repo", "/repo/.mex",
     );
     expect(check({ reconcile: () => ({ kind: "GONE" }) })).toMatchObject([{ code: "GROUNDING_GONE", severity: "error" }]);
     expect(check({ reconcile: () => ({ kind: "AMBIGUOUS", candidate: "maybe" }) })).toMatchObject([{ code: "GROUNDING_AMBIGUOUS", severity: "warning" }]);
-    expect(check({ reconcile: () => ({ kind: "MOVED", nodeId: "new-id" }) })).toEqual([]);
+    expect(check({ reconcile: () => ({ kind: "MOVED", nodeId: "new-id" }) })).toMatchObject([{ code: "GROUNDING_MOVED", severity: "info" }]);
     expect(grounding.node).toBe("new-id");
+  });
+
+  it("reports changed accepted content after MOVED resolution before pointer persistence", () => {
+    const grounding = { node: "missing", fingerprint: serializeFingerprint(fingerprint(64)), bodyHash: "accepted-hash" };
+    // A rebind is judged by structure, since a rename changes the body hash by
+    // construction; a structure that differs is a change.
+    const checker = createGroundingChecker(graph([node("new-id", "changed-hash")]), {
+      reconcile: () => ({ kind: "MOVED", nodeId: "new-id" }),
+      getFingerprint: () => fingerprint(8),
+    } as Reconciler);
+    expect(checker({ grounds_to: [grounding] }, "/repo/.mex/context.md", "context.md", "/repo", "/repo/.mex"))
+      .toMatchObject([{ code: "GROUNDING_DRIFT", severity: "warning" }]);
+    expect(grounding.bodyHash).toBe("accepted-hash");
   });
 
   it("handles inline anchor hit, MOVED, GONE, and AMBIGUOUS as warning-only navigation drift", () => {

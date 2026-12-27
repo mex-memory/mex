@@ -66,7 +66,7 @@ describe("Rust extractor", () => {
   it("emits calls and implements references", () => {
     expect(hasEdge("implements", "Greeter")).toBe(true);
     expect(hasEdge("calls", "HashMap::new")).toBe(true);
-    expect(hasEdge("calls", "insert")).toBe(true);
+    expect(hasEdge("calls", "map.insert")).toBe(true);
     expect(hasEdge("calls", "admin::is_admin")).toBe(true);
   });
 
@@ -149,6 +149,25 @@ describe("Rust extractor", () => {
         (e.targetName === "make" || e.targetName === "make::<i32>"),
     );
     expect(callsMake.length).toBe(1);
+  });
+
+  it("assigns deterministic occurrence identities to same-scope duplicate declarations", () => {
+    const duplicate = extractFile(
+      "duplicates.rs",
+      "fn repeated() -> u8 { 1 }\nfn repeated() -> u8 { 2 }\n",
+      "rust",
+    )!;
+    const repeated = duplicate.nodes.filter((entry) => entry.kind === "function" && entry.name === "repeated");
+    expect(repeated).toHaveLength(2);
+    expect(new Set(repeated.map((entry) => entry.id)).size).toBe(2);
+    expect(new Set(repeated.map((entry) => entry.identityKey)).size).toBe(2);
+    expect(repeated.map((entry) => entry.id)).toEqual(
+      extractFile(
+        "duplicates.rs",
+        "fn repeated() -> u8 { 1 }\nfn repeated() -> u8 { 2 }\n",
+        "rust",
+      )!.nodes.filter((entry) => entry.kind === "function" && entry.name === "repeated").map((entry) => entry.id),
+    );
   });
 
   it("normalizes nested generic struct instantiation to its base name (6)", () => {
