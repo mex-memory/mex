@@ -18,7 +18,7 @@ edges:
     condition: when refreshing the release README, badges, community links, or architecture illustrations
   - target: patterns/hub-first-run-onboarding.md
     condition: when adding or changing the Hub first-run tour or its checkout-local completion state
-last_updated: 2026-10-14
+last_updated: 2026-11-18
 ---
 
 # Session Bootstrap
@@ -30,6 +30,49 @@ Then read this file fully before doing anything else in this session.
 ## Current Project State
 
 **Working:**
+- 0.9.0-beta.1.1 is published from `c2e5f55` (PR #402 and the gate pins in
+  #403) to npm `next` for `mex-agent` and all six hook packages, with a GitHub
+  pre-release. `latest` stays on 0.8.5. Tag run `44405857229` and main CI
+  `44405679465` pass; a clean Linux install from the registry passed. The first
+  tag run stopped at the upgrade gate (counts pinned for beta.1), fixed in #403.
+  See `docs/design/0.9.0-release-plan.md`.
+- 0.9.0-beta.1 is published from `a3a536b` (merge of PR #400): npm `next` for
+  `mex-agent` and all six `mex-agent-hook-*` packages, with provenance from the
+  GitHub trusted publisher, and a GitHub pre-release with tarballs and
+  `SHA256SUMS`. `latest` stays on 0.8.5 until 0.9.0. Tag run `44166562992` and
+  main CI `44164226489` pass. A clean macOS install passed install, first screen,
+  note and new-session recall. npm trusted publishers expire; all seven were
+  renewed before publishing. Known follow-up: `mex uninstall` alone leaves
+  generated rule files and their exclude block (`mex off` removes them). See
+  `docs/design/0.9.0-release-plan.md`.
+- 0.8.5 is tagged and published as the stable/latest GitHub release at
+  `v0.8.5`, commit `8c43930`, dated October 29. Preparation went directly to
+  main without a PR, as authorized. Exact-release CI `40826775278` passes all
+  Node 22/24, portability, browser, packaging, evaluator and performance gates;
+  real checker CI `40826775234` passes on Linux/macOS/Windows after one
+  unchanged Windows retry. Contributors are the last release-note section.
+  The verified tarball and checksum are attached to the GitHub release and
+  retained under ignored `test-results/releases/0.8.5/` in the development
+  checkout. The public/latest npm publish dry run passed; npm remains 0.8.4.
+  Actual npm publication is the maintainer's remaining action. See
+  `docs/design/0.8.5-release-plan.md` for the exact package hash and command.
+- Merged PR #317 adds state diagrams through the managed `mex-statechart` skill,
+  bounded TLA+/TLC generation helpers, a private artifact contract, and a lazy
+  Hub Diagrams viewer. Previews are ignored checkout-local output; reviewed
+  Save creates an immutable `.mex/diagrams/<id>` Markdown-owned bundle without
+  staging or sharing. Saved diagrams are excluded from Wiki adoption/writes.
+  Real checker, browser, installer and packed Hub paths have local coverage;
+  pinned Linux route calibration is recorded, and PR CI handles final platform
+  verification. The user reported Claude app functionality working; client
+  acceptance testing continues after the terminal-delivery fixes. Codex CLI
+  simple rendering and complex-chart text fallback are verified. See
+  `docs/design/state-diagrams-qualification.md` for the current CI evidence.
+  The Hub canvas now follows the Context graph's native nodes,
+  thin directed edges, selection and pan/zoom controls. It avoids embedded
+  Mermaid styles blocked by production CSP; Mermaid export remains available.
+  The benchmark readiness helper selects the named state graph; toolbar SVGs
+  no longer collide with it. Release CI `40826775278` and real-checker CI
+  `40826775234` pass on `8c43930`. Budgets and calibration policy are unchanged.
 - 0.8.4 is tagged and published on GitHub at `v0.8.4`, commit `56db5cf`, dated
   October 14. Exact-release CI run `38571566062` passed Node 22/24, portability,
   browser, packed-install, evaluators, and pinned performance. Finalization

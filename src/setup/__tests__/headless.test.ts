@@ -1,3 +1,4 @@
+import { currentGraphPath } from "../../graph/storage.js";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -16,6 +17,7 @@ const roots: string[] = [];
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
     try { rmSync(root, { recursive: true, force: true }); }
     catch { /* Windows can hold a sqlite handle briefly. */ }
@@ -100,11 +102,11 @@ describe("headless setup run", () => {
 
   it("identifies official skill conflicts without replacing user-owned files", async () => {
     const root = fixture();
-    const skill = join(root, ".agents/skills/mex-inbox");
+    const skill = join(root, ".agents/skills/mex-statechart");
     mkdirSync(skill, { recursive: true });
     writeFileSync(join(skill, "SKILL.md"), "User-owned skill");
     await expect(runHeadlessSetup({ projectRoot: root, mode: "agent-memory", tools: ["codex"] })).rejects.toMatchObject({
-      userMessage: expect.stringContaining("Check .agents/skills/mex-inbox"),
+      userMessage: expect.stringContaining("Check .agents/skills/mex-statechart"),
     });
     expect(readFileSync(join(skill, "SKILL.md"), "utf8")).toBe("User-owned skill");
   });
@@ -130,6 +132,7 @@ describe("headless setup run", () => {
   });
 
   it("delivers the real manual prompt and integration guidance before a population failure", async () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
     const root = fixture();
     const authoredRules = `My existing agent rules.\n${MEX_ANCHOR_START}\n`;
     writeFileSync(join(root, ".cursorrules"), authoredRules);
@@ -153,7 +156,7 @@ describe("headless setup run", () => {
     const result = await runHeadlessSetup({ projectRoot: root, tools: [], confirmPopulation: true,
       onProgress: ({ step }) => steps.push(step) });
     expect(result).toMatchObject({ mode: "code-repo", stage: "needs_population", ready: false });
-    expect(existsSync(join(root, ".mex", "graph.db"))).toBe(true);
+    expect(existsSync(currentGraphPath(root))).toBe(true);
     // A provisional index keeps the paused Wiki readable, never `migration_required` (#268).
     const { createRepositoryWikiPort } = await import("../../wiki/application-adapter.js");
     expect((await createRepositoryWikiPort(root).inspectIndex()).state).toBe("fresh");
@@ -251,6 +254,7 @@ describe("headless setup run", () => {
   });
 
   it("writes the same scaffold files as CLI setup and pauses at population", async () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
     const root = fixture();
     const result = await runHeadlessSetup({
       projectRoot: root,

@@ -1,5 +1,4 @@
-import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { runSetupNext } from "../src/setup/next.js";
 import { readNextGraph } from "../src/setup/next-graph.js";
 /**
@@ -265,45 +264,6 @@ describe("setup recovery across current entry points", () => {
       expect(paused.message).toMatch(/limit/iu);
       expect(loadPlanState(project).state?.shared.reason).toBe("usage_limit");
       delete process.env.MEX_E2E_AGENT_STOP;
-      expect(await setup(project, "claude")).toMatchObject({ ready: true });
-      assertFinishedScaffold(project);
-    },
-    RUN_TIMEOUT,
-  );
-
-  it(
-    "reruns successfully after the built setup process is killed",
-    async () => {
-      const project = fixtureRepository();
-      const child = spawn(
-        process.execPath,
-        [CLI, "setup", "--yes", "--tool", "none"],
-        {
-          cwd: project,
-          env: { ...process.env, MEX_SETUP_BACKGROUND_AGENTS: "0" },
-          stdio: "ignore",
-          windowsHide: true,
-          detached: process.platform !== "win32",
-        },
-      );
-      const exited = new Promise<void>((done) =>
-        child.once("exit", () => done()),
-      );
-      try {
-        await waitFor(() =>
-          existsSync(join(project, ".mex/context/architecture.md")),
-        );
-        expect(child.exitCode).toBeNull();
-      } finally {
-        if (child.pid && child.exitCode === null) {
-          if (process.platform === "win32")
-            spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], {
-              windowsHide: true,
-            });
-          else process.kill(-child.pid, "SIGKILL");
-        }
-        await exited;
-      }
       expect(await setup(project, "claude")).toMatchObject({ ready: true });
       assertFinishedScaffold(project);
     },

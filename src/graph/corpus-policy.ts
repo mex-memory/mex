@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { globIterateSync, type GlobOptions } from "glob";
 import { isSupportedSourceFile, SUPPORTED_SOURCE_GLOB } from "./extraction/grammars.js";
 import { recallWalk, recordingWalkFs, rememberWalk } from "./source-memo.js";
+import { TEST_DATA_DIRECTORY } from "../shared/code-corpus.js";
 
 /** One source of truth for repository files that participate in graph identity. */
 export const GRAPH_CORPUS_IGNORE_GLOBS = Object.freeze([
@@ -15,6 +16,7 @@ export const GRAPH_CORPUS_IGNORE_GLOBS = Object.freeze([
   "**/coverage/**",
   "**/.next/**",
   "**/out/**",
+  `**/${TEST_DATA_DIRECTORY}/**`,
 ] as const);
 
 /**
@@ -131,18 +133,10 @@ export const GRAPH_CORPUS_GLOB_OPTIONS = Object.freeze({
  */
 export const GRAPH_CORPUS_LIMITS = Object.freeze({
   maxSourceFiles: 20_000,
-  maxSourceFileBytes: 2 * 1024 * 1024,
+  // The largest hand-written sources run to about 3 MB (TypeScript's
+  // checker.ts is 3.1 MB). A file over the bound is skipped and reported.
+  maxSourceFileBytes: 4 * 1024 * 1024,
   maxSourceBytes: 512 * 1024 * 1024,
-  // The TypeScript compiler must see its TS/JS project as one semantic unit.
-  // Keep that unavoidable in-memory batch substantially below the full,
-  // disk-spooled multi-language corpus ceiling.
-  maxCompilerSourceBytes: 128 * 1024 * 1024,
-  // Compiler-only project inputs (for example extended configs and ambient
-  // declarations) are retained by TypeScript for the duration of extraction.
-  // Bound that indirect cache independently from the staged source batch.
-  maxCompilerInputPaths: 20_000,
-  maxSemanticInputFiles: 1_024,
-  maxSemanticInputBytes: 64 * 1024 * 1024,
   // Inspectors reject an implausibly amplified disposable SQLite index before
   // opening it or materializing any persisted values.
   maxIndexBytes: 2 * 1024 * 1024 * 1024,
@@ -158,11 +152,9 @@ export type GraphCorpusLimitName = keyof typeof GRAPH_CORPUS_LIMITS;
 /**
  * Limits that describe **one file** rather than the whole corpus.
  *
- * The distinction has teeth. A corpus-wide ceiling says the repository is too
- * big for a bounded run and there is no honest partial answer, so it aborts.
- * A per-file ceiling says one file is too big to parse — every other file in
- * the repository is still perfectly indexable, so the file is skipped and
- * reported instead of taking the build down with it.
+ * Corpus-wide limits abort the run. An oversized source can be skipped and
+ * reported as a gap. Config discovery still requires the whole config
+ * corpus because a missing config can affect how other files resolve.
  */
 export const GRAPH_PER_FILE_CORPUS_LIMITS: ReadonlySet<GraphCorpusLimitName> = new Set([
   "maxSourceFileBytes",
@@ -176,17 +168,28 @@ export class GraphCorpusLimitError extends Error {
     readonly limit: GraphCorpusLimitName,
     /** Observed size, when the breach was measured against a single file. */
     readonly observedBytes?: number,
+    maximum: number = GRAPH_CORPUS_LIMITS[limit],
   ) {
-    super(
+    const count = maximum.toLocaleString("en-US");
+    const found = (maximum + 1).toLocaleString("en-US");
+    const recovery = "Add folders to graph.ignore in .mex/config.json.";
+    const messages: Partial<Record<GraphCorpusLimitName, string>> = {
+      maxSourceFiles: `Found at least ${found} source files. The limit is ${count}. ${recovery}`,
+      maxConfigFiles: `Found at least ${found} config files. The limit is ${count}. ${recovery}`,
+      maxSourceBytes: `Source files exceed the ${count}-byte total limit. ${recovery}`,
+      maxConfigBytes: `Config files exceed the ${count}-byte total limit. ${recovery}`,
+      maxConfigFileBytes: `A config file exceeds the ${count}-byte per-file limit. ${recovery}`,
+    };
+    super(messages[limit] ?? (
       observedBytes === undefined
         ? `The graph corpus exceeded the configured ${limit} safety bound.`
         : `The graph corpus exceeded the configured ${limit} safety bound: `
-          + `${observedBytes} bytes against a ${GRAPH_CORPUS_LIMITS[limit]}-byte limit.`,
-    );
+          + `${observedBytes} bytes against a ${maximum}-byte limit.`
+    ));
     this.name = "GraphCorpusLimitError";
   }
 
-  /** True when only this one file is affected and the run may continue. */
+  /** True when the limit applies to an individual file. */
   get perFile(): boolean {
     return GRAPH_PER_FILE_CORPUS_LIMITS.has(this.limit);
   }
@@ -202,6 +205,7 @@ export function discoverBoundedGraphPaths(
   pattern: string | readonly string[],
   options: GlobOptions,
   maxFiles: number,
+  limit: "maxSourceFiles" | "maxConfigFiles" = "maxSourceFiles",
 ): string[] {
   // Inside one maintenance operation an identical walk over unchanged
   // directories is answered from the first; see source-memo.
@@ -213,9 +217,7 @@ export function discoverBoundedGraphPaths(
   const paths = new Set<string>();
   for (const match of globIterateSync(pattern as string | string[], walkFs ? { ...options, fs: walkFs } : options)) {
     paths.add(String(match).split("\\").join("/"));
-    if (paths.size > maxFiles) throw new GraphCorpusLimitError(
-      maxFiles === GRAPH_CORPUS_LIMITS.maxConfigFiles ? "maxConfigFiles" : "maxSourceFiles",
-    );
+    if (paths.size > maxFiles) throw new GraphCorpusLimitError(limit, undefined, maxFiles);
   }
   const sorted = [...paths].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
   if (walkFs) rememberWalk(key, sorted, directories);
@@ -246,67 +248,6 @@ export function addGraphCorpusBytes(
   return next;
 }
 
-/** Bound the one source working set that cannot be streamed file-by-file. */
-export function addGraphCompilerSourceBytes(total: number, fileBytes: number): number {
-  if (!Number.isSafeInteger(fileBytes) || fileBytes < 0
-    || fileBytes > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
-    throw new GraphCorpusLimitError(
-      "maxSourceFileBytes",
-      Number.isSafeInteger(fileBytes) ? fileBytes : undefined,
-    );
-  }
-  const next = total + fileBytes;
-  if (!Number.isSafeInteger(next) || next > GRAPH_CORPUS_LIMITS.maxCompilerSourceBytes) {
-    throw new GraphCorpusLimitError("maxCompilerSourceBytes");
-  }
-  return next;
-}
-
-export interface GraphSemanticInputLedger {
-  readonly paths: Set<string>;
-  readonly semanticPaths: Set<string>;
-  bytes: number;
-}
-
-export function createGraphSemanticInputLedger(): GraphSemanticInputLedger {
-  return { paths: new Set(), semanticPaths: new Set(), bytes: 0 };
-}
-
-/**
- * Account one distinct compiler-only project input before TypeScript retains
- * it. Every missing probe counts toward the broader cache ceiling; callers can
- * exclude policy-covered misses from the tighter persisted-provenance count.
- */
-export function addGraphSemanticInput(
-  ledger: GraphSemanticInputLedger,
-  path: string,
-  fileBytes: number | null,
-  recordsSemanticInput = true,
-): void {
-  if (ledger.paths.has(path)) return;
-  if (ledger.paths.size >= GRAPH_CORPUS_LIMITS.maxCompilerInputPaths) {
-    throw new GraphCorpusLimitError("maxCompilerInputPaths");
-  }
-  if (recordsSemanticInput
-    && ledger.semanticPaths.size >= GRAPH_CORPUS_LIMITS.maxSemanticInputFiles) {
-    throw new GraphCorpusLimitError("maxSemanticInputFiles");
-  }
-  if (fileBytes !== null) {
-    if (!Number.isSafeInteger(fileBytes)
-      || fileBytes < 0
-      || fileBytes > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
-      throw new GraphCorpusLimitError("maxSourceFileBytes");
-    }
-    const next = ledger.bytes + fileBytes;
-    if (!Number.isSafeInteger(next) || next > GRAPH_CORPUS_LIMITS.maxSemanticInputBytes) {
-      throw new GraphCorpusLimitError("maxSemanticInputBytes");
-    }
-    ledger.bytes = next;
-  }
-  ledger.paths.add(path);
-  if (recordsSemanticInput) ledger.semanticPaths.add(path);
-}
-
 /**
  * Stable identity for discovery semantics, independent of machine locale.
  * Changing this policy invalidates the existing graph through manifestHash.
@@ -324,10 +265,9 @@ export const GRAPH_CORPUS_POLICY_HASH = createHash("sha256").update(JSON.stringi
  * Discovery identity for one repository: the frozen policy, plus whatever the
  * repository additionally chose to ignore.
  *
- * A repository with no configured globs hashes to exactly
- * {@link GRAPH_CORPUS_POLICY_HASH}, so every index built before this existed
- * stays valid. Adding or removing a configured glob changes the corpus, so it
- * must change the manifest and force an explicit rebuild.
+ * A repository with no configured globs uses {@link GRAPH_CORPUS_POLICY_HASH}.
+ * Adding or removing a configured glob changes the corpus identity and
+ * forces the graph to be rebuilt.
  */
 export function graphCorpusPolicyHash(root: string): string {
   const configured = readConfiguredGraphIgnoreGlobs(root);

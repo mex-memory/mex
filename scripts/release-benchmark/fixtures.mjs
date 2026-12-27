@@ -298,10 +298,17 @@ export function initializeReleaseFixtureGit(root, environment) {
   return run("git", ["rev-parse", "HEAD"], root, environment).trim();
 }
 
-export function copyReleaseFixture(source, destination) {
+/**
+ * Copy a fixture to a new checkout and give it a current code graph. The graph
+ * lives in the MEX home, keyed by checkout path, so a copied folder starts
+ * without one; `mex graph` reuses the source checkout's base for the copy.
+ */
+export function copyReleaseFixture(source, destination, { cliPath, environment }) {
   if (existsSync(destination)) throw new Error(`Fixture copy destination already exists: ${destination}`);
   cpSync(source, destination, { recursive: true, preserveTimestamps: true });
-  return resolve(destination);
+  const root = resolve(destination);
+  run(process.execPath, [cliPath, "graph", "--root", root, "--json"], root, environment, 180_000);
+  return root;
 }
 
 export function toggleWikiRefreshMarker(root, relativePath) {
@@ -324,7 +331,7 @@ export function fixtureInputSizes(root) {
   const graphPaths = graphInputFiles(root);
   const wikiPaths = filesUnder(join(root, ".mex"))
     .filter((path) => /\.mdx?$/iu.test(path))
-    .filter((path) => !toPosix(relative(join(root, ".mex"), path)).startsWith("events/"));
+    .filter((path) => !["events/", "diagrams/", "local/"].some(prefix => toPosix(relative(join(root, ".mex"), path)).startsWith(prefix)));
   return {
     graphBytes: totalBytes(graphPaths),
     graphFiles: graphPaths.length,
