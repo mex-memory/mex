@@ -36,7 +36,7 @@ MEX aprende de las revisiones de código, contrasta las indicaciones guardadas c
 <p align="center">
   <strong>Las pruebas pasaron. MEX detectó lo que los revisores de Click habían señalado una y otra vez.</strong><br>
   <sub>Ilustración basada en dos sesiones de Claude Code en Click</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">Ver ambas sesiones</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Leer la revisión</a> · <a href="docs/testing-0.9/README.md">Notas sobre las pruebas</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">Ver ambas sesiones</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Leer la revisión</a> · <a href="docs/testing-0.9/README.md">Notas sobre las pruebas</a></sub>
 </p>
 
 En cinco ocasiones, uno de los responsables de Click pidió a los colaboradores que limitaran las referencias a incidencias al registro de cambios. En ambas sesiones, Claude incluyó `#3362` en el docstring de una prueba. Sin MEX, la referencia se quedó ahí. Con MEX, Claude vio la indicación de la [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514), quitó la referencia y volvió a ejecutar las pruebas.

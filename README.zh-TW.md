@@ -36,7 +36,7 @@ MEX 從程式碼審查中學習，比對儲存庫中的程式碼來驗證已儲�
 <p align="center">
   <strong>測試都通過了，MEX 仍發現了 Click 審查者一再指出的問題。</strong><br>
   <sub>動畫取材自 Click 專案中的兩次 Claude Code 工作階段</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">觀看兩次執行的對照影片</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">閱讀審查原文</a> · <a href="docs/testing-0.9/README.md">測試說明</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">觀看兩次執行的對照影片</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">閱讀審查原文</a> · <a href="docs/testing-0.9/README.md">測試說明</a></sub>
 </p>
 
 Click 的一位維護者曾五次提醒貢獻者，議題編號只應出現在變更日誌。兩次工作階段中，Claude 都在測試的說明字串寫入了 `#3362`。未使用 MEX 時，編號留了下來。使用 MEX 時，Claude 讀到 [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514) 的審查意見，移除編號後重新執行測試。

@@ -36,7 +36,7 @@ MEX는 코드 리뷰에서 규칙을 배우고, 저장된 지침이 저장소의
 <p align="center">
   <strong>테스트는 통과했습니다. MEX는 Click 리뷰어들이 거듭 지적해 온 문제를 찾아냈습니다.</strong><br>
   <sub>Click에서 진행한 두 번의 Claude Code 세션을 바탕으로 제작한 애니메이션</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">두 실행 영상 보기</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">리뷰 읽기</a> · <a href="docs/testing-0.9/README.md">테스트 기록</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">두 실행 영상 보기</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">리뷰 읽기</a> · <a href="docs/testing-0.9/README.md">테스트 기록</a></sub>
 </p>
 
 Click 유지관리자는 이슈 번호를 변경 로그에만 적어 달라고 다섯 차례 요청했습니다. 두 세션 모두 Claude가 테스트의 독스트링에 `#3362`를 넣었습니다. MEX가 없는 세션에서는 번호가 그대로 남았습니다. MEX를 사용한 세션에서는 Claude가 [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514)의 지침을 보고 번호를 지운 뒤 테스트를 다시 실행했습니다.

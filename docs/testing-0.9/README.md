@@ -75,7 +75,7 @@ The two studies ask different questions. Receiving a setup command at session st
 
 ## The Click recording
 
-[Watch both runs (24 seconds)](../diagrams/readme/final/watch-both-runs.mp4)
+[Watch both runs (24 seconds)](https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4)
 
 We asked two Claude Code sessions in [Click](https://github.com/pallets/click) to add a passing regression test for [issue #3362](https://github.com/pallets/click/issues/3362) and run pytest. The test checks that a long option name stays on one line in the help output.
 

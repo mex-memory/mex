@@ -36,7 +36,7 @@ MEX lernt aus Code-Reviews, prüft gespeicherte Hinweise anhand deines Repositor
 <p align="center">
   <strong>Die Tests waren grün. MEX erkannte, was bei Click schon mehrfach im Review beanstandet wurde.</strong><br>
   <sub>Darstellung anhand von zwei Claude-Code-Sitzungen im Click-Projekt</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">Beide Durchläufe ansehen</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Review lesen</a> · <a href="docs/testing-0.9/README.md">Hinweise zu den Tests</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">Beide Durchläufe ansehen</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Review lesen</a> · <a href="docs/testing-0.9/README.md">Hinweise zu den Tests</a></sub>
 </p>
 
 Ein Click-Maintainer hatte fünfmal darum gebeten, Issue-Nummern nur im Changelog zu erwähnen. In beiden Sitzungen schrieb Claude `#3362` in den Docstring eines Tests. Ohne MEX blieb die Nummer stehen. Mit MEX sah Claude den Hinweis aus [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514), entfernte den Verweis und führte die Tests erneut aus.

@@ -36,7 +36,7 @@ O MEX aprende com as revisões de código, compara as orientações salvas com o
 <p align="center">
   <strong>Os testes passaram. O MEX identificou o que os revisores do Click já tinham apontado várias vezes.</strong><br>
   <sub>Ilustração baseada em duas sessões do Claude Code no Click</sub><br>
-  <sub><a href="docs/diagrams/readme/final/watch-both-runs.mp4">Assistir às duas sessões</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Ler a revisão</a> · <a href="docs/testing-0.9/README.md">Notas sobre os testes</a></sub>
+  <sub><a href="https://cdn.jsdelivr.net/gh/mex-memory/mex@v0.9.0/docs/diagrams/readme/final/watch-both-runs.mp4">Assistir às duas sessões</a> (0:24) · <a href="https://github.com/pallets/click/pull/3333#issuecomment-4229512514">Ler a revisão</a> · <a href="docs/testing-0.9/README.md">Notas sobre os testes</a></sub>
 </p>
 
 Um mantenedor do Click pediu cinco vezes que os colaboradores mencionassem os números das issues apenas no histórico de alterações. Nas duas sessões, o Claude incluiu `#3362` na docstring de um teste. Sem o MEX, a referência ficou lá. Com o MEX, o Claude viu a orientação do [PR #3333](https://github.com/pallets/click/pull/3333#issuecomment-4229512514), removeu a referência e executou os testes de novo.
