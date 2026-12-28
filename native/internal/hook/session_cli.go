@@ -218,7 +218,7 @@ func whatReport(stdin io.Reader, stdout io.Writer, getenv Env) int {
 			session = sessions[0].SessionID
 		}
 	}
-	summary, err := localrecord.ReadWhat(filepath.Join(directory, "hooks.db"), session, c.ProjectID, c.Root)
+	summary, err := localrecord.ReadWhatForCommand(filepath.Join(directory, "hooks.db"), session, c.ProjectID, c.Root)
 	if err != nil {
 		return fail(err)
 	}
@@ -359,7 +359,7 @@ func sessionPauseCommand(stdin io.Reader, stdout io.Writer, getenv Env, exactMod
 		return finish(true, capital(name)+" isn't paused. Nothing to resume.")
 	}
 	ev := contract.Event{Agent: target.Agent, SessionID: target.SessionID, ProjectID: target.ProjectID, Checkout: target.Checkout}
-	if !changeSessionPause(ev, directory, paused, exact) {
+	if !changeSessionPause(ev, directory, paused, localrecord.OpenHooksForCommand, exact) {
 		return finish(false, "MEX couldn't save the change for "+name+". Nothing changed; try again.")
 	}
 	out.Changed, out.Paused = true, paused

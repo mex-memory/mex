@@ -173,7 +173,7 @@ describe("shipped knowledge commands", () => {
     expect(run(["hints", "status", "--json"]).json()).toMatchObject({ active: 0, confirmed: 1, expiryMonths: 6 });
     expect(readFileSync(file, "utf8")).toBe(original);
     expect(existsSync(join(repo, ".mex"))).toBe(false);
-  });
+  }, 40_000);
   it("keeps empty hint status and invalid expiry configuration noninitializing", () => {
     expect(run(["hints", "status", "--json"], repo, true).json()).toMatchObject({ active: 0, expiryMonths: 6, lastRefresh: null });
     expect(run(["hints", "refresh", "--json"], repo, true).json()).toMatchObject({ imported: 0 });

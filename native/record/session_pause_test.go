@@ -1,6 +1,7 @@
 package record
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -48,12 +49,9 @@ func TestSessionPauseTakesTheLockWhenItFreesUp(t *testing.T) {
 	for round, paused := range []bool{true, false, true} {
 		s := Session{SessionID: "s", Agent: "claude-code", ProjectID: "p", Checkout: "/repo", Paused: paused}
 		mirrored := !paused
-		wait := lockFreeFor(t, location, 150*time.Millisecond, 28*time.Millisecond)
-		err := h.SetSessionPaused(s, func(value bool) error { mirrored = value; return nil })
-		wait()
-		if err != nil {
-			t.Fatalf("round %d: %v", round, err)
-		}
+		takesFreedLock(t, location, func() error {
+			return h.SetSessionPaused(s, func(value bool) error { mirrored = value; return nil })
+		})
 		stored, err := h.Session("s")
 		if err != nil || stored == nil || stored.Paused != paused || mirrored != paused {
 			t.Fatalf("round %d: %+v mirrored=%t err=%v", round, stored, mirrored, err)
@@ -81,5 +79,29 @@ func TestSessionPauseFailsOpenWhenTheLockStaysTaken(t *testing.T) {
 	}
 	if stored, err := h.Session("s"); err != nil || stored != nil {
 		t.Fatalf("blocked pause stored %+v, %v", stored, err)
+	}
+}
+
+// The terminal session commands wait on commandBudget. A hook answering the
+// typed `mex what` keeps its own deadline.
+func TestSessionCommandReadsUseTheCommandBudget(t *testing.T) {
+	want := budget{1500 * time.Millisecond, 2 * time.Second, 2 * time.Second}
+	if commandBudget != want {
+		t.Fatalf("command budget = %+v, want %+v", commandBudget, want)
+	}
+	location := testLocation(t)
+	if err := PrepareHooks(location); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { commandBudget = want })
+	commandBudget.reader = time.Nanosecond
+	if _, err := FindSession(location.Hooks, "s"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("FindSession", err)
+	}
+	if _, err := CheckoutSessions(location.Hooks, "p", "/repo", 1); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("CheckoutSessions", err)
+	}
+	if _, err := ReadWhatForCommand(location.Hooks, "s", "p", "/repo"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatal("ReadWhatForCommand", err)
 	}
 }

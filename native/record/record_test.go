@@ -382,11 +382,16 @@ func TestDamagedHooksDatabaseIsSetAsideAndReplaced(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
-	defer cancel()
+	// Each open gets its own deadline. The lock is held throughout, so an open
+	// that waits for it fails however long that deadline is.
+	open := func(limit time.Duration) (*Hooks, error) {
+		ctx, cancel := context.WithTimeout(t.Context(), limit)
+		defer cancel()
+		return openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
+	}
 	// A whole, current store opens without waiting for the recovery lock:
 	// hooks started together used to queue on it and run out of time.
-	healthy, err := openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
+	healthy, err := open(5 * time.Second)
 	if err != nil {
 		unlockHooksOpen(lock)
 		t.Fatal("a healthy store waited for the recovery lock", err)
@@ -397,7 +402,7 @@ func TestDamagedHooksDatabaseIsSetAsideAndReplaced(t *testing.T) {
 		unlockHooksOpen(lock)
 		t.Fatal(err)
 	}
-	_, err = openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
+	_, err = open(time.Second)
 	unlockHooksOpen(lock)
 	if !errors.Is(err, ErrRecoveryBusy) || !errors.Is(err, context.DeadlineExceeded) || !Unavailable(err) {
 		t.Fatal("an active open lock did not fail open at the deadline", err)

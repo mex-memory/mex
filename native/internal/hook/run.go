@@ -386,7 +386,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	if paused, recognized := sessionControl(ev); recognized && state != unregistered {
 		observeAllowed = false
 		support, _ := profile.Capabilities().Support(contract.Prompt)
-		if !support.ConsumePrompt || !changeSessionPause(ev, recordDirectory, paused) {
+		if !support.ConsumePrompt || !changeSessionPause(ev, recordDirectory, paused, localrecord.OpenHooks) {
 			return profile.EmptyReply(nativeEvent)
 		}
 		line := "MEX is resumed for this session."

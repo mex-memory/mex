@@ -82,7 +82,7 @@ func CheckoutSessions(file, project, checkout string, limit int) ([]Session, err
 		return nil, err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), commandBudget.reader)
 	defer cancel()
 	version, err := schemaVersion(ctx, db)
 	if err != nil {
@@ -108,7 +108,8 @@ func CheckoutSessions(file, project, checkout string, limit int) ([]Session, err
 	return sessions, rows.Err()
 }
 
-// FindSession reads one session by id without creating storage.
+// FindSession reads one session by id, for the terminal session commands,
+// without creating storage.
 func FindSession(file, id string) (*Session, error) {
 	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
 		return nil, nil
@@ -118,7 +119,7 @@ func FindSession(file, id string) (*Session, error) {
 		return nil, err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), commandBudget.reader)
 	defer cancel()
 	var s Session
 	err = db.QueryRowContext(ctx, "SELECT session_id,agent,project_id,checkout,started_at,last_seen_at,paused FROM sessions WHERE session_id=?", id).

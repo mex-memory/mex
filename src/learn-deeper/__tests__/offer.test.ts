@@ -314,11 +314,14 @@ function skipValue(): string | undefined {
   finally { reader.close(); }
 }
 
+// One time for every request: a pull request whose time moves between its listing and its read counts as changed.
+const PULL_AT = new Date(Date.now() - 30 * 86_400_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+
 function githubReadFixture(url: string, init?: RequestInit,
   counts: { merged?: number; closed?: number } = { merged: 3, closed: 2 },
   ids?: number[], selected?: number[]): Response | undefined {
   if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
-  const at = new Date(Date.now() - 30 * 86_400_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+  const at = PULL_AT;
   const merged = counts.merged ?? 0, closed = counts.closed ?? 0;
   const numbers = ids ?? Array.from({ length: merged + closed }, (_, i) => i + 1);
   const people = selected ?? numbers;

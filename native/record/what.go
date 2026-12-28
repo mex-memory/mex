@@ -563,6 +563,15 @@ func plural(n int, one, many string) string {
 // entry titles, rule ids, file paths and the commands rules ask for, never
 // entry bodies or what the person typed.
 func ReadWhat(file, session, project, checkout string) (WhatSummary, error) {
+	return readWhat(file, session, project, checkout, ReaderOperationTimeout)
+}
+
+// ReadWhatForCommand is ReadWhat for the terminal `mex what`.
+func ReadWhatForCommand(file, session, project, checkout string) (WhatSummary, error) {
+	return readWhat(file, session, project, checkout, commandBudget.reader)
+}
+
+func readWhat(file, session, project, checkout string, timeout time.Duration) (WhatSummary, error) {
 	out := WhatSummary{Session: session, Items: []WhatItem{}, Events: []WhatEvent{}}
 	if _, err := os.Stat(file); os.IsNotExist(err) {
 		return out, nil
@@ -572,7 +581,7 @@ func ReadWhat(file, session, project, checkout string) (WhatSummary, error) {
 		return out, err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	version, err := schemaVersion(ctx, db)
 	if err != nil {

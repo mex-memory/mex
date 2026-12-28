@@ -6,13 +6,16 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- `mex check` no longer reports Python packages as missing when a project has a `requirements.txt` or `setup.py`. Packages listed under an npm or JavaScript heading are still checked (#207).
-- `mex check` no longer reports a version-shaped reference such as `release/2.1.0` or `python/3.11` as `MISSING_PATH` (#201).
-- `mex check` no longer reports alternation shorthand such as `tests/a|b|c.test.ts` as `MISSING_PATH` (#202).
+- `mex graph refresh` no longer fails with "Value is too large to be represented as a JavaScript number" on newer Node versions such as Node 26 (#320).
+- `mex pause`, `mex resume` and `mex what` wait up to two seconds for a busy session record, so they no longer fail on a loaded machine.
+- The 0.8 checker, `mex check --legacy`, has fewer false alarms:
+  - Python packages are no longer reported as missing when a project has a `requirements.txt` or `setup.py`. Packages listed under an npm or JavaScript heading are still checked (#207).
+  - Files inside git submodules are found when a doc mentions them by name or partial path (#330).
+  - Version-shaped references such as `release/2.1.0` or `python/3.11` are no longer reported as `MISSING_PATH` (#201). The same goes for alternation shorthand such as `tests/a|b|c.test.ts`, symbol references such as `src/auth/login.validateToken`, and folders that Git ignores (#202).
 
 ### Added
 
-- `mex check` compares Rust and Go dependency claims with `Cargo.toml` and `go.mod` (#326).
+- `mex check --legacy` compares Rust and Go dependency claims with `Cargo.toml` and `go.mod` (#326).
 - The exported `Claim` type has an optional `ecosystem` field, `"npm"` or `"python"`, on dependency and version claims.
 
 ## [0.9.0]

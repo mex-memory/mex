@@ -28,6 +28,8 @@ type fixture struct {
 	now      time.Time
 	resolve  Resolver
 	verdicts map[string]string
+	// lastEntry is the file time of the entry written last.
+	lastEntry time.Time
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -161,7 +163,13 @@ func (f *fixture) entry(s spec) {
 	if err := os.WriteFile(p, []byte(b.String()), 0o600); err != nil {
 		f.t.Fatal(err)
 	}
+	// Old enough for the entry caches to trust it, so two writes on one clock
+	// tick must not get the same time.
 	past := time.Now().Add(-5 * time.Second)
+	if !past.After(f.lastEntry) {
+		past = f.lastEntry.Add(time.Millisecond)
+	}
+	f.lastEntry = past
 	_ = os.Chtimes(p, past, past)
 }
 
