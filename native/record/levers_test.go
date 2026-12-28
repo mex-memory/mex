@@ -265,6 +265,60 @@ func lockFreeFor(t *testing.T, location Location, after, window time.Duration) (
 	}
 }
 
+// takesFreedLock runs write while other writers hold the lock except for one
+// short window, which write must catch. SQLite's own wait looks at about 128
+// and 178 ms, so the window sits between them.
+//
+// A control connection waits beside write the way a hook does. When it misses
+// the window too, the machine stalled and the round says nothing about write.
+// A busy machine can also stall write alone, so one miss runs the round again
+// and the second fails.
+func takesFreedLock(t *testing.T, location Location, write func() error) {
+	t.Helper()
+	db, err := openDatabaseWithBusyTimeout(location.Hooks, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := db.Conn(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	missed := 0
+	for range 10 {
+		wait := lockFreeFor(t, location, 140*time.Millisecond, 28*time.Millisecond)
+		control := make(chan error, 1)
+		go func() {
+			err := retryConn(context.Background(), conn, hookBudget.writerBusy, 0, func() error {
+				_, err := conn.ExecContext(context.Background(), "BEGIN IMMEDIATE")
+				return err
+			})
+			if err == nil {
+				_, err = conn.ExecContext(context.Background(), "ROLLBACK")
+			}
+			control <- err
+		}()
+		err := write()
+		controlErr := <-control
+		wait()
+		if err == nil {
+			return
+		}
+		if !Unavailable(err) || controlErr != nil && !Unavailable(controlErr) {
+			t.Fatalf("write: %v, control: %v", err, controlErr)
+		}
+		if controlErr == nil {
+			missed++
+		}
+		if missed == 2 {
+			t.Fatal("slept through a free lock twice", err)
+		}
+		t.Logf("missed the window (control: %v); running the round again", controlErr)
+	}
+	t.Fatal("the machine stalled in every round")
+}
+
 // hookWriter has the lock wait of a real hook call. Its open is not what is
 // being tested, so it uses the wide budget. Tests that check what gets stored
 // keep a wide deadline too: the work after the lock is taken late in the
@@ -289,12 +343,9 @@ func TestLeverUpdateTakesTheLockWhenItFreesUp(t *testing.T) {
 	h := hookWriter(t, location, testBudget)
 	for round := 0; round < 3; round++ {
 		value := fmt.Sprint("saved ", round)
-		wait := lockFreeFor(t, location, 150*time.Millisecond, 28*time.Millisecond)
-		err := h.UpdateLeverState("a", "s", "", time.Now(), false, false, func([]byte, *OutlineGuard) ([]byte, error) { return []byte(value), nil })
-		wait()
-		if err != nil {
-			t.Fatalf("round %d: %v", round, err)
-		}
+		takesFreedLock(t, location, func() error {
+			return h.UpdateLeverState("a", "s", "", time.Now(), false, false, func([]byte, *OutlineGuard) ([]byte, error) { return []byte(value), nil })
+		})
 		if data, err := h.LeverState("a", "s", ""); err != nil || string(data) != value {
 			t.Fatal("lever state not stored", string(data), err)
 		}

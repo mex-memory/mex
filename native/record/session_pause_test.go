@@ -48,12 +48,9 @@ func TestSessionPauseTakesTheLockWhenItFreesUp(t *testing.T) {
 	for round, paused := range []bool{true, false, true} {
 		s := Session{SessionID: "s", Agent: "claude-code", ProjectID: "p", Checkout: "/repo", Paused: paused}
 		mirrored := !paused
-		wait := lockFreeFor(t, location, 150*time.Millisecond, 28*time.Millisecond)
-		err := h.SetSessionPaused(s, func(value bool) error { mirrored = value; return nil })
-		wait()
-		if err != nil {
-			t.Fatalf("round %d: %v", round, err)
-		}
+		takesFreedLock(t, location, func() error {
+			return h.SetSessionPaused(s, func(value bool) error { mirrored = value; return nil })
+		})
 		stored, err := h.Session("s")
 		if err != nil || stored == nil || stored.Paused != paused || mirrored != paused {
 			t.Fatalf("round %d: %+v mirrored=%t err=%v", round, stored, mirrored, err)
