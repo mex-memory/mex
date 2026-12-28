@@ -96,14 +96,14 @@ func sessionControl(ev contract.Event) (paused bool, recognized bool) {
 	return false, false
 }
 
-func changeSessionPause(ev contract.Event, directory string, paused bool, exact ...bool) bool {
+func changeSessionPause(ev contract.Event, directory string, paused bool, open func(place.Location) (*localrecord.Hooks, error), exact ...bool) bool {
 	file := pausePath(directory, ev.Agent, ev.SessionID)
 	for _, path := range []string{filepath.Join(directory, "hooks.db"), filepath.Join(directory, "hooks.db-wal"), filepath.Join(directory, "hooks.db-shm")} {
 		if !safeTelemetryFile(path) {
 			return false
 		}
 	}
-	hooks, err := localrecord.OpenHooks(place.Location{Directory: directory, Hooks: filepath.Join(directory, "hooks.db")})
+	hooks, err := open(place.Location{Directory: directory, Hooks: filepath.Join(directory, "hooks.db")})
 	if err != nil {
 		return false
 	}

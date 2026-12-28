@@ -297,6 +297,16 @@ func PrepareHooks(location Location) error {
 	return h.Close()
 }
 
+// commandBudget is for a command a person runs, such as `mex pause`. No agent
+// call waits on it, so a busy machine gets seconds before it fails.
+var commandBudget = budget{1500 * time.Millisecond, 2 * time.Second, 2 * time.Second}
+
+// OpenHooksForCommand opens hooks.db for a command a person runs. Live hooks
+// use OpenHooks, whose budget keeps an agent's tool call fast.
+func OpenHooksForCommand(location Location) (*Hooks, error) {
+	return openHooks(location, commandBudget)
+}
+
 // OpenHooksUnhurried opens hooks.db for MEX's own runs, which nothing waits
 // on, with the generous budget PrepareHooks uses. The first open of a record
 // creates the schema, and on a busy machine that alone can outlast a hook's

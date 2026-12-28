@@ -7,6 +7,7 @@ All notable changes to this project will be documented in this file.
 ### Fixed
 
 - `mex graph refresh` no longer fails with "Value is too large to be represented as a JavaScript number" on newer Node versions such as Node 26 (#320).
+- `mex pause`, `mex resume` and `mex what` wait up to two seconds for a busy session record, so they no longer fail on a loaded machine.
 - The 0.8 checker, `mex check --legacy`, has fewer false alarms:
   - Python packages are no longer reported as missing when a project has a `requirements.txt` or `setup.py`. Packages listed under an npm or JavaScript heading are still checked (#207).
   - Files inside git submodules are found when a doc mentions them by name or partial path (#330).

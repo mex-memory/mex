@@ -2,6 +2,7 @@ package hook
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -148,6 +149,43 @@ func TestTerminalPauseThatCannotBeSavedChangesNothing(t *testing.T) {
 	write(t, filepath.Join(h.recordDirectory(), "hook-paused"), "not a directory")
 	res, code := terminalPause(t, env, root, "", true)
 	if res.OK || code != 1 || res.Changed || !strings.Contains(res.Message, "Nothing changed") || recordedPause(t, h, "s") {
+		t.Fatalf("%+v", res)
+	}
+}
+
+// A person's pause waits out a store that other writers keep busy for longer
+// than a hook may wait. The typed pause runs inside a hook and still gives up.
+func TestTerminalPauseOutwaitsABusyStore(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root := repo(t, t.TempDir())
+	register(t, h, root, projectID, "on", "")
+	prepareStore(t, h)
+	h.beat("claude-code", "s", root, true, time.Now())
+	db, err := sql.Open("sqlite", filepath.Join(h.recordDirectory(), "hooks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	payload, _ := json.Marshal(map[string]string{"session_id": "s", "cwd": root, "prompt": "mex pause"})
+	run(t, []string{"claude-code", "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
+	if recordedPause(t, h, "s") || sessionPaused(h.recordDirectory(), "claude-code", "s") {
+		t.Fatal("a typed pause was saved while the store was locked")
+	}
+	released := make(chan error, 1)
+	go func() {
+		time.Sleep(2 * localrecord.WriterBusyTimeoutMS * time.Millisecond)
+		_, err := db.Exec("COMMIT")
+		released <- err
+	}()
+	res, _ := terminalPause(t, env, root, "", true)
+	if err := <-released; err != nil {
+		t.Fatal(err)
+	}
+	if !res.OK || !res.Changed || !recordedPause(t, h, "s") {
 		t.Fatalf("%+v", res)
 	}
 }
