@@ -119,6 +119,9 @@ func TestRecentlyChangedCode(t *testing.T) {
 	}
 	_, err = db.Exec("UPDATE paths SET mtime_ns=? WHERE path='src/old.ts'", strconv.FormatInt(now.Add(-time.Hour).UnixNano(), 10))
 	if err == nil {
+		_, err = db.Exec("UPDATE paths SET mtime_ns=? WHERE path='src/backdated.ts'", strconv.FormatInt(now.UnixNano(), 10))
+	}
+	if err == nil {
 		// An indexed directory with too many files is refused before stats.
 		_, err = db.Exec("WITH RECURSIVE n(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM n WHERE i<?) "+
 			"INSERT INTO paths SELECT 'many/'||i||'.ts', 'hash', 'ts', 0, 1, '0', NULL, 'file.ts' FROM n", index.MaxRecentCodeCandidates)
