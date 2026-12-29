@@ -1,12 +1,7 @@
 /**
- * #226 — a file that keeps groundings both at the root and under `mex:`.
- *
- * Setup produced this shape itself: population wrote root `grounds_to`, then
- * migration gave multi-entity files a `mex:` map without moving them. On a
- * setup-populated Hono scaffold `mex check` then skipped 4 of 24 groundings and
- * `wiki for-code` returned 11 of 24. These tests pin the four halves of the
- * fix: the union read, the consolidating write, the file-level Wiki attachment,
- * and a setup path that no longer produces the shape.
+ * Legacy scaffolds can have groundings both at the root and under mex (#226).
+ * Keep the union readable by drift checks and the upgrade preview, without
+ * assigning file-level evidence to the wrong section or changing a user's file.
  */
 
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -20,12 +15,10 @@ import { runDriftCheckWithGraphStatus } from "../src/drift/index.js";
 import { createGraphEngine } from "../src/graph/engine-impl.js";
 import { loadGroundingRuntime } from "../src/graph/runtime.js";
 import { serializeFingerprint } from "../src/graph/fingerprint.js";
-import { rebuildWikiIndex } from "../src/wiki/index/rebuild.js";
-import { knowledgeRecordsFor } from "../src/wiki/cli/for-code.js";
-import { migrateScaffold } from "../src/wiki/migration/migrate.js";
-import { validateScaffold } from "../src/wiki/validation/validate.js";
+import { runDriftCheck } from "../src/index.js";
+import { readLegacyScaffold } from "../src/upgrade/legacy-reader.js";
+import { convertLegacy } from "../src/upgrade/convert-legacy.js";
 import { parseWikiMarkdown } from "../src/wiki/markdown/codec.js";
-import { finalizeCodeRepoSetup } from "../src/setup/index.js";
 
 const roots: string[] = [];
 
@@ -155,7 +148,7 @@ describe("writeGroundings consolidates a mixed file (#226)", () => {
   });
 });
 
-describe("the Wiki attaches root groundings to the file-level entity only (#226)", () => {
+describe("the Markdown reader attaches root groundings to the file-level entity only (#226)", () => {
   const multi = (rootGroundings: readonly Grounding[]) =>
     "---\nname: architecture\n" + yamlList("grounds_to", rootGroundings) +
     `mex:\n  id: ${ARCH_ID}\n  type: architecture\n  status: promoted\n  revision: 1\n---\n\n# Architecture\n\nIntro.\n\n` +
@@ -197,56 +190,40 @@ describe("the Wiki attaches root groundings to the file-level entity only (#226)
   });
 });
 
-describe("wiki migrate folds root groundings into an adopted file-level entity (#226)", () => {
-  function scaffold(files: Record<string, string>): string {
-    const root = mkdtempSync(join(tmpdir(), "mex-226-migrate-"));
+describe("upgrade preview preserves mixed grounding evidence (#226)", () => {
+  function preview(text: string) {
+    const root = mkdtempSync(join(tmpdir(), "mex-226-upgrade-"));
     roots.push(root);
-    for (const [path, text] of Object.entries(files)) {
-      mkdirSync(join(root, path, ".."), { recursive: true });
-      writeFileSync(join(root, path), text);
-    }
-    return root;
+    mkdirSync(join(root, ".mex", "context"), { recursive: true });
+    const path = join(root, ".mex", "context", "architecture.md");
+    writeFileSync(path, text);
+    const snapshot = readLegacyScaffold(root);
+    const conversion = convertLegacy(snapshot, "2026-12-29");
+    expect(readFileSync(path, "utf8")).toBe(text);
+    expect(existsSync(join(root, ".mex", "wiki.db"))).toBe(false);
+    return { snapshot, conversion };
   }
 
-  it("moves them, leaves one store, validates clean of the shape, and a second run changes nothing", () => {
-    const root = scaffold({ "context/architecture.md": mixedDoc([A, B], null) });
-    expect(validateScaffold({ scaffoldRoot: root }).diagnostics.map((entry) => entry.code)).toContain("GROUNDING_MIXED_SHAPE");
-
-    const report = migrateScaffold({ scaffoldRoot: root });
-    expect(report.groundingsMoved).toBe(2);
-    expect(report.groundingsAmbiguous).toBe(0);
-    const after = readFileSync(join(root, "context", "architecture.md"), "utf-8");
-    expect(after).not.toMatch(/^grounds_to:/m);
-    expect((after.match(/grounds_to:/g) ?? []).length).toBe(1);
-    expect(extractGroundings(after)).toEqual([A, B]);
-    expect(after).toContain("# authored comment, kept byte for byte\n");
-    expect(validateScaffold({ scaffoldRoot: root }).diagnostics.map((entry) => entry.code)).not.toContain("GROUNDING_MIXED_SHAPE");
-
-    const again = migrateScaffold({ scaffoldRoot: root });
-    expect(again.groundingsMoved).toBe(0);
-    expect(readFileSync(join(root, "context", "architecture.md"), "utf-8")).toBe(after);
+  it("carries each distinct node once without rewriting either store", () => {
+    const { snapshot, conversion } = preview(mixedDoc([A, B], [A]));
+    expect(snapshot.complete).toBe(true);
+    expect(conversion.issues).toEqual([]);
+    expect(conversion.candidates).toHaveLength(1);
+    const checks = conversion.candidates[0]!.entry.mex.checks.filter(check => check.kind === "legacy-grounding");
+    expect(checks).toMatchObject([A, B].map(({ node, fingerprint, bodyHash }) => ({
+      target: { node }, saw: { fingerprint, bodyHash },
+    })));
   });
 
-  it("keeps a malformed root entry it could not move, rather than deleting it", () => {
-    const bad = { node: NODE_B, fingerprint: "not-a-fingerprint" };
-    const root = scaffold({ "context/architecture.md": mixedDoc([A, bad], null) });
-    const report = migrateScaffold({ scaffoldRoot: root });
-    expect(report.groundingsMoved).toBe(1);
-    expect(report.diagnostics.filter((entry) => entry.code === "AMBIGUOUS_MIGRATION")).toHaveLength(1);
-    const frontmatter = YAML.parse(readFileSync(join(root, "context", "architecture.md"), "utf-8").split("---\n")[1]!) as Record<string, unknown>;
-    expect(frontmatter["grounds_to"]).toEqual([bad]);
-    expect((frontmatter["mex"] as Record<string, unknown>)["grounds_to"]).toEqual([A]);
-  });
-
-  it("keeps a conflicting root entry and reports it", () => {
-    const stale = { ...A, bodyHash: "c".repeat(64) };
-    const root = scaffold({ "context/architecture.md": mixedDoc([stale, B], [A]) });
-    const report = migrateScaffold({ scaffoldRoot: root });
-    expect(report.groundingsMoved).toBe(1);
-    expect(report.diagnostics.filter((entry) => entry.code === "AMBIGUOUS_MIGRATION")).toHaveLength(1);
-    const frontmatter = YAML.parse(readFileSync(join(root, "context", "architecture.md"), "utf-8").split("---\n")[1]!) as Record<string, unknown>;
-    expect(frontmatter["grounds_to"]).toEqual([stale]);
-    expect((frontmatter["mex"] as Record<string, unknown>)["grounds_to"]).toEqual([A, B]);
+  it.each([
+    { name: "malformed", root: { ...B, fingerprint: "not-a-fingerprint" }, code: "LEGACY_INVALID_GROUNDING", severity: "error" },
+    { name: "conflicting", root: { ...A, bodyHash: "c".repeat(64) }, code: "GROUNDING_MIXED_SHAPE", severity: "warning" },
+  ])("blocks a partial conversion with a $name root entry", ({ root, code, severity }) => {
+    const { snapshot, conversion } = preview(mixedDoc([root], [A]));
+    expect(snapshot.complete).toBe(false);
+    expect(snapshot.diagnostics).toContainEqual({ path: ".mex/context/architecture.md", code, severity });
+    expect(conversion.candidates).toEqual([]);
+    expect(conversion.issues).toEqual([{ code: "INCOMPLETE_LEGACY_INPUT", path: ".mex" }]);
   });
 });
 
@@ -262,7 +239,7 @@ describe("check reports the split without a graph (#226)", () => {
       mixedDoc([{ ...A, bodyHash: "c".repeat(64) }], [A], CONV_ID).replace("name: architecture", "name: conventions"));
     writeFileSync(join(scaffoldRoot, "context", "stack.md"), mixedDoc([], [A], PATTERN_ID).replace("name: architecture", "name: stack"));
 
-    const report = await runDriftCheckWithGraphStatus({ projectRoot: root, scaffoldRoot, aiTools: [] }, { graphWarning: () => {} });
+    const report = await runDriftCheck({ projectRoot: root, scaffoldRoot, aiTools: [] }, { graphWarning: () => {} });
     const shape = report.issues.filter((issue) => issue.code === "GROUNDING_MIXED_SHAPE");
     expect(shape.map((issue) => [issue.file, issue.severity]).sort()).toEqual([
       [".mex/context/architecture.md", "info"],
@@ -333,13 +310,6 @@ const multiEntityDoc = (name: string, type: string, rootGroundings: readonly Gro
   (ids === null ? "" : `<!-- mex:entity\nid: ${ids[2]}\ntype: ${type === "architecture" ? "component" : type}\nstatus: promoted\nrevision: 1\n-->\n`) +
   `## Second\n\n${SECTION_PROSE}`;
 
-/** The survey on a fixture: what `check` and `wiki for-code` each see. */
-async function seen(p: Project, nodes: readonly string[]): Promise<{ forCode: string[] }> {
-  rebuildWikiIndex({ scaffoldRoot: p.scaffoldRoot, indexPath: join(p.scaffoldRoot, "wiki.db") });
-  const records = knowledgeRecordsFor(nodes, { scaffoldRoot: p.scaffoldRoot }, p.root);
-  return { forCode: records.map((record) => record.id).sort() };
-}
-
 describe("a setup-shaped scaffold against a real graph (#226)", () => {
   it("check reports drift on root groundings in mixed files, as the issue's compose()/errorHandler scenario", async () => {
     const p = project("mex-226-check-");
@@ -382,8 +352,8 @@ describe("a setup-shaped scaffold against a real graph (#226)", () => {
     ]);
   }, 60_000);
 
-  it("wiki for-code returns root groundings on the file-level entity, never on a section", async () => {
-    const p = project("mex-226-forcode-");
+  it("upgrade reads root groundings on the file-level entity, never on a section", async () => {
+    const p = project("mex-226-upgrade-sections-");
     await buildGraph(p.root);
     const compose = await groundingFor(p.config, "compose", true);
     writeFileSync(join(p.scaffoldRoot, "context", "architecture.md"),
@@ -393,35 +363,44 @@ describe("a setup-shaped scaffold against a real graph (#226)", () => {
       "---\nname: risks\n" + yamlList("grounds_to", [compose]) + "---\n\n# Risks\n\n" +
       `<!-- mex:entity\nid: ${ERRORS_ID}\ntype: risk\nstatus: promoted\nrevision: 1\n-->\n## One\n\n${SECTION_PROSE}`);
 
-    expect((await seen(p, [compose.node])).forCode).toEqual([ARCH_ID]);
+    const snapshot = readLegacyScaffold(p.root);
+    expect(snapshot.complete).toBe(true);
+    const owners = snapshot.documents.flatMap(doc => doc.parsed.entities)
+      .filter(({ entity }) => entity.groundsTo.some(link => link.node === compose.node));
+    expect(owners.map(({ entity }) => entity.id)).toEqual([ARCH_ID]);
+    const risks = snapshot.documents.find(doc => doc.path === ".mex/context/risks.md")!;
+    expect(risks.parsed.legacy.groundsTo).toEqual([compose]);
   }, 60_000);
 
-  it("setup finalization leaves no file with both stores, and every grounding reachable", async () => {
+  it("upgrade preserves both root-only links from a pre-migration scaffold", async () => {
     const p = project("mex-226-setup-");
     await buildGraph(p.root);
     const compose = await groundingFor(p.config, "compose", false);
     const errorHandler = await groundingFor(p.config, "errorHandler", false);
 
-    // What population writes on a fresh scaffold: root groundings, no `mex:` map
-    // yet, in files migration will split into a file-level entity plus sections.
+    // Distinct authored claims in pre-migration files. The converter deduplicates identical prose.
     const files = {
       architecture: join(p.scaffoldRoot, "context", "architecture.md"),
       conventions: join(p.scaffoldRoot, "context", "conventions.md"),
     };
-    writeFileSync(files.architecture, multiEntityDoc("architecture", "architecture", [compose], null));
-    writeFileSync(files.conventions, multiEntityDoc("conventions", "convention", [errorHandler], null));
+    writeFileSync(files.architecture, multiEntityDoc("architecture", "architecture", [compose], null)
+      .replace("Intro.", "compose rejects a second call to next()."));
+    writeFileSync(files.conventions, multiEntityDoc("conventions", "convention", [errorHandler], null)
+      .replace("Intro.", "errorHandler returns HTTP 500 for unknown errors."));
 
-    await finalizeCodeRepoSetup(p.root, p.scaffoldRoot);
-
-    for (const path of Object.values(files)) {
-      const text = readFileSync(path, "utf-8");
-      const frontmatter = YAML.parse(text.split("---\n")[1]!) as Record<string, unknown>;
-      expect(frontmatter["mex"]).toBeDefined();
-      expect(frontmatter["grounds_to"]).toBeUndefined();
-      expect(extractGroundings(text)).toHaveLength(1);
-    }
-    expect(existsSync(join(p.scaffoldRoot, "wiki.db"))).toBe(true);
-    const forCode = knowledgeRecordsFor([compose.node, errorHandler.node], { scaffoldRoot: p.scaffoldRoot }, p.root);
-    expect(forCode.map((record) => record.file).sort()).toEqual(["context/architecture.md", "context/conventions.md"]);
+    const before = Object.values(files).map(path => readFileSync(path, "utf8"));
+    const snapshot = readLegacyScaffold(p.root);
+    expect(snapshot.complete).toBe(true);
+    expect(snapshot.documents.flatMap(doc => doc.parsed.legacy.groundsTo)).toEqual([compose, errorHandler]);
+    const { candidates, issues } = convertLegacy(snapshot, "2026-12-29");
+    expect(issues).toEqual([]);
+    const links = new Set(candidates.flatMap(({ entry, source }) => entry.mex.checks.flatMap(check =>
+      check.kind === "legacy-grounding" ? [source.path + ":" + check.target.node] : [])));
+    expect(links).toEqual(new Set([
+      ".mex/context/architecture.md:" + compose.node,
+      ".mex/context/conventions.md:" + errorHandler.node,
+    ]));
+    expect(Object.values(files).map(path => readFileSync(path, "utf8"))).toEqual(before);
+    expect(existsSync(join(p.scaffoldRoot, "wiki.db"))).toBe(false);
   }, 90_000);
 });

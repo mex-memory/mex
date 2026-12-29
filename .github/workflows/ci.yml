@@ -388,13 +388,12 @@ jobs:
           node-version: 22.22.0
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
-      - name: Run the authoring contract and selected portability tests
+      - name: Run knowledge and delivery portability tests
         if: matrix.part == 'contract'
         run: >-
           npx vitest run --maxWorkers=1
-          test/team-inbox-spec-authoring-real.contract.test.ts
+          test/setup-cli-routing.test.ts
           src/knowledge/__tests__/hints.test.ts
-          src/team/activity/__tests__/repository.test.ts
           test/knowledge-cli.test.ts
           src/knowledge/__tests__/team.test.ts
           src/judge/__tests__/routing.test.ts
@@ -412,35 +411,19 @@ jobs:
           src/knowledge/__tests__/mutations.test.ts
           src/knowledge/__tests__/gates.test.ts
           src/upgrade
-          src/team/local-state/__tests__/team-local-state.test.ts
           src/team/artifacts/__tests__/filesystem.test.ts
           src/team/artifacts/__tests__/filesystem-identity.test.ts
           src/team/artifacts/__tests__/filesystem-publish-failure.test.ts
-          src/team/artifacts/__tests__/workflow-repositories.test.ts
-          src/team/identity/__tests__/member-repository.test.ts
-          src/team/activity/__tests__/legacy.test.ts
-          src/team/relay/cli/__tests__/local-preview.test.ts
-          src/team/workflow/__tests__/repository-team-workflow-port.test.ts
-          test/capabilities.test.ts
           test/telemetry.test.ts
           test/telemetry-context-schema.test.ts
           test/telemetry-project-context.test.ts
           test/telemetry-project-capture.test.ts
-          src/logging/__tests__/policy.test.ts
-          src/setup/__tests__/contact.test.ts
-          src/setup/__tests__/global-install.test.ts
-          src/setup/__tests__/global-install-process.test.ts
           src/controls/__tests__/controls.test.ts
           src/model-runner/__tests__/runner.test.ts
           src/model-runner/__tests__/budget-policy.test.ts
           src/model-runner/__tests__/budget-queue.test.ts
           src/model-runner/__tests__/budget-process.test.ts
-          src/setup/__tests__/headless-population.test.ts
           src/record/__tests__/background.test.ts
-          src/wiki/operations/__tests__/durability.test.ts
-          src/wiki/operations/__tests__/identity-precision.test.ts
-          src/wiki/operations/__tests__/integrity.test.ts
-          src/wiki/index/__tests__/maintenance.test.ts
           src/graph/__tests__/candidate-process.test.ts
           src/graph/__tests__/fingerprint-store-transactions.test.ts
           src/graph/__tests__/store-statements.test.ts
@@ -448,13 +431,6 @@ jobs:
           src/statechart/__tests__/contract.test.ts
           src/statechart/__tests__/repository.test.ts
           src/statechart/__tests__/checker.test.ts
-      - name: Run platform-sensitive setup end-to-end tests
-        if: matrix.part == 'contract'
-        # The full interruption matrix runs on Linux in `npm run test`; here only the
-        # cases that touch process launching, line endings and killing a process tree.
-        run: >-
-          npx vitest run --maxWorkers=1 test/setup-e2e-matrix.test.ts
-          -t "populates through the real launcher|fresh clone|second setup"
       - run: npm run build
         if: matrix.part == 'storage-package'
       - name: Check controls through the built CLI

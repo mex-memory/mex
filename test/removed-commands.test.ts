@@ -41,6 +41,7 @@ describe("removed command pointers", () => {
   });
 
   it.each([
+    ["wiki", "query", "release"],
     ["logging"],
     ["timeline", "--query", "release", "--limit", "10"],
     ["inbox", "contract", "--action", "draft.save"],
@@ -70,6 +71,13 @@ describe("removed command pointers", () => {
     expect(result.stderr.trim()).toBe(REMOVED_COMMANDS.watch);
   });
 
+  it.each(["apply", "reground", "migrate"])("never reports a successful wiki %s write to an agent", (action) => {
+    const result = run(["wiki", action, "--apply", "--json"], { CLAUDECODE: "1" });
+    expect(result.status).toBe(1);
+    expect(result.stdout).toBe("");
+    expect(result.stderr.trim()).toBe(REMOVED_COMMANDS.wiki);
+  });
+
   it.each(removed)("help %s prints its pointer", (name) => {
     const result = run(["help", name]);
     expect(result.error).toBeUndefined();
@@ -78,7 +86,7 @@ describe("removed command pointers", () => {
     expect(result.stderr).toBe(`${REMOVED_COMMANDS[name]}\n`);
   });
 
-  it.each([["--help"], ["setup", "--help"], ["graph", "--help"], ["wiki", "--help"], ["relay", "--help"]])(
+  it.each([["--help"], ["setup", "--help"], ["graph", "--help"]])(
     "omits removed names from %j", (...args) => {
       const result = run(args);
       expect(result.status).toBe(0);

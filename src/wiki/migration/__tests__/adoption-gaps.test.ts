@@ -1,20 +1,27 @@
-import { describe, it, expect } from "vitest";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { afterEach, describe, it, expect } from "vitest";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { findAdoptionGaps, wikiInUse } from "../adoption-gaps.js";
 import { inventoryScaffold } from "../inventory.js";
-import { migrateScaffold } from "../migrate.js";
-import { validateScaffold } from "../../validation/validate.js";
 
-const ADOPTED_ARCHITECTURE =
-  "---\nname: architecture\nmex:\n  id: mx_01K4FAM7W8N9R3T5Y6Q2ZBCHJD\n  type: architecture\n  status: promoted\n"
-  + "  revision: 1\n  title: architecture\n---\n\n# Architecture\n\nProse.\n";
+const roots: string[] = [];
+afterEach(() => {
+  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+});
+
+function adopted(name: string, type: string, id: string): string {
+  return `---\nname: ${name}\nmex:\n  id: ${id}\n  type: ${type}\n  status: promoted\n`
+    + `  revision: 1\n  title: ${name}\n---\n\n# ${name}\n\nProse.\n`;
+}
+
+const ADOPTED_ARCHITECTURE = adopted("architecture", "architecture", "mx_01K4FAM7W8N9R3T5Y6Q2ZBCHJD");
 
 const front = (name: string, keys = "") => `---\nname: ${name}\ndescription: "x"\n${keys}last_updated: 2026-09-21\n---\n\n`;
 
 function scaffoldOf(files: Record<string, string>): string {
   const root = mkdtempSync(join(tmpdir(), "mex-adoption-gaps-"));
+  roots.push(root);
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text, "utf8");
@@ -45,7 +52,7 @@ describe("knowledge files outside the Wiki (#227)", () => {
     expect(gapsOf(root)).toEqual([{
       file: "patterns/add-route.md",
       kind: "not-adopted",
-      message: "patterns/add-route.md is not in the Wiki: `mex wiki migrate` would adopt it as 1 entity (pattern).",
+      message: "patterns/add-route.md has no Wiki entry. Legacy classification found 1 entity (pattern).",
     }]);
   });
 
@@ -81,7 +88,7 @@ describe("knowledge files outside the Wiki (#227)", () => {
     expect(gapsOf(root)).toEqual([]);
   });
 
-  it("clears an adoptable file once migration runs, and keeps reporting the untyped one", () => {
+  it("ignores files that now carry entity metadata while still reporting untyped files", () => {
     const root = scaffoldOf({
       "context/architecture.md": ADOPTED_ARCHITECTURE,
       "context/stack.md": front("stack") + "# Stack\n\n## Core\n\n- TypeScript\n",
@@ -93,41 +100,31 @@ describe("knowledge files outside the Wiki (#227)", () => {
       ["context/stack.md", "not-adopted"],
       ["patterns/add-route.md", "not-adopted"],
     ]);
-    migrateScaffold({ scaffoldRoot: root });
+    writeFileSync(join(root, "context/stack.md"), adopted("stack", "architecture", "mx_01ARZ3NDEKTSV4RRFFQ69G5FAV"));
+    writeFileSync(join(root, "patterns/add-route.md"), adopted("add-route", "pattern", "mx_01ARZ3NDEKTSV4RRFFQ69G5FAW"));
     expect(gapsOf(root).map((gap) => [gap.file, gap.kind])).toEqual([["context/routing.md", "untyped"]]);
   });
 
-  it("clears an untyped file once its author declares a type and migration runs", () => {
+  it("distinguishes a declared type from an existing entity", () => {
     const root = scaffoldOf({
       "context/architecture.md": ADOPTED_ARCHITECTURE,
       "context/routing.md": front("routing", "type: component\n") + "# Routing\n\nProse.\n",
     });
     expect(gapsOf(root).map((gap) => gap.kind)).toEqual(["not-adopted"]);
-    migrateScaffold({ scaffoldRoot: root });
+    writeFileSync(join(root, "context/routing.md"), adopted("routing", "component", "mx_01ARZ3NDEKTSV4RRFFQ69G5FAV"));
     expect(gapsOf(root)).toEqual([]);
   });
 
-  it("surfaces through `wiki validate` as warnings with the migration remediation", () => {
+  it("reports the count and distinct types of the missing decision log entities", () => {
     const root = scaffoldOf({
       "context/architecture.md": ADOPTED_ARCHITECTURE,
-      "context/routing.md": front("routing") + "# Routing\n\nProse.\n",
-      "patterns/add-route.md": front("add-route") + "# Add a route\n\nSteps.\n",
+      "context/decisions.md": front("decisions") + "# Decisions\n\n## Log\n\n"
+        + "### First\n\n**Decision:** keep the original.\n\n### Second\n\n**Decision:** log retries.\n",
     });
-    const diagnostics = validateScaffold({ scaffoldRoot: root }).diagnostics
-      .filter((entry) => entry.code.startsWith("KNOWLEDGE_"));
-    expect(diagnostics).toEqual([
-      expect.objectContaining({
-        code: "KNOWLEDGE_UNTYPED",
-        severity: "warning",
-        file: "context/routing.md",
-        remediation: expect.stringContaining("root `type` key"),
-      }),
-      expect.objectContaining({
-        code: "KNOWLEDGE_NOT_ADOPTED",
-        severity: "warning",
-        file: "patterns/add-route.md",
-        remediation: expect.stringContaining("mex wiki migrate"),
-      }),
-    ]);
+    expect(gapsOf(root)).toEqual([{
+      file: "context/decisions.md",
+      kind: "not-adopted",
+      message: expect.stringContaining("3 entities (architecture, decision)"),
+    }]);
   });
 });

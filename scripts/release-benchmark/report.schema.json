@@ -164,38 +164,74 @@
         "notFound": { "$ref": "#/$defs/assetGroup" }
       }
     },
+    "machineFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "sourceFiles", "personalNotes", "input"],
+      "properties": {
+        "profile": { "enum": ["small", "medium", "large"] },
+        "sourceFiles": { "type": "integer", "minimum": 1 },
+        "personalNotes": { "type": "integer", "minimum": 1 },
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["graphBytes", "graphFiles"],
+          "properties": {
+            "graphBytes": { "$ref": "#/$defs/number" },
+            "graphFiles": { "$ref": "#/$defs/number" }
+          }
+        }
+      }
+    },
+    "legacyFixture": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["profile", "sourceFiles", "wikiEntities", "workstreams", "activityEvents", "input"],
+      "properties": {
+        "profile": { "enum": ["small", "medium", "large"] },
+        "sourceFiles": { "type": "integer", "minimum": 1 },
+        "wikiEntities": { "type": "integer", "minimum": 1 },
+        "workstreams": { "type": "integer", "minimum": 1 },
+        "inboxDrafts": { "const": 1 },
+        "inboxProposals": { "const": 1 },
+        "members": { "const": 2 },
+        "relayDrafts": { "const": 1 },
+        "relays": { "const": 1 },
+        "activityEvents": { "type": "integer", "minimum": 1 },
+        "input": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["graphBytes", "graphFiles", "wikiBytes", "wikiFiles"],
+          "properties": {
+            "graphBytes": { "$ref": "#/$defs/number" },
+            "graphFiles": { "$ref": "#/$defs/number" },
+            "wikiBytes": { "$ref": "#/$defs/number" },
+            "wikiFiles": { "$ref": "#/$defs/number" }
+          }
+        }
+      }
+    },
     "profile": {
+      "if": { "properties": { "fixture": { "$ref": "#/$defs/machineFixture" } } },
+      "then": {
+        "properties": {
+          "database": { "type": "object", "properties": { "wiki": { "type": "null" } } }
+        }
+      },
+      "else": {
+        "properties": {
+          "database": { "type": "object", "properties": { "wiki": { "$ref": "#/$defs/databaseMeasurement" } } }
+        }
+      },
       "type": "object",
       "additionalProperties": false,
       "required": ["fixture", "coldHubReadyMs", "idle", "apiLatencyMs", "maintenance", "browserHeap", "database"],
       "properties": {
         "fixture": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["profile", "sourceFiles", "wikiEntities", "workstreams", "activityEvents", "input"],
-          "properties": {
-            "profile": { "enum": ["small", "medium", "large"] },
-            "sourceFiles": { "type": "integer", "minimum": 1 },
-            "wikiEntities": { "type": "integer", "minimum": 1 },
-            "workstreams": { "type": "integer", "minimum": 1 },
-            "inboxDrafts": { "const": 1 },
-            "inboxProposals": { "const": 1 },
-            "members": { "const": 2 },
-            "relayDrafts": { "const": 1 },
-            "relays": { "const": 1 },
-            "activityEvents": { "type": "integer", "minimum": 1 },
-            "input": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["graphBytes", "graphFiles", "wikiBytes", "wikiFiles"],
-              "properties": {
-                "graphBytes": { "$ref": "#/$defs/number" },
-                "graphFiles": { "$ref": "#/$defs/number" },
-                "wikiBytes": { "$ref": "#/$defs/number" },
-                "wikiFiles": { "$ref": "#/$defs/number" }
-              }
-            }
-          }
+          "oneOf": [
+            { "$ref": "#/$defs/machineFixture" },
+            { "$ref": "#/$defs/legacyFixture" }
+          ]
         },
         "coldHubReadyMs": { "$ref": "#/$defs/summary10" },
         "idle": {
@@ -259,7 +295,7 @@
           "required": ["graph", "wiki"],
           "properties": {
             "graph": { "$ref": "#/$defs/databaseMeasurement" },
-            "wiki": { "$ref": "#/$defs/databaseMeasurement" }
+            "wiki": true
           }
         }
       }

@@ -3,17 +3,15 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const mocks = vi.hoisted(() => ({ hub: vi.fn(), entry: vi.fn(), capture: vi.fn(), repoStart: vi.fn() }));
+const mocks = vi.hoisted(() => ({ hub: vi.fn(), capture: vi.fn(), repoStart: vi.fn() }));
 vi.mock("../src/repo-start/command.js", () => ({ runRepoStart: mocks.repoStart }));
 vi.mock("../src/hub/machine/command.js", () => ({ runMachineHub: mocks.hub }));
-vi.mock("../src/setup/entry.js", () => ({ resolveDefaultEntry: mocks.entry, findSetupProjectRoot: () => "/project" }));
 vi.mock("../src/telemetry/index.js", async (original) => ({
   ...await original<typeof import("../src/telemetry/index.js")>(), captureEvent: mocks.capture, flush: async () => {},
 }));
 
 beforeEach(() => {
   vi.resetModules(); vi.clearAllMocks(); vi.stubEnv("MEX_TELEMETRY", "0");
-  mocks.entry.mockResolvedValue("setup");
   mocks.repoStart.mockResolvedValue({ exitCode: 0, place: "git" });
 });
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); process.exitCode = 0; });
@@ -46,7 +44,6 @@ describe("setup entry points", () => {
     await program.parseAsync([...args], { from: "user" });
     expect(mocks.hub).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(options));
     expect(mocks.capture).not.toHaveBeenCalled();
-    expect(mocks.entry).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -71,7 +68,6 @@ describe("setup entry points", () => {
     expect(mocks.repoStart).toHaveBeenCalledExactlyOnceWith({});
     expect(process.exitCode).toBe(1);
     expect(mocks.hub).not.toHaveBeenCalled();
-    expect(mocks.entry).not.toHaveBeenCalled();
   });
 
   describe("when an agent sets up MEX", () => {

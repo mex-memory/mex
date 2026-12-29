@@ -242,7 +242,7 @@ export const WIKI_DIAGNOSTICS = {
   GROUNDING_MIXED_SHAPE: {
     severity: "info",
     remediation:
-      "Any `mex ground` write or `mex wiki migrate` moves the root `grounds_to` under `mex.grounds_to`. A node grounded differently in both stays at the root until you keep one and delete the other.",
+      "Review conflicting links before consolidating the root `grounds_to` under `mex.grounds_to`. Keep one verified entry per node.",
   },
 
   // -- Operations ------------------------------------------------------------
@@ -357,12 +357,12 @@ export const WIKI_DIAGNOSTICS = {
   },
   KNOWLEDGE_NOT_ADOPTED: {
     severity: "warning",
-    remediation: "Run `mex wiki migrate` to adopt it; `mex wiki migrate --dry-run` shows the plan first.",
+    remediation: "Run `mex upgrade` to preview the import of legacy notes.",
   },
   KNOWLEDGE_UNTYPED: {
     severity: "warning",
     remediation:
-      "Declare what the file is with a root `type` key in its frontmatter, for example `type: component`, then run `mex wiki migrate`.",
+      "Declare what the file is with a root `type` key in its frontmatter, for example `type: component`, then run `mex upgrade`.",
   },
 
   // -- Query (#235) ------------------------------------------------------------

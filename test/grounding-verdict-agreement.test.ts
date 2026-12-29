@@ -1,36 +1,23 @@
-/**
- * `mex check` and the Wiki decide a code link's state with one function.
- *
- * Each case grounds a Wiki entity to real code, edits the code, rebuilds the
- * graph, and asks both paths: `check`'s verdict, carried on its finding, and
- * the Wiki's `resolveGrounding` through the Wiki's own graph adapter. They
- * must name the same verdict, and it must be the right one.
- */
+/** Compare the public drift API with direct graph resolution on real edits.
+ * Reading either verdict must leave the historical Markdown baseline intact. */
 import { currentGraphPath } from "../src/graph/storage.js";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stripVTControlCharacters } from "node:util";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import type { MexConfig } from "../src/types.js";
-import { runDriftCheckWithGraphStatus } from "../src/drift/index.js";
+import { runDriftCheck } from "../src/index.js";
 import { openGraphDatabase } from "../src/graph/db/database.js";
 import { createGraphEngine } from "../src/graph/engine-impl.js";
 import { FingerprintStore } from "../src/graph/fingerprint-store.js";
 import { serializeFingerprint } from "../src/graph/fingerprint.js";
 import { MinHashReconciler } from "../src/graph/reconcile-engine.js";
-import { loadGroundingRuntime, refreshGroundingBaselines } from "../src/graph/runtime.js";
-import { writeGroundings } from "../src/markdown.js";
-import { runSync } from "../src/sync/index.js";
+import { captureGroundingBaselines, loadGroundingRuntime, previewGroundingBaseline, refreshGroundingBaselines } from "../src/graph/runtime.js";
+import { extractGroundings, writeGroundings } from "../src/markdown.js";
 import { createGroundingGraph } from "../src/wiki/grounding/adapter.js";
 import { resolveGrounding } from "../src/wiki/grounding/resolve.js";
 import { groundingVerdict, type GroundingVerdict } from "../src/wiki/grounding/verdict.js";
 import { parseWikiMarkdown } from "../src/wiki/markdown/codec.js";
-import { wikiGroundingStatus } from "../src/wiki/service/read.js";
-import { wikiRebuildIndex } from "../src/wiki/service/write.js";
-import { wikiRegroundEntity } from "../src/wiki/service/reground.js";
-
-vi.mock("../src/cli-tools.js", () => ({ isCliAvailable: () => true }));
 
 const roots: string[] = [];
 afterEach(() => {
@@ -126,7 +113,7 @@ async function build(root: string): Promise<void> {
   engine.close();
 }
 
-/** Ground the entity to `calculateOrderTotal` and record its baseline, as `mex sync` does. */
+/** Ground the entity to `calculateOrderTotal` and record its baseline. */
 async function ground(fx: Fixture, symbol = "calculateOrderTotal"): Promise<void> {
   const runtime = await loadGroundingRuntime(fx.config);
   try {
@@ -144,7 +131,7 @@ async function ground(fx: Fixture, symbol = "calculateOrderTotal"): Promise<void
 
 /** The verdict `check` reports for the entity's one link, with the entity it names. */
 async function checkVerdict(fx: Fixture): Promise<{ verdict: GroundingVerdict | "silent"; entity?: string }> {
-  const report = await runDriftCheckWithGraphStatus(fx.config, { graphWarning: () => {} });
+  const report = await runDriftCheck(fx.config, { graphWarning: () => {} });
   const found = report.issues.filter((issue) => issue.code.startsWith("GROUNDING_"));
   const withVerdict = found.find((issue) => issue.verdict !== undefined);
   return withVerdict === undefined
@@ -152,11 +139,7 @@ async function checkVerdict(fx: Fixture): Promise<{ verdict: GroundingVerdict | 
     : { verdict: withVerdict.verdict!, ...(withVerdict.entity ? { entity: withVerdict.entity.id } : {}) };
 }
 
-/**
- * The verdict the Wiki reaches for the same link, from the Wiki's own adapter,
- * and the health `wiki rebuild-index` stores for the entity from it.
- */
-function wikiVerdict(fx: Fixture): { verdict: GroundingVerdict; stored: string | null } {
+function graphVerdict(fx: Fixture) {
   const parsed = parseWikiMarkdown({ path: "context/orders.md", text: readFileSync(fx.scaffold, "utf-8") });
   const entity = parsed.entities[0]!.entity;
   const dbPath = currentGraphPath(fx.root);
@@ -164,18 +147,15 @@ function wikiVerdict(fx: Fixture): { verdict: GroundingVerdict; stored: string |
   const engine = createGraphEngine({ rootDir: fx.root });
   try {
     const graph = createGroundingGraph(engine, new MinHashReconciler(new FingerprintStore(db)), db, { projectRoot: fx.root });
-    const verdict = groundingVerdict(resolveGrounding(entity.groundsTo[0]!, graph, { fact: `${entity.title}\n\n${entity.body}` })).verdict;
-    const scaffoldRoot = join(fx.root, ".mex");
-    wikiRebuildIndex({ scaffoldRoot, graph });
-    const status = wikiGroundingStatus({ scaffoldRoot, id: ENTITY_ID });
-    return { verdict, stored: status.data.entities[0]?.health ?? null };
+    const resolution = resolveGrounding(entity.groundsTo[0]!, graph, { fact: `${entity.title}\n\n${entity.body}` });
+    return { ...groundingVerdict(resolution), health: resolution.health };
   } finally {
     engine.close();
     db.close();
   }
 }
 
-describe("check and the Wiki share one code-link verdict", () => {
+describe("the public drift API and graph resolver agree on code links", () => {
   it.each(EDITS)("$name: both say $expected", async ({ edit, expected }) => {
     const fx = fixture();
     await build(fx.root);
@@ -183,15 +163,16 @@ describe("check and the Wiki share one code-link verdict", () => {
     writeFileSync(fx.source, edit(SOURCE));
     await build(fx.root);
 
+    const before = readFileSync(fx.scaffold, "utf8");
     const check = await checkVerdict(fx);
-    const { verdict: wiki, stored } = wikiVerdict(fx);
-    expect(wiki).toBe(expected);
-    // The index stores the Wiki's coarser health, derived from the same verdict.
+    const graph = graphVerdict(fx);
+    expect(graph.verdict).toBe(expected);
+    // Reconciliation can verify a moved or nearby change as still healthy.
     const health: Record<string, string> = { "changed-nearby": "fresh", moved: "fresh" };
-    expect(stored).toBe(health[wiki] ?? wiki);
-    // `check` stays silent only for a link that needs nothing at all.
-    expect(check.verdict === "silent" ? "fresh" : check.verdict).toBe(wiki);
+    expect(graph.health).toBe(health[expected] ?? expected);
+    expect(check.verdict === "silent" ? "fresh" : check.verdict).toBe(expected);
     if (check.verdict !== "silent") expect(check.entity).toBe(ENTITY_ID);
+    expect(readFileSync(fx.scaffold, "utf8")).toBe(before);
   }, 60_000);
 
   it("h018: both flag QUERY added to the complete CORS default list", async () => {
@@ -205,26 +186,23 @@ describe("check and the Wiki share one code-link verdict", () => {
     writeFileSync(fx.source, before.replace("    'PATCH',", "    'PATCH',\n    'QUERY',"));
     await build(fx.root);
     expect((await checkVerdict(fx)).verdict).toBe("changed");
-    expect(wikiVerdict(fx)).toEqual({ verdict: "changed", stored: "changed" });
+    expect(graphVerdict(fx)).toMatchObject({ verdict: "changed", health: "changed" });
   }, 60_000);
 
 });
 
-/** Run `fn` with the Wiki's graph adapter over the fixture's graph. */
-function withWikiGraph<T>(fx: Fixture, fn: (graph: ReturnType<typeof createGroundingGraph>) => T): T {
-  const dbPath = currentGraphPath(fx.root);
-  const db = openGraphDatabase(dbPath, { readOnly: true, immutable: true });
-  const engine = createGraphEngine({ rootDir: fx.root });
+async function preview(fx: Fixture) {
+  const runtime = await loadGroundingRuntime(fx.config);
   try {
-    return fn(createGroundingGraph(engine, new MinHashReconciler(new FingerprintStore(db)), db, { projectRoot: fx.root }));
+    const [link] = extractGroundings(readFileSync(fx.scaffold, "utf8"));
+    return previewGroundingBaseline(fx.config, ".mex/context/orders.md", link!.node, runtime!);
   } finally {
-    engine.close();
-    db.close();
+    runtime!.close();
   }
 }
 
-describe("wiki reground re-records a reviewed entity", () => {
-  it("re-records a changed link, after which check is clean", async () => {
+describe("reviewing a legacy grounding against the graph", () => {
+  it("keeps a changed link flagged through preview until its new baseline is accepted", async () => {
     const fx = fixture();
     await build(fx.root);
     await ground(fx);
@@ -232,128 +210,57 @@ describe("wiki reground re-records a reviewed entity", () => {
     await build(fx.root);
     expect((await checkVerdict(fx)).verdict).toBe("changed");
 
-    const scaffoldRoot = join(fx.root, ".mex");
-    const planned = withWikiGraph(fx, (graph) => wikiRegroundEntity(ENTITY_ID, { scaffoldRoot, graph }));
-    expect(planned.data.apply?.applied).toBe(false);
+    const before = readFileSync(fx.scaffold, "utf8");
+    const review = await preview(fx);
+    expect(review?.newBody).toContain("subtotal * 0.21");
+    expect(readFileSync(fx.scaffold, "utf8")).toBe(before);
     expect((await checkVerdict(fx)).verdict).toBe("changed");
 
-    const applied = withWikiGraph(fx, (graph) => wikiRegroundEntity(ENTITY_ID, { scaffoldRoot, graph, apply: true }));
-    expect(applied.data.links).toMatchObject([{ verdict: "changed" }]);
-    expect(applied.diagnostics).toEqual([]);
-    expect(applied.data.apply?.applied).toBe(true);
+    // A reviewed edit must be previewed again before its new evidence can be accepted.
+    writeFileSync(fx.scaffold, before.replace("subtotal * 0.18", "subtotal * 0.21"));
+    const revised = await preview(fx);
+    expect(revised!.acceptance.contentHash).not.toBe(review!.acceptance.contentHash);
+    const result = await captureGroundingBaselines(fx.config, { acceptedGroundings: [revised!.acceptance] });
+    expect(result).toEqual({ captured: 1, skipped: 0 });
     expect((await checkVerdict(fx)).verdict).toBe("silent");
   }, 60_000);
 
-  it("follows a rename to the new node", async () => {
+  it("identifies the new node after a rename and verifies the updated link", async () => {
     const fx = fixture();
     await build(fx.root);
     await ground(fx);
+    const [old] = extractGroundings(readFileSync(fx.scaffold, "utf8"));
     writeFileSync(fx.source, SOURCE.replace("calculateOrderTotal", "computeOrderTotal"));
     await build(fx.root);
 
-    const scaffoldRoot = join(fx.root, ".mex");
-    const applied = withWikiGraph(fx, (graph) => wikiRegroundEntity(ENTITY_ID, { scaffoldRoot, graph, apply: true }));
-    expect(applied.data.links[0]!.verdict).toBe("moved");
-    expect(applied.data.links[0]!.recordedNode).not.toBe(applied.data.links[0]!.node);
-    expect(readFileSync(fx.scaffold, "utf-8")).toContain(applied.data.links[0]!.recordedNode!);
-    expect((await checkVerdict(fx)).verdict).toBe("silent");
-  }, 60_000);
-
-  it("refuses a missing link and writes nothing", async () => {
-    const fx = fixture();
-    await build(fx.root);
-    await ground(fx);
-    writeFileSync(fx.source, SOURCE.slice(SOURCE.indexOf("export function formatReceipt")));
-    await build(fx.root);
-    const before = readFileSync(fx.scaffold, "utf-8");
-
-    const scaffoldRoot = join(fx.root, ".mex");
-    const refused = withWikiGraph(fx, (graph) => wikiRegroundEntity(ENTITY_ID, { scaffoldRoot, graph, apply: true }));
-    expect(refused.data.apply).toBeNull();
-    expect(refused.data.links).toMatchObject([{ verdict: "missing" }]);
-    expect(readFileSync(fx.scaffold, "utf-8")).toBe(before);
-  }, 60_000);
-});
-
-describe("mex sync reviews flagged Wiki entities in the same session", () => {
-  async function syncWith(fx: Fixture, agent: (brief: string) => boolean, rebuild?: () => Promise<{ entityCount: number }>) {
-    const lines: string[] = [];
-    const briefs: string[] = [];
-    const answers = ["1", "n", "n", "n"];
-    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => { lines.push(args.join(" ")); });
-    vi.spyOn(console, "error").mockImplementation((...args: unknown[]) => { lines.push(args.join(" ")); });
+    const moved = graphVerdict(fx);
+    expect(moved.verdict).toBe("moved");
+    expect(moved.resolvedNode).not.toBe(old!.node);
+    // Bind the reviewed claim to the new node and its exact current body.
+    // A fingerprint alone can inherit the pre-rename baseline from the cache.
+    const runtime = await loadGroundingRuntime(fx.config);
     try {
-      await runSync(fx.config, {}, {
-        ask: async () => answers.shift() ?? "n",
-        runAgent: (_tool, brief) => {
-          briefs.push(brief);
-          return agent(brief);
-        },
-        reviewGrounding: false,
-        ...(rebuild === undefined ? {} : { rebuildWikiIndex: rebuild }),
-      });
+      const node = runtime!.graph.getNode(moved.resolvedNode!)!;
+      expect(node.name).toBe("computeOrderTotal");
+      const fingerprint = serializeFingerprint(runtime!.reconciler.getFingerprint(node.id)!);
+      const reviewed = readFileSync(fx.scaffold, "utf8").replace("calculateOrderTotal", "computeOrderTotal");
+      writeFileSync(fx.scaffold, writeGroundings(reviewed, [{ node: node.id, fingerprint, bodyHash: node.bodyHash! }]));
     } finally {
-      vi.restoreAllMocks();
+      runtime!.close();
     }
-    return { lines: lines.map((line) => stripVTControlCharacters(line)), briefs };
-  }
-
-  afterEach(() => {
-    process.exitCode = undefined;
-  });
-
-  it("hands the entity to the agent, which re-records it; the index is rebuilt and check is clean", async () => {
-    const fx = fixture();
-    await build(fx.root);
-    await ground(fx);
-    writeFileSync(fx.source, SOURCE.replace("subtotal * 0.18", "subtotal * 0.21"));
-    await build(fx.root);
-
-    // A deterministic agent answering "changed": it fixes the fact, then re-records.
-    const { lines, briefs } = await syncWith(fx, () => {
-      writeFileSync(fx.scaffold, readFileSync(fx.scaffold, "utf-8").replace("0.18`.", "0.21`."));
-      const done = withWikiGraph(fx, (graph) => wikiRegroundEntity(ENTITY_ID, { scaffoldRoot: join(fx.root, ".mex"), graph, apply: true }));
-      return done.data.apply?.applied === true;
-    });
-
-    expect(briefs).toHaveLength(1);
-    expect(briefs[0]).toContain("WIKI ENTITY REVIEW");
-    expect(briefs[0]).toContain(`${ENTITY_ID} "Order totals"`);
-    expect(briefs[0]).toContain("mex wiki reground <entity-id> --apply");
-    expect(briefs[0]).toContain("UNSURE: change nothing");
-    expect(lines.some((line) => line.startsWith("Rebuilt the Wiki index (1 entities)"))).toBe(true);
-    expect(lines).toContain("Wiki entities reviewed: 1 cleared, 0 still flagged.");
+    expect(extractGroundings(readFileSync(fx.scaffold, "utf8"))[0]!.node).toBe(moved.resolvedNode);
     expect((await checkVerdict(fx)).verdict).toBe("silent");
-    expect(wikiGroundingStatus({ scaffoldRoot: join(fx.root, ".mex"), id: ENTITY_ID }).data.entities[0]?.health).toBe("fresh");
-  }, 90_000);
+  }, 60_000);
 
-  it("names a missing link the agent could not re-record as still flagged", async () => {
+  it("refuses to preview a missing link and writes nothing", async () => {
     const fx = fixture();
     await build(fx.root);
     await ground(fx);
     writeFileSync(fx.source, SOURCE.slice(SOURCE.indexOf("export function formatReceipt")));
     await build(fx.root);
-
-    // "Unsure": the agent changes nothing.
-    const { lines, briefs } = await syncWith(fx, () => true);
-    expect(briefs[0]).toContain("GROUNDING_GONE (missing)");
-    expect(briefs[0]).toContain("refuses them");
-    expect(lines).toContain("Wiki entities reviewed: 0 cleared, 1 still flagged.");
-    expect(lines).toContain(`  still flagged, not cleared: ${ENTITY_ID} "Order totals" — missing`);
-  }, 90_000);
-
-  it("stops loudly when the Wiki index rebuild fails", async () => {
-    const fx = fixture();
-    await build(fx.root);
-    await ground(fx);
-    writeFileSync(fx.source, SOURCE.replace("subtotal * 0.18", "subtotal * 0.21"));
-    await build(fx.root);
-
-    const { lines } = await syncWith(fx, () => true, async () => {
-      throw new Error("disk full");
-    });
-    expect(lines).toContain("✗ Wiki index rebuild failed: disk full");
-    expect(process.exitCode).toBe(1);
-    expect(lines.some((line) => line.startsWith("Drift score:"))).toBe(false);
-  }, 90_000);
+    const before = readFileSync(fx.scaffold, "utf8");
+    expect(await preview(fx)).toBeNull();
+    expect((await checkVerdict(fx)).verdict).toBe("missing");
+    expect(readFileSync(fx.scaffold, "utf8")).toBe(before);
+  }, 60_000);
 });

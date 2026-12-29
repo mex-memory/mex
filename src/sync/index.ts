@@ -7,7 +7,6 @@ import { AI_TOOLS } from "../types.js";
 import { runDriftCheck } from "../drift/index.js";
 import { isCliAvailable } from "../cli-tools.js";
 import { buildSyncBrief, buildCombinedBrief, flaggedWikiEntities, type FlaggedEntity } from "./brief-builder.js";
-import { rebuildWikiIndexAfterSync } from "./wiki-index.js";
 import { findScaffoldFiles } from "../drift/index.js";
 import { captureGroundingBaselines, groundingReviewNodeIds, loadGroundingRuntime, persistMovedGroundings, previewGroundingBaseline, type MovedByNeighborsNotice } from "../graph/runtime.js";
 import { wikiGroundingDocumentReader } from "../wiki/grounding/document-reader.js";
@@ -44,7 +43,7 @@ export function runToolInteractive(
   // Long sync briefs exceed Windows .cmd limits even when correctly escaped.
   // Reuse setup's private file transport; keep small existing invocations intact.
   const session = Buffer.byteLength(brief, "utf8") > 1_024 ? createAgentPromptSession(brief, cwd) : null;
-  const invocation = buildAgentCommand(tool, session?.instruction ?? brief, "interactive")!;
+  const invocation = buildAgentCommand(tool, session?.instruction ?? brief)!;
   // cross-spawn resolves Windows `.cmd`/`.bat` wrappers (npm installs `claude`
   // as `claude.cmd`) and escapes args correctly — plain spawnSync throws ENOENT
   // on Windows, and `shell: true` mangles the multi-line prompt (issue #85).
@@ -116,8 +115,6 @@ interface SyncDependencies {
   ask?: (question: string) => Promise<string>;
   runAgent?: typeof runToolInteractive;
   reviewGrounding?: boolean;
-  /** Rebuilds the Wiki index after a session that reviewed Wiki entities. */
-  rebuildWikiIndex?: (config: MexConfig) => Promise<{ entityCount: number }>;
 }
 
 /** Findings `sync` reports but never hands to an AI session. */
@@ -319,21 +316,7 @@ export async function runSync(
       }
     }
 
-    // The session may have re-recorded or rewritten Wiki entities. Rebuild the
-    // index so `wiki query`, `wiki for-code` and the Hub show it; a rebuild that
-    // fails stops sync loudly rather than leave the index silently behind.
     const reviewed = flaggedWikiEntities(targets);
-    if (ok && reviewed.length > 0) {
-      try {
-        const rebuilt = await (dependencies.rebuildWikiIndex ?? rebuildWikiIndexAfterSync)(config);
-        console.log(chalk.dim(`Rebuilt the Wiki index (${rebuilt.entityCount} entities).`));
-      } catch (error) {
-        console.error(chalk.red(`✗ Wiki index rebuild failed: ${error instanceof Error ? error.message : String(error)}`));
-        process.exitCode = 1;
-        return;
-      }
-    }
-
     // Step 4: Verify
     const postReport = await runDriftCheck(config);
     reportStillFlagged(reviewed, postReport.issues);

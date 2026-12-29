@@ -2,7 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, symlinkSync, utimesSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
-import { cleanupStaleSetupPrompts, createAgentPromptSession } from "../../agent-prompt.js";
+import { cleanupStaleSetupPrompts, createAgentPromptSession } from "../agent-prompt.js";
 
 const roots: string[] = [];
 afterEach(() => {

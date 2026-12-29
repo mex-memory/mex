@@ -1,7 +1,7 @@
 import type { DriftIssue, ScaffoldFrontmatter } from "../../types.js";
 import { groundingShape } from "../../markdown.js";
 
-const FIX = "Any `mex ground` write or `mex wiki migrate` consolidates it under `mex.grounds_to`.";
+const FIX = "Review both sets of links and keep one entry per node under `mex.grounds_to`.";
 
 /**
  * Report a file that keeps groundings both at the root and under `mex:` (#226).

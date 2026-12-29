@@ -16,8 +16,6 @@ import {
 } from "../classify.js";
 import { parseWikiMarkdown } from "../../markdown/codec.js";
 import { parseDocument } from "../../markdown/parse.js";
-import { applyOperation } from "../../operations/apply.js";
-import { readFileSync } from "node:fs";
 
 const CORPUS = resolve(__dirname, "..", "..", "..", "..", "test", "fixtures", "wiki-migration", "tier1");
 
@@ -173,7 +171,7 @@ describe("classification over the corpus", () => {
       kind: "untyped",
       reason: expect.stringContaining("Declare the type in the file's frontmatter"),
     }]);
-    expect(result.abstentions[0]?.reason).toContain("mex wiki migrate");
+    expect(result.abstentions[0]?.reason).toContain("mex upgrade");
     expect(roleFor(path)).toBeNull();
   });
 
@@ -308,24 +306,7 @@ describe("section extents", () => {
   });
 });
 
-describe("why the adoption order is what it is", () => {
-  /**
-   * The order is a correctness property, and this is the test that provokes it.
-   *
-   * Pinning `orderForAdoption`'s output is a regression detector; it does not
-   * assert the *reason*. What follows adopts a parent and then its child
-   * through the real pipeline and asserts P5 refuses the second — and then
-   * adopts them in the other order and asserts both land. Without this the
-   * constraint is a preference with a passing test in front of it, which is
-   * finding 44's shape exactly.
-   */
-  function scaffoldWith(text: string): string {
-    const root = mkdtempSync(join(tmpdir(), "mig-order-"));
-    mkdirSync(join(root, "context"), { recursive: true });
-    writeFileSync(join(root, "context", "decisions.md"), text, "utf-8");
-    return root;
-  }
-
+describe("nested decision log entities", () => {
   const SOURCE = [
     "---",
     "name: decisions",
@@ -346,57 +327,41 @@ describe("why the adoption order is what it is", () => {
     "",
   ].join("\n");
 
-  function adopt(root: string, ordinal: number, text: string, type: string, opId: string) {
-    return applyOperation(
-      {
-        opId,
-        type: "create-entry",
-        actor: { kind: "human", id: "test" },
-        timestamp: "2026-08-24T00:00:00.000Z",
-        payload: {
-          file: "context/decisions.md",
-          adopt: { at: "heading", ordinal, text },
-          type,
-          title: text,
-        },
-      },
-      { scaffoldRoot: root, unconditional: true },
-    );
-  }
+  const withDecision = SOURCE.replace("### One queue owns a ticket", [
+    "<!-- mex:entity",
+    "id: mx_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "type: decision",
+    "revision: 1",
+    "status: promoted",
+    "title: One queue owns a ticket",
+    "-->",
+    "### One queue owns a ticket",
+  ].join("\n"));
 
-  it("refuses the child once its parent is already an entity", () => {
-    const root = scaffoldWith(SOURCE);
-    // Parent first — the wrong order.
-    const parent = adopt(root, 1, "Decision Log", "architecture", "op-parent");
-    expect(parent.ok, parent.diagnostics.map((entry) => entry.message).join(" | ")).toBe(true);
-
-    const child = adopt(root, 2, "One queue owns a ticket", "decision", "op-child");
-    expect(child.ok).toBe(false);
-    expect(child.diagnostics.map((entry) => entry.code)).toContain("WRITE_SCOPE_VIOLATION");
-    // And it says which entity it would have disturbed, rather than failing vaguely.
-    expect(child.diagnostics.map((entry) => entry.message).join(" ")).toContain("which it does not name");
-    // Refused means refused: the file is what the parent adoption left.
-    expect(readFileSync(join(root, "context", "decisions.md"), "utf-8")).not.toContain("type: decision");
+  it("recognizes an existing child without proposing it a second time", () => {
+    const file = inline(withDecision, "context/decisions.md");
+    expect(file.parsed.diagnostics).toEqual([]);
+    expect(file.parsed.entities).toHaveLength(1);
+    expect(classifyFile(file).candidates.map((item) => item.title)).toEqual(["decisions"]);
   });
 
-  it("accepts both when the child is adopted first", () => {
-    const root = scaffoldWith(SOURCE);
-    const child = adopt(root, 2, "One queue owns a ticket", "decision", "op-child");
-    expect(child.ok, child.diagnostics.map((entry) => entry.message).join(" | ")).toBe(true);
-
-    const parent = adopt(root, 1, "Decision Log", "architecture", "op-parent");
-    expect(parent.ok, parent.diagnostics.map((entry) => entry.message).join(" | ")).toBe(true);
-
-    const final = readFileSync(join(root, "context", "decisions.md"), "utf-8");
-    const parsed = parseWikiMarkdown({ path: "context/decisions.md", text: final });
-    expect(parsed.entities.length).toBe(2);
-    expect(parsed.diagnostics).toEqual([]);
-    // The prose survived both insertions, character for character.
-    expect(final).toContain("**Decision:** a ticket has exactly one owning queue.");
-    expect(final).toContain("Prose belonging to the log itself, long enough to be a section of substance.");
+  it("skips a log with both a file entity and an existing child", () => {
+    const complete = withDecision.replace("name: decisions", [
+      "name: decisions",
+      "mex:",
+      "  id: mx_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "  type: architecture",
+      "  revision: 1",
+      "  status: promoted",
+      "  title: Decisions",
+    ].join("\n"));
+    const file = inline(complete, "context/decisions.md");
+    expect(file.parsed.diagnostics).toEqual([]);
+    expect(file.parsed.entities).toHaveLength(2);
+    expect(classifyFile(file)).toMatchObject({ skipped: true, candidates: [] });
   });
 
-  it("and orderForAdoption is what produces the accepted order", () => {
+  it("orders the decision before the container and the file", () => {
     const file = inline(SOURCE, "context/decisions.md");
     const container: Candidate = {
       file: "context/decisions.md",

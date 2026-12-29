@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+The hidden 0.8 `wiki`, `member`, `activity`, `relay` and `capabilities` commands
+now print guidance. Old agent calls to `wiki query` report a skipped action.
+Wiki writes fail explicitly. `graph scope` no longer accepts `--wiki`.
+Legacy checks no longer report progress from the retired setup workflow.
+Use `mex upgrade` to preview importing a 0.8 scaffold. This cleanup leaves
+existing project files and the package's public JavaScript exports in place.
+
 `Claim`, exported from the package root, has a new optional field on dependency
 and version claims: `ecosystem: "npm" | "python"`. Existing code can leave it
 out.

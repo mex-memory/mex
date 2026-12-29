@@ -3,6 +3,11 @@ import { isAgentCaller } from "./repo-start/caller.js";
 
 /** Compatibility pointers only; these commands never load project state. */
 export const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
+  wiki: "The 0.8 wiki commands have retired. Run mex recall <words> for current notes or mex upgrade to import a 0.8 scaffold.",
+  member: "The 0.8 member commands have retired. Existing team files are unchanged. Run mex --help for current commands.",
+  activity: "The 0.8 activity commands have retired. Existing team files are unchanged. Run mex --help for current commands.",
+  relay: "The 0.8 relay commands have retired. Use mex handoff for branch context.",
+  capabilities: "The 0.8 capability manifest has retired. Run mex doctor or mex --help.",
   inbox: "mex inbox was removed in 0.9. Save a personal note with mex note.",
   share: "mex share is unavailable in 0.9. Existing files and branches are unchanged. Use mex note for personal notes.",
   workstream: "mex workstream was removed in 0.9; use mex handoff for branch context.",
@@ -42,7 +47,8 @@ const LEGACY_AGENT_NOTICE = "MEX 0.9 no longer uses this command, so there is no
 export function runRemovedCommand(argv: readonly string[]): boolean {
   const pointer = removedCommandMessage(argv);
   if (pointer === null) return false;
-  if (LEGACY_AGENT_COMMANDS.has(argv[0] ?? "") && isAgentCaller()) {
+  const oldWikiQuery = argv[0] === "wiki" && argv[1] === "query";
+  if ((oldWikiQuery || LEGACY_AGENT_COMMANDS.has(argv[0] ?? "")) && isAgentCaller()) {
     console.log(argv.includes("--json")
       ? JSON.stringify({ ok: true, skipped: true, message: LEGACY_AGENT_NOTICE })
       : LEGACY_AGENT_NOTICE);

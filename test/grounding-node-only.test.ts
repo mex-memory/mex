@@ -1,8 +1,7 @@
 /**
  * An agent writes a grounding as a node id; MEX records the fingerprint.
  *
- * The finalize step (`captureGroundingBaselines`, shared by setup, ground
- * migration and sync) fills a missing fingerprint from the live graph. What it
+ * Graph baseline capture fills a missing fingerprint from the live graph. What it
  * must not do is loosen the rule: a node the graph does not hold, or a supplied
  * fingerprint that is not the graph's, still stops the file from being baselined.
  */
@@ -16,13 +15,7 @@ import { runGraphScope } from "../src/graph/cli-agent.js";
 import { deserializeFingerprint } from "../src/graph/fingerprint.js";
 import { captureGroundingBaselines } from "../src/graph/runtime.js";
 import { extractGroundings, fillMissingFingerprints } from "../src/markdown.js";
-import { assertGroundingCaptureReady } from "../src/setup/index.js";
-import {
-  buildExistingNoBriefPrompt,
-  buildExistingWithBriefPrompt,
-} from "../src/setup/prompts.js";
 import { buildGroundMigrationPrompt } from "../src/graph/cli-ground.js";
-import { buildKnowledgeUpgradeBrief } from "../src/sync/knowledge-upgrade.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -150,7 +143,7 @@ export function formatReceiptLine(name: string, cents: number): string {
     expect(result.skipped).toBe(1);
     expect(warnings.join("\n")).toContain("function:00000000000000000000000000000000");
     expect(readFileSync(pattern, "utf-8")).toBe(content);
-    expect(() => assertGroundingCaptureReady(result)).toThrow(/could not be verified/);
+    expect(result.failures).toMatchObject([{ node: "function:00000000000000000000000000000000", kind: "new" }]);
   }, 30_000);
 
   it("still refuses a supplied fingerprint that is not the node's", async () => {
@@ -211,23 +204,11 @@ export function formatReceiptLine(name: string, cents: number): string {
   });
 });
 
-describe("authoring prompts", () => {
-  const prompts: Array<[string, string]> = [
-    ["setup with brief", buildExistingWithBriefPrompt("{}")],
-    ["setup without brief", buildExistingNoBriefPrompt()],
-    ["ground migration", buildGroundMigrationPrompt()],
-    ["knowledge upgrade", buildKnowledgeUpgradeBrief({ candidates: [{ id: "mx_01K4FAM7W8N9R3T5Y6Q2ZBCHJD", title: "t", file: "context/a.md" }], truncated: false })],
-  ];
-
-  it.each(prompts)("%s does not tell the agent to copy a fingerprint", (_name, prompt) => {
-    expect(prompt).not.toContain("--fingerprint");
-    expect(prompt).not.toMatch(/must copy/i);
-    expect(prompt).not.toContain('fingerprint: "<exact fingerprint');
-    expect(prompt).not.toContain('"fingerprint": "<exact fingerprint');
-  });
-
-  it.each(prompts.slice(0, 2))("%s says MEX records the fingerprint", (_name, prompt) => {
-    expect(prompt).toContain("MEX finds it and records the fingerprints");
-    expect(prompt).toContain('"groundsTo": [{"file": "src/x.ts", "symbol": "parseBody"}]');
-  });
+it("the graph migration prompt asks for node IDs and leaves fingerprint capture to MEX", () => {
+  const prompt = buildGroundMigrationPrompt();
+  expect(prompt).not.toContain("--fingerprint");
+  expect(prompt).not.toMatch(/must copy/i);
+  expect(prompt).not.toContain('fingerprint: "<exact fingerprint');
+  expect(prompt).not.toContain('"fingerprint": "<exact fingerprint');
+  expect(prompt).toContain("MEX records the fingerprint and body hash");
 });

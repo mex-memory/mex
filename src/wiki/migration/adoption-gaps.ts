@@ -58,7 +58,7 @@ export function findAdoptionGaps(inventory: ScaffoldInventory): AdoptionGap[] {
         file: file.path,
         kind: "not-adopted",
         message:
-          `${file.path} is not in the Wiki: \`mex wiki migrate\` would adopt it as ` +
+          `${file.path} has no Wiki entry. Legacy classification found ` +
           `${classification.candidates.length} entit${classification.candidates.length === 1 ? "y" : "ies"} ` +
           `(${types.join(", ")}).`,
       });

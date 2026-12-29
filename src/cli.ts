@@ -19,29 +19,10 @@ import { setGlobalConfigKey } from "./global-config.js";
 import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js";
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
 import { runFeedback, maybeShowInvite, dismissInvite, enableInvite } from "./feedback/index.js";
-import type { MexConfig } from "./types.js";
 import type { FrontDoor } from "./hub/front-door.js";
 import { healPersonalRules, maintainLauncher } from "./cli-upkeep.js";
 import { detectCaller } from "./repo-start/caller.js";
 import type { RepoStartOptions as SetupIO, RepoStartResult } from "./repo-start/command.js";
-import { capabilitiesInvalidRequestEnvelope, readWikiExclude } from "./capabilities.js";
-import { WIKI_APPLY_HELP } from "./wiki/cli/apply-help.js";
-import {
-  buildTeamIdentityActivityCommands,
-  exitCodeForTeamEnvelope,
-  locateTeamRepositoryRoot,
-  processTeamCommandIo,
-  renderTeamEnvelope,
-  teamProblemEnvelope,
-  TeamCliUsageError,
-  type TeamCliCommandName,
-  type TeamCliMode,
-  type TeamIdentityActivityCliServiceFactory,
-} from "./team/cli/index.js";
-import {
-  buildRelayCommand,
-  type TeamRelayCliServiceFactory,
-} from "./team/relay/cli/index.js";
 
 /**
  * Load config for a CLI command and backfill scaffold identity on the way.
@@ -111,13 +92,6 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "skills" || commandName === "install" || commandName === "uninstall"
     || commandName === "off" || commandName === "on" || commandName === "capture" || commandName === "handoff" || commandName === "compact"
     || commandName === "doctor";
-}
-
-async function reportSetupCommandError(error: unknown): Promise<void> {
-  const { SetupError } = await import("./setup/errors.js");
-  console.error(error instanceof SetupError ? error.userMessage : error instanceof Error ? error.message : String(error));
-  if (error instanceof SetupError && error.message !== error.userMessage) console.error(`Diagnostics: ${error.message}`);
-  process.exitCode = 1;
 }
 
 // ── Telemetry hooks ──
@@ -380,44 +354,6 @@ program
     }
   });
 
-program
-  .command("capabilities", { hidden: true })
-  .description("Inspect installed and currently available machine capabilities")
-  .option("--json", "Emit the versioned machine-readable capability manifest")
-  .action(async (options: { json?: boolean }) => {
-    if (options.json !== true) {
-      console.error("mex capabilities requires --json.");
-      process.exitCode = 2;
-      return;
-    }
-    const { runCapabilities } = await import("./capabilities.js");
-    await runCapabilities();
-  });
-
-const teamWorkflowCliService = async () => {
-  // Team reads and previews must not backfill scaffold identity. The concrete
-  // repository port independently attests that config.json is tracked at the
-  // current HEAD before it exposes any Team surface.
-  const projectRoot = locateTeamRepositoryRoot();
-  const { createRepositoryTeamWorkflowPort } = await import(
-    "./team/workflow/repository-team-workflow-port.js"
-  );
-  return createRepositoryTeamWorkflowPort(projectRoot);
-};
-const teamIdentityActivityService: TeamIdentityActivityCliServiceFactory = teamWorkflowCliService;
-const teamRelayService: TeamRelayCliServiceFactory = teamWorkflowCliService;
-
-for (const command of buildTeamIdentityActivityCommands({
-  service: teamIdentityActivityService,
-  io: processTeamCommandIo(),
-})) {
-  program.addCommand(command, { hidden: true });
-}
-program.addCommand(buildRelayCommand({
-  service: teamRelayService,
-  io: processTeamCommandIo(),
-}), { hidden: true });
-
 // ── Setup: an alias of bare `mex` ──
 const setupCommand = program
   .command("setup")
@@ -506,18 +442,11 @@ async function runLegacyCheck(opts: { json?: boolean; quiet?: boolean; fix?: boo
   const { runDriftCheckWithGraphStatus } = await import("./drift/index.js");
   const report = await runDriftCheckWithGraphStatus(config, { verbose: opts.verbose, ageChecks: false });
 
-  // An unfinished setup is said first, with the one line that continues it.
-  const { describeUnfinishedSetup } = await import("./setup/unfinished.js");
-  const unfinished = describeUnfinishedSetup(config.projectRoot);
   if (opts.json) {
-    const setup = unfinished === null ? {} : { setup: { done: unfinished.done, total: unfinished.total, finished: false, message: unfinished.line } };
-    reportJSON({ ...report, ...setup } as typeof report, { verbose: opts.verbose });
+    reportJSON(report, { verbose: opts.verbose });
   } else if (opts.quiet) {
-    if (unfinished) console.log(unfinished.line);
     reportQuiet(report);
   } else {
-    if (unfinished) console.log(`${unfinished.line}
-`);
     if (opts.verbose) reportVerbose(report);
     reportConsole(report);
   }
@@ -660,311 +589,10 @@ graphCommand
   .option("--max-output-tokens <n>", "hard output token ceiling")
   .option("--max-source-lines <n>", "per-node source line cap (with --detail source)")
   .option("--fingerprint", "attach serialized node fingerprints (grounding workflow)")
-  .option("--wiki", "also return knowledge entities grounded to the nodes in scope")
   .action(async (task: string[], options) => {
     const { runGraphScope } = await import("./graph/cli-agent.js");
-    // Composed here, not imported by the graph. With the flag off there is no
-    // provider at all, so the graph's output path is the same code it was
-    // before this option existed — which is what makes "byte-identical when
-    // off" a structural property rather than a promise.
-    const deps = options.wiki === true
-      ? await import("./wiki/cli/for-code.js").then(({ knowledgeRecordsFor }) => ({
-          knowledgeFor: (nodeIds: readonly string[]): Array<Record<string, unknown>> =>
-            knowledgeRecordsFor(nodeIds).map((record) => ({ ...record })),
-        }))
-      : {};
     const { createGraphCliWriter } = await import("./graph-cli-output.js");
-    return runGraphScope(task.join(" "), process.cwd(), { ...deps, write: createGraphCliWriter() }, options);
-  });
-
-// ── Wiki ──
-//
-// P9 owns the full wiki command surface and the JSON envelope. This one command
-// exists now because the reverse join is the phase's product claim and a
-// library function does not demonstrate it. It is a thin shell over
-// `wiki/query/for-code.ts`.
-const wikiCommand = program
-  .command("wiki", { hidden: true })
-  .description("Knowledge-graph commands over the .mex wiki");
-
-/**
- * The scaffold-shaped options every wiki command needs.
- *
- * One resolution, so ten commands cannot disagree about where the scaffold is
- * or which paths are reserved. `wiki.exclude` and `wiki.readOnly` come from
- * config (D10) rather than from flags: a reserved path is a property of the
- * project, not of the invocation.
- */
-function wikiIo(): import("./wiki/cli/commands.js").CommandIo {
-  // Advertised Wiki reads and previews are non-persisting. In particular,
-  // resolving their configuration must never backfill a missing scaffold_id.
-  const config = findConfig();
-  return {
-    write: (line: string) => console.log(line),
-    setExitCode: (code: number) => {
-      process.exitCode = code;
-    },
-    scaffoldRoot: config.scaffoldRoot,
-    projectRoot: config.projectRoot,
-    ...(config.wiki?.exclude === undefined ? {} : { exclude: config.wiki.exclude }),
-    ...(config.wiki?.readOnly === undefined ? {} : { readOnly: config.wiki.readOnly }),
-    enforceInboxSpecBoundary: true,
-  };
-}
-
-/**
- * `wikiIo()` plus the code graph, for the commands that resolve groundings
- * (#232): rebuild-index, migrate, apply, reground and regenerate-views.
- *
- * The graph is the repository graph port, the same one the dashboard hands
- * the Wiki: it opens nothing until a command asks for a snapshot, refuses one
- * that is missing, stale or incompatible, and never maintains the index. The
- * read-only commands keep `wikiIo()` and pay for none of it.
- */
-async function groundedWikiIo(): Promise<import("./wiki/cli/commands.js").CommandIo> {
-  const base = wikiIo();
-  const { createRepositoryGraphPort } = await import("./graph/application-adapter.js");
-  return { ...base, groundingBridge: createRepositoryGraphPort(base.projectRoot ?? resolve(base.scaffoldRoot, ".."), { candidateExecution: "process" }) };
-}
-
-/** The §15.1 filters, added to whichever commands they apply to. */
-function withReadFilters(command: Command): Command {
-  return command
-    .option("--type <type>", "only entities of this type")
-    .option("--topic <id-or-alias>", "only entities in this topic")
-    .option("--status <status>", "only entities in this lifecycle state")
-    .option("--health <health>", "only entities whose worst grounding health is this")
-    .option("--limit <n>", "maximum records to return; clamped, never unbounded")
-    .option("--include-archived", "include archived entities, which are excluded by default")
-    .option("--json", "emit one enveloped JSON object instead of JSONL records");
-}
-
-withReadFilters(wikiCommand.command("list").description("Entities in this scaffold, bounded")).action(
-  async (options) => {
-    const { runList } = await import("./wiki/cli/commands.js");
-    runList(wikiIo(), options);
-  },
-);
-
-wikiCommand
-  .command("show <id>")
-  .description("One entity, with its body")
-  .option("--no-body", "omit the entity body")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (id: string, options) => {
-    const { runShow } = await import("./wiki/cli/commands.js");
-    runShow(wikiIo(), id, options);
-  });
-
-withReadFilters(wikiCommand.command("query <text...>").description("Search the Wiki by words: entities with every term first, title before body, then entities matching some terms, labelled")).action(
-  async (text: string[], options) => {
-    const { runQuery } = await import("./wiki/cli/commands.js");
-    runQuery(wikiIo(), text.join(" "), options);
-  },
-);
-
-withReadFilters(wikiCommand.command("related <id>").description("The bounded neighbourhood around an entity"))
-  .option("--depth <n>", "traversal depth; clamped")
-  .option("--max-tokens <n>", "token budget for the neighbourhood")
-  .action(async (id: string, options) => {
-    const { runRelated } = await import("./wiki/cli/commands.js");
-    runRelated(wikiIo(), id, options);
-  });
-
-withReadFilters(wikiCommand.command("backlinks <id>").description("Entities that point at this one")).action(
-  async (id: string, options) => {
-    const { runBacklinks } = await import("./wiki/cli/commands.js");
-    runBacklinks(wikiIo(), id, options);
-  },
-);
-
-wikiCommand
-  .command("validate")
-  .description("Check Wiki structure (ids, relations, evidence, anchors); code links are checked by `mex check`")
-  .option("--limit <n>", "maximum diagnostics to report")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runValidate } = await import("./wiki/cli/commands.js");
-    await runValidate(wikiIo(), options);
-  });
-
-withReadFilters(wikiCommand.command("graph").description("A bounded slice of the relation graph")).action(
-  async (options) => {
-    const { runGraph } = await import("./wiki/cli/commands.js");
-    runGraph(wikiIo(), options);
-  },
-);
-
-wikiCommand
-  .command("rebuild-index")
-  .description("Rebuild the disposable index; the only command that creates it")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runRebuildIndex } = await import("./wiki/cli/commands.js");
-    await runRebuildIndex(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("regenerate-views")
-  .description("Rewrite generated sections that have drifted; --dry-run reports only")
-  .option("--dry-run", "report what has drifted and write nothing")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runRegenerateViews } = await import("./wiki/cli/commands.js");
-    await runRegenerateViews(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("migrate")
-  .description("Convert a pre-wiki scaffold; --dry-run writes nothing and mints no id")
-  .option("--dry-run", "report what would happen and write nothing")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runMigrate } = await import("./wiki/cli/commands.js");
-    await runMigrate(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("apply <operation-file>")
-  .description("Plan one operation or an all-or-nothing batch from a JSON file; writes only with --apply")
-  .option("--apply", "write the change, rather than only planning it")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--json", "emit one enveloped JSON object")
-  .addHelpText("after", WIKI_APPLY_HELP)
-  .action(async (file: string, options) => {
-    const { runApply } = await import("./wiki/cli/commands.js");
-    await runApply(await groundedWikiIo(), file, options);
-  });
-
-wikiCommand
-  .command("reground <entity-id>")
-  .description("Re-record an entity's code links after review confirms its text still holds; writes only with --apply")
-  .option("--apply", "write the re-recorded links, rather than only planning them")
-  .option("--reason <text>", "why the links are re-recorded, kept in the operation log")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (id: string, options) => {
-    const { runReground } = await import("./wiki/cli/commands.js");
-    await runReground(await groundedWikiIo(), id, options);
-  });
-
-wikiCommand
-  .command("link-sections")
-  .description("Connect existing knowledge sections to their enclosing knowledge; writes only with --apply")
-  .option("--apply", "write the planned structural relationships")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runLinkSections } = await import("./wiki/cli/commands.js");
-    await runLinkSections(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("upgrade")
-  .description("Preview an existing scaffold's review for one code-linked fact per entity; --apply starts an interactive agent")
-  .option("--apply", "start the explicit agent review, rather than preview only")
-  .option("--dry-run", "preview only, even if --apply was given")
-  .option("--after <entity-id>", "resume bounded review after an existing entity id")
-  .option("--tool <name>", "optional interactive CLI override; otherwise uses the same agent chooser as mex sync --deep")
-  .action(async (options) => {
-    const { runKnowledgeUpgrade } = await import("./sync/knowledge-upgrade.js");
-    await runKnowledgeUpgrade(loadConfig(), options);
-  });
-
-/**
- * The synthesis wiring: the code graph, and an agent launcher.
- *
- * Composed here rather than imported anywhere under `src/wiki/`, for the same
- * reason `knowledgeFor` is (handoff §39.7): a `src/graph/` to `src/wiki/`
- * import would be a genuine cycle, and injection makes "synthesis does nothing
- * without a graph" a structural property rather than a promise. Everything
- * below is lazily imported so a `mex check` pays none of it.
- */
-async function synthesisIo(): Promise<import("./wiki/cli/commands.js").CommandIo> {
-  const base = wikiIo();
-  const config = findConfig();
-
-  const [
-    { createRepositoryGraphPort },
-    { AI_TOOLS },
-    { isCliAvailable },
-    { runToolInteractive },
-  ] = await Promise.all([
-    import("./graph/application-adapter.js"),
-    import("./types.js"),
-    import("./cli-tools.js"),
-    import("./sync/index.js"),
-  ]);
-
-  return {
-    ...base,
-    repoRoot: config.projectRoot,
-    synthesisBridge: createRepositoryGraphPort(config.projectRoot, { candidateExecution: "process" }),
-    ...(config.wiki?.synthesis === undefined ? {} : { synthesisScope: config.wiki.synthesis }),
-    launchAgent: (playbook: string) => {
-      // mex's own launcher, not a second one: six tools, cross-platform
-      // detection, and the Windows shim handling that issue #85 paid for.
-      // The configured tools first, then whatever else is installed. No
-      // interactive question: an agent-facing command that stopped to ask which
-      // CLI to use would hang the run it was supposed to start.
-      const candidates = [...config.aiTools, ...(Object.keys(AI_TOOLS) as import("./types.js").AiTool[])];
-      for (const tool of candidates) {
-        const meta = AI_TOOLS[tool];
-        if (meta.cli === null || !isCliAvailable(meta.cli)) continue;
-        return runToolInteractive(tool, playbook, config.projectRoot);
-      }
-      return false;
-    },
-  };
-}
-
-wikiCommand
-  .command("build")
-  .description("Discover clusters and hand an agent the synthesis playbook")
-  .option("--cluster <name>", "restrict the run to one cluster")
-  .option("--print", "print the playbook rather than launching an agent")
-  .option("--json", "emit one enveloped JSON object; never launches an agent")
-  .action(async (options) => {
-    const { runBuild } = await import("./wiki/cli/commands.js");
-    await runBuild(await synthesisIo(), { ...options, print: options.print === true || options.json === true });
-  });
-
-wikiCommand
-  .command("prepare")
-  .description("The deterministic scope and prompt for one synthesis stage")
-  .option("--stage <stage>", "architecture_component | pattern | convention | global | relationships")
-  .option("--cluster <name>", "which cluster, for the per-cluster stages")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runPrepare } = await import("./wiki/cli/commands.js");
-    await runPrepare(await synthesisIo(), options);
-  });
-
-wikiCommand
-  .command("propose <response-file>")
-  .description("Validate an agent's synthesis response into operation plans; writes only with --apply")
-  .option("--apply", "write the changes, rather than only planning them")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--stage <stage>", "the stage this response answers, when the file does not say")
-  .option("--cluster <name>", "the cluster this response is for, when the file does not say")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (file: string, options) => {
-    const { runPropose } = await import("./wiki/cli/commands.js");
-    await runPropose(await synthesisIo(), file, options);
-  });
-
-wikiCommand
-  .command("for-code <nodeId...>")
-  .description("Knowledge entities grounded to the given code-graph node ids, with the link health `mex check` reports")
-  .option("--json", "Emit one enveloped JSON object instead of JSONL records")
-  .option("--limit <n>", "maximum entities to return")
-  .option("--include-archived", "include archived entities, which are excluded by default")
-  .action(async (nodeIds: string[], options) => {
-    const { runWikiForCode } = await import("./wiki/cli/for-code.js");
-    runWikiForCode(nodeIds, process.cwd(), {
-      json: options.json === true,
-      limit: options.limit === undefined ? undefined : Number(options.limit),
-      includeArchived: options.includeArchived === true,
-    });
+    return runGraphScope(task.join(" "), process.cwd(), { write: createGraphCliWriter() }, options);
   });
 
 graphCommand
@@ -1714,172 +1342,14 @@ export function runCli(): void {
     process.exitCode = 1;
   } else {
     if (runRemovedCommand(process.argv.slice(2))) return;
-    const commandArgv = process.argv.slice(2);
-    const teamJsonContext = inspectTeamJsonInvocation(commandArgv);
-    if (teamJsonContext !== null && hasMissingTeamApplyValue(commandArgv)) {
-      emitTeamJsonParseProblem(teamJsonContext);
-    } else if (isInvalidCapabilitiesJsonInvocation(commandArgv)) {
-      console.log(JSON.stringify(capabilitiesInvalidRequestEnvelope()));
-      process.exitCode = 2;
-    } else {
-      if (teamJsonContext !== null) {
-        configureTeamJsonParseErrors(program);
-      }
-      program.parseAsync().catch((err: Error) => {
-        if (teamJsonContext !== null) {
-          emitTeamJsonParseProblem(teamJsonContext);
-          return;
-        }
-        console.error(err.message);
-        process.exitCode = 1;
-      }).finally(() => cliTelemetry.finish(process.exitCode));
-    }
+    program.parseAsync().catch((err: Error) => {
+      console.error(err.message);
+      process.exitCode = 1;
+    }).finally(() => cliTelemetry.finish(process.exitCode));
   }
 }
 
 if (isMainModule) runCli();
-
-interface TeamJsonInvocationContext {
-  command: TeamCliCommandName;
-  mode: TeamCliMode;
-}
-
-function inspectTeamJsonInvocation(argv: readonly string[]): TeamJsonInvocationContext | null {
-  if (!argv.includes("--json") || argv.includes("--help") || argv.includes("-h")) return null;
-  const family = argv[0];
-  if (family !== "member" && family !== "activity" && family !== "workstream" && family !== "inbox" && family !== "relay" && family !== "spec") return null;
-  const leaf = argv[1];
-  const applyRequested = argv.some((value) => value === "--apply" || value.startsWith("--apply="));
-  if (family === "member") {
-    if (leaf === "list" || leaf === "show" || leaf === "current") {
-      return { command: `member.${leaf}`, mode: "read" };
-    }
-    if (leaf === "add" || leaf === "update" || leaf === "deactivate" || leaf === "select") {
-      return {
-        command: `member.${leaf}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "member", mode: "read" };
-  }
-  if (family === "activity" && (leaf === "list" || leaf === "show")) {
-    return { command: `activity.${leaf}`, mode: "read" };
-  }
-  if (family === "activity" && leaf === "record") {
-    return { command: "activity.record", mode: applyRequested ? "apply" : "preview" };
-  }
-  if (family === "activity") return { command: "activity", mode: "read" };
-  if (family === "workstream") {
-    if (leaf === "list" || leaf === "show") {
-      return { command: `workstream.${leaf}`, mode: "read" };
-    }
-    if (leaf === "create" || leaf === "update" || leaf === "archive") {
-      return {
-        command: `workstream.${leaf}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "workstream", mode: "read" };
-  }
-  if (family === "inbox") {
-    const group = argv[1];
-    const nestedLeaf = argv[2];
-    if (group === "contract") return { command: "inbox.contract", mode: "read" };
-    if (group === "draft") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `inbox.draft.${nestedLeaf}`, mode: "read" };
-      }
-      if (nestedLeaf === "save" || nestedLeaf === "delete") {
-        return {
-          command: `inbox.draft.${nestedLeaf}`,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "inbox.draft", mode: "read" };
-    }
-    if (group === "proposal") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `inbox.proposal.${nestedLeaf}`, mode: "read" };
-      }
-      if (["approve", "reject", "withdraw", "mark-stale", "repair"].includes(nestedLeaf ?? "")) {
-        return {
-          command: `inbox.proposal.${nestedLeaf}` as TeamCliCommandName,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "inbox.proposal", mode: "read" };
-    }
-    if (group === "publish") {
-      return { command: "inbox.publish", mode: applyRequested ? "apply" : "preview" };
-    }
-    return { command: "inbox", mode: "read" };
-  }
-  if (family === "relay") {
-    const group = argv[1];
-    const nestedLeaf = argv[2];
-    if (group === "contract") return { command: "relay.contract", mode: "read" };
-    if (group === "draft") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `relay.draft.${nestedLeaf}`, mode: "read" };
-      }
-      if (nestedLeaf === "save" || nestedLeaf === "delete") {
-        return {
-          command: `relay.draft.${nestedLeaf}`,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "relay.draft", mode: "read" };
-    }
-    if (group === "list" || group === "show") {
-      return { command: `relay.${group}`, mode: "read" };
-    }
-    if (group === "publish" || group === "acknowledge" || group === "close") {
-      return {
-        command: `relay.${group}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "relay", mode: "read" };
-  }
-  if (leaf === "list" || leaf === "show") {
-    return { command: `spec.${leaf}`, mode: "read" };
-  }
-  return { command: "spec", mode: "read" };
-}
-
-function configureTeamJsonParseErrors(root: Command): void {
-  const visit = (command: Command): void => {
-    command.exitOverride();
-    command.configureOutput({ writeOut: () => {}, writeErr: () => {} });
-    for (const child of command.commands) visit(child);
-  };
-  visit(root);
-}
-
-function hasMissingTeamApplyValue(argv: readonly string[]): boolean {
-  return argv.some((value, index) => (
-    value === "--apply"
-    && (argv[index + 1] === undefined || argv[index + 1]!.startsWith("-"))
-  ));
-}
-
-function emitTeamJsonParseProblem(context: TeamJsonInvocationContext): void {
-  const envelope = teamProblemEnvelope(
-    context.command,
-    context.mode,
-    new TeamCliUsageError("The Team command arguments are invalid. Review the command help and retry."),
-  );
-  console.log(renderTeamEnvelope(envelope));
-  process.exitCode = exitCodeForTeamEnvelope(envelope);
-}
-
-function isInvalidCapabilitiesJsonInvocation(argv: readonly string[]): boolean {
-  return argv[0] === "capabilities"
-    && argv.includes("--json")
-    && !argv.includes("--help")
-    && !argv.includes("-h")
-    && (argv.length !== 2 || argv[1] !== "--json");
-}
 
 function buildCompletion(shell: string): string {
   const commands = [...PUBLIC_COMMAND_ORDER];

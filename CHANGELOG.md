@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Removed
+
+- Retired the hidden 0.8 wiki, member, activity, relay and capabilities commands, the `graph scope --wiki` option and the old setup workers. Run `mex upgrade` to preview importing an old scaffold. Existing files stay in place.
+
 ### Fixed
 
 - `mex graph refresh` no longer fails with "Value is too large to be represented as a JavaScript number" on newer Node versions such as Node 26 (#320).

@@ -347,7 +347,7 @@ export function classifyFile(file: InventoryFile): FileClassification {
         `No classification rule determines the type of ${file.path}. ` +
         "A file's location does not establish what kind of knowledge it holds; the context directory alone holds several. " +
         `Declare the type in the file's frontmatter, for example \`type: component\` (one of ${DECLARABLE_FILE_TYPES.join(", ")}), ` +
-        "then run `mex wiki migrate`. Migration leaves this file unchanged.",
+        "then run `mex upgrade`. Migration leaves this file unchanged.",
     });
     return result;
   }
