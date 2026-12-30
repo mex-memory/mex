@@ -27,6 +27,15 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `mex handoff` is safer to preview, replace and close:
+  - `mex handoff done --dry-run` is now a read-only preview of what would be removed, even with `--yes`. JSON output for a new handoff says whether it replaces an existing one.
+  - MEX prevents destructive collisions when two branch names map to the same handoff file. Misplaced `--branch` or `--to` options and extra arguments after `done` are rejected, and the example commit command no longer includes the branch name.
+  - Stale replacements are refused when the handoff changed after the preview.
+  - Handoff conflicts now come with actionable guidance. When `mex check --diff` finds a leftover handoff, it asks you to inspect its owner and close it with `mex handoff done --branch <name>`.
+- `--dry-run` now skips MEX's routine upkeep, including telemetry, hook checks, launcher updates and background jobs. `mex graph ground --dry-run` and `mex graph compact-fingerprints --dry-run` read `.mex/config.json` without creating or changing it. MEX refuses to run when `--dry-run` would be taken as another option's value, and `mex learn --dry-run` refuses options that save changes.
+- `mex edit`, `forget`, `wrong`, `alias` and `ask` refuse the team approval flags `--apply` and `--expect` when the target is a personal note, suggestion or hint. A stale team approval can no longer change a personal entry that has the same id.
+- MEX keeps a local hint file that was changed after MEX wrote it. Refreshing, expiring, forgetting or confirming hints leaves that file in place.
+- `mex share --finish` and `mex share --discard` check an interrupted share's worktree and Git index first. If they find unrelated, untracked or ignored files, or staged edits MEX didn't make, they stop and keep the worktree for review. `--finish` also accepts and pushes only the commit the share approved.
 - The packaged `mex-statechart` skill now uses `mex recall` and `mex expand` for project knowledge instead of retired wiki and timeline discovery commands.
 - `mex graph refresh` no longer fails with "Value is too large to be represented as a JavaScript number" on newer Node versions such as Node 26 (#320).
 - `mex pause`, `mex resume` and `mex what` wait up to two seconds for a busy session record, so they no longer fail on a loaded machine.
@@ -37,6 +46,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- `mex handoff --dry-run` and `mex handoff done --dry-run` print a revision. Pass it to a later run with the optional `--expect <revision>` flag, and MEX changes nothing if the handoff, its checkout or the new content differs from that preview.
 - `mex check --legacy` compares Rust and Go dependency claims with `Cargo.toml` and `go.mod` (#326).
 - The exported `Claim` type has an optional `ecosystem` field, `"npm"` or `"python"`, on dependency and version claims.
 
