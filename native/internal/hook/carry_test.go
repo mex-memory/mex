@@ -261,3 +261,103 @@ func TestHandoffDraftDoesNotConsumeCommittedNotice(t *testing.T) {
 		})
 	}
 }
+
+// commitHandoff commits text at rel as alex and hands the repo to sam.
+func commitHandoff(t *testing.T, root, rel, text string) {
+	t.Helper()
+	gitAs(t, root, "alex@example.test")
+	write(t, filepath.Join(root, rel), text)
+	g(t, root, "add", rel)
+	g(t, root, "commit", "-q", "-m", "handoff")
+	gitAs(t, root, "sam@example.test")
+}
+
+// handoffContext is the context a session start reply carries.
+func handoffContext(t *testing.T, out string) string {
+	t.Helper()
+	var reply struct {
+		Specific struct {
+			Context string `json:"additionalContext"`
+		} `json:"hookSpecificOutput"`
+	}
+	if err := json.Unmarshal([]byte(out), &reply); err != nil {
+		t.Fatalf("reply %q: %v", out, err)
+	}
+	return reply.Specific.Context
+}
+
+func TestHandoffNeedsExactCommittedOwner(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root := gitRepo(t)
+	register(t, h, root, projectID, "on", "")
+	rel := capture.HandoffRel("feat/billing")
+	const body = "- Next: finish the refund work"
+
+	if capture.HandoffRel("feat-billing") != rel {
+		t.Fatal("feat-billing does not share " + rel)
+	}
+	// Another branch whose name gives the same file, and spellings that
+	// only trimming or case folding would turn into this branch.
+	for i, raw := range []string{
+		`"feat-billing"`,
+		"feat-billing",
+		`'feat-billing'`,
+		`"Feat/Billing"`,
+		`" feat/billing"`,
+		"feat/billing ",
+		`"feat/billing`,
+		`""feat/billing""`,
+		"feat-billing\nbranch: feat/billing",
+	} {
+		commitHandoff(t, root, rel, handoffFile(raw, body))
+		if out := startSession(t, env, root, "other-"+string(rune('a'+i)), "startup"); strings.Contains(out, "Handoff for") || strings.Contains(out, "finish the refund work") {
+			t.Fatalf("branch %q delivered on feat/billing: %s", raw, out)
+		}
+	}
+
+	commitHandoff(t, root, rel, handoffFile(`"feat/billing"`, body))
+	if out := startSession(t, env, root, "owner", "startup"); !strings.Contains(out, "Handoff for feat/billing from") || !strings.Contains(out, "finish the refund work") {
+		t.Fatalf("owner's handoff not delivered: %s", out)
+	}
+	// The same committed file, seen from the branch that shares its name.
+	g(t, root, "checkout", "-q", "-b", "feat-billing")
+	if out := startSession(t, env, root, "twin", "startup"); strings.Contains(out, "Handoff for") {
+		t.Fatalf("delivered on feat-billing: %s", out)
+	}
+	commitHandoff(t, root, rel, handoffFile(`"feat-billing"`, "- Next: the twin branch's own work"))
+	if out := startSession(t, env, root, "twin-owner", "startup"); !strings.Contains(out, "Handoff for feat-billing from") || !strings.Contains(out, "own work") {
+		t.Fatalf("twin's handoff not delivered: %s", out)
+	}
+}
+
+func TestHandoffQuotedFormsAndRedaction(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root := gitRepo(t)
+	register(t, h, root, projectID, "on", "")
+	const branch = "Release/日本"
+	g(t, root, "checkout", "-q", "-b", branch)
+	rel := capture.HandoffRel(branch)
+	const secret = "AKIAABCDEFGHIJKLMNOP"
+
+	node := "---\nmex: handoff\nversion: 1\nbranch: \"" + branch + "\"\nfrom: \"Alex \\\"Al\\\" Smith\"\nto: \"Sam\"\ncreated: 2026-11-15\n---\n" +
+		"- Next: rotate key " + secret + " today\n"
+	commitHandoff(t, root, rel, strings.Replace(node, "version: 1", "version: 2", 1))
+	if out := startSession(t, env, root, "v2", "startup"); strings.Contains(out, "Handoff for") {
+		t.Fatalf("unsupported version delivered: %s", out)
+	}
+	commitHandoff(t, root, rel, node)
+	got := handoffContext(t, startSession(t, env, root, "node", "startup"))
+	want := "Handoff for " + branch + " from a teammate (written by `mex handoff`, not verified):\n- Next: rotate key " + capture.Redacted + " today"
+	if !strings.Contains(got, want) || !strings.Contains(got, "[mex ") || strings.Contains(got, secret) {
+		t.Fatalf("want %q in %q", want, got)
+	}
+	if out := startSession(t, env, root, "node-again", "startup"); strings.Contains(out, "Handoff for") {
+		t.Fatalf("delivered twice: %s", out)
+	}
+
+	single := strings.Replace(handoffFile("'"+branch+"'", "- Next: check the single quotes"), "from: alex", "from: 'alex'", 1)
+	commitHandoff(t, root, rel, single)
+	if got := handoffContext(t, startSession(t, env, root, "single", "startup")); !strings.Contains(got, "Handoff for "+branch+" from") || !strings.Contains(got, "check the single quotes") {
+		t.Fatalf("single-quoted handoff not delivered: %q", got)
+	}
+}

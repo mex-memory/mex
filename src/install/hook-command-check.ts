@@ -20,6 +20,9 @@ export async function checkCommandHooks(
   { afterInstall, dashboardWillStart }: { afterInstall?: boolean; dashboardWillStart?: boolean } = {},
 ): Promise<void> {
   if (process.env.MEX_OFF === "1" || process.env.MEX_BACKGROUND === "1") return;
+  // A dry run writes nothing. Even observe-only guard checks can open a
+  // writer, take a lock, or persist settings and WAL sidecars.
+  if (args.includes("--dry-run")) return;
   const home = mexHomeDir();
   if (!existsSync(join(home, "install-recovery.json"))) return;
   const command = commandFromArgs(args);
@@ -27,7 +30,7 @@ export async function checkCommandHooks(
   // Uninstall owns preflight and restores. Guard observation would open the
   // record before that check, create WAL sidecars, or write a compatible record.
   if (command === "uninstall") return;
-  const observeOnly = args.includes("--dry-run") || (!afterInstall && ["off", "pause", "install"].includes(command ?? ""));
+  const observeOnly = !afterInstall && ["off", "pause", "install"].includes(command ?? "");
   try {
     const { checkHookGuard } = await import("./hook-guard.js");
     const watching = await checkHookGuard({ home, entry: cliEntryPath(), observeOnly, trigger });

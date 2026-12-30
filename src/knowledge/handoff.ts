@@ -10,10 +10,11 @@
  */
 import { createHash } from "node:crypto";
 import { gitMissingSentence, gitSlowSentence, runGit } from "../git-run.js";
-import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { knowledgeProject, type KnowledgeOptions } from "./context.js";
+import type { KnowledgeOptions } from "./context.js";
 import { KnowledgeError } from "./contract.js";
+import { applyHandoff, checkHandoffRevision, checkNewHandoff, expectHandoffRevision, handoffGitEnv, handoffProject, handoffRevision, inspectHandoff, type HandoffState } from "./handoff-store.js";
 import { hasSecret, stripHidden } from "./gates.js";
 import { openRecordReadOnly } from "../record/index.js";
 import { readContinuityItems, CONTINUITY_TTL } from "../filter/continuity.js";
@@ -32,7 +33,7 @@ export function handoffPath(branch: string): string { return `${HANDOFF_DIR}/${h
 function git(root: string, ...args: string[]): string {
   const result = runGit({
     args: ["-C", root, ...args], maxBuffer: 4 * 1024 * 1024,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
+    env: handoffGitEnv(),
   });
   if (result.kind === "ok") return result.stdout;
   // An empty status or "no branch" would be a fact. A miss is not one of those.
@@ -78,7 +79,8 @@ function uncommitted(root: string): string[] {
 
 const flat = (text: string, max: number) => {
   const line = stripHidden(text).split("\n").map(l => l.trim().replace(/\s+/gu, " ")).find(Boolean) ?? "";
-  return line.length > max ? `${line.slice(0, max - 1)}…` : line;
+  // Never cut a surrogate pair in half.
+  return line.length > max ? `${line.slice(0, max - 1).replace(/[\uD800-\uDBFF]$/u, "")}…` : line;
 };
 
 /**
@@ -113,6 +115,10 @@ export interface HandoffDraft {
 
 export interface HandoffInput { line?: string; to?: string; now?: Date; }
 
+/** What each draft was built from. writeHandoff trusts only this copy. */
+const drafts = new WeakMap<HandoffDraft, { readonly state: HandoffState; readonly content: string; readonly shown: string }>();
+const shownDraft = (draft: HandoffDraft) => JSON.stringify([draft.branch, draft.path, draft.root, draft.content, draft.replaces, draft.held, draft.uncommitted]);
+
 function check(text: string, root: string): string | undefined {
   if (hasSecret(text)) return "looks like a secret";
   const fresh = newWords(text, root);
@@ -122,10 +128,9 @@ function check(text: string, root: string): string | undefined {
 
 /** Build the handoff and its preview. Writes nothing. */
 export function draftHandoff(input: HandoffInput, options: KnowledgeOptions): HandoffDraft {
-  const project = knowledgeProject(options);
-  const root = project.root;
-  const branch = tryGit(root, "symbolic-ref", "--quiet", "--short", "HEAD")?.trim();
-  if (!branch) throw new KnowledgeError("NO_BRANCH", "A handoff belongs to a branch; check one out first.");
+  const project = handoffProject(options);
+  const state = inspectHandoff(options, project, handoffPath, "A handoff belongs to a branch; check one out first.");
+  const { root, branch, path } = state;
   const line = input.line === undefined ? undefined : flat(input.line, MAX_LINE);
   if (input.line !== undefined && !line) throw new KnowledgeError("INVALID_INPUT", "The handoff line is empty.");
   const to = input.to?.trim();
@@ -139,7 +144,8 @@ export function draftHandoff(input: HandoffInput, options: KnowledgeOptions): Ha
   const files = uncommitted(root);
   const held: HandoffDraft["held"] = [];
   const lines: string[] = [];
-  const add = (text: string) => {
+  const add = (raw: string) => {
+    const text = Buffer.from(raw.replace(/[\x00-\x08\x0a-\x1f\x7f]/gu, " "), "utf8").toString("utf8");
     const problem = check(text, root);
     if (problem) held.push({ line: text, reason: problem }); else lines.push(text);
   };
@@ -162,55 +168,56 @@ export function draftHandoff(input: HandoffInput, options: KnowledgeOptions): Ha
   const heading = `${from} handed off ${branch}${to ? ` to ${to}` : ""}:`;
   const content = `${front.join("\n")}\n${heading}\n${lines.join("\n")}\n`;
   if (hasSecret(content)) throw new KnowledgeError("SECRET_FOUND", "The handoff looks like it holds a secret and was not written.");
-  const path = handoffPath(branch);
-  let replaces = false;
-  try { replaces = lstatSync(join(root, path)).isFile(); } catch { /* none yet */ }
-  return { branch, path, root, content, replaces, held, uncommitted: files };
+  checkNewHandoff(content, branch);
+  const draft: HandoffDraft = { branch, path, root, content, replaces: state.existing !== null, held, uncommitted: files };
+  drafts.set(draft, Object.freeze({ state, content, shown: shownDraft(draft) }));
+  return draft;
 }
 
-function safeHandoffDir(root: string, create: boolean): string {
-  let dir = root;
-  for (const part of HANDOFF_DIR.split("/")) {
-    dir = join(dir, part);
-    let stat;
-    try { stat = lstatSync(dir); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== "ENOENT" || !create) throw error;
-      mkdirSync(dir); stat = lstatSync(dir);
-    }
-    if (!stat.isDirectory() || stat.isSymbolicLink()) throw new KnowledgeError("UNSAFE_PATH", `${HANDOFF_DIR} is not a plain folder.`);
+function boundDraft(draft: HandoffDraft) {
+  const bound = drafts.get(draft);
+  if (!bound) throw new KnowledgeError("STALE_HANDOFF", "This handoff draft was not previewed here. Run mex handoff again.");
+  if (shownDraft(draft) !== bound.shown || handoffPath(bound.state.branch) !== bound.state.path) {
+    throw new KnowledgeError("STALE_HANDOFF", "This handoff draft changed after its preview. Run mex handoff again.");
   }
-  return dir;
+  return bound;
 }
 
-/** Write a previewed draft. Nothing is committed or pushed. */
-export function writeHandoff(draft: HandoffDraft): string {
-  const dir = safeHandoffDir(draft.root, true);
-  const file = join(draft.root, draft.path);
-  try {
-    const stat = lstatSync(file);
-    if (!stat.isFile() || stat.isSymbolicLink()) throw new KnowledgeError("UNSAFE_PATH", `${draft.path} is not a plain file.`);
-  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-  const temp = join(dir, `.${handoffSlug(draft.branch)}.${process.pid}.tmp`);
-  writeFileSync(temp, draft.content, { flag: "wx", mode: 0o644 });
-  try { renameSync(temp, file); } catch (error) { try { unlinkSync(temp); } catch { /* gone */ } throw error; }
+/** The revision writeHandoff accepts for this draft; refuses an `expected` one that differs. */
+export function draftRevision(draft: HandoffDraft, expected?: string): string {
+  const bound = boundDraft(draft);
+  expectHandoffRevision(expected, bound.state, bound.content);
+  return handoffRevision(bound.state, bound.content);
+}
+
+/** Write a previewed draft, only at the `expected` revision when given. Nothing is committed or pushed. */
+export function writeHandoff(draft: HandoffDraft, expected?: string): string {
+  const bound = boundDraft(draft);
+  expectHandoffRevision(expected, bound.state, bound.content);
+  const file = applyHandoff(bound.state, bound.content);
+  drafts.delete(draft);
   return file;
 }
 
-/** `mex handoff done`: delete the branch's handoff from the working tree. */
-export function closeHandoff(options: KnowledgeOptions, branch?: string): { branch: string; path: string; removed: boolean; tracked: boolean } {
-  const project = knowledgeProject(options);
-  const root = project.root;
-  const name = branch ?? tryGit(root, "symbolic-ref", "--quiet", "--short", "HEAD")?.trim();
-  if (!name) throw new KnowledgeError("NO_BRANCH", "Check out the handoff's branch, or name it with --branch.");
-  const path = handoffPath(name);
-  const file = join(root, path);
-  let stat;
-  try { stat = lstatSync(file); } catch { return { branch: name, path, removed: false, tracked: false }; }
-  safeHandoffDir(root, false);
-  if (!stat.isFile() || stat.isSymbolicLink()) throw new KnowledgeError("UNSAFE_PATH", `${path} is not a plain file.`);
-  const tracked = tryGit(root, "ls-files", "--error-unmatch", "--", path) !== undefined;
-  unlinkSync(file);
-  return { branch: name, path, removed: true, tracked };
+function inspectClose(options: KnowledgeOptions, branch?: string, expected?: string): HandoffState {
+  if (expected !== undefined) checkHandoffRevision(expected);
+  const state = inspectHandoff(options, handoffProject(options), handoffPath, "Check out the handoff's branch, or name it with --branch.", branch, true);
+  expectHandoffRevision(expected, state);
+  return state;
+}
+
+/** What closeHandoff would do now. Changes nothing. */
+export function previewCloseHandoff(options: KnowledgeOptions, branch?: string, expected?: string): { branch: string; path: string; tracked: boolean; wouldRemove: boolean; revision: string } {
+  const state = inspectClose(options, branch, expected);
+  return { branch: state.branch, path: state.path, tracked: state.tracked, wouldRemove: state.existing !== null, revision: handoffRevision(state) };
+}
+
+/** `mex handoff done`: delete the branch's handoff from the working tree, only at the `expected` revision when given. */
+export function closeHandoff(options: KnowledgeOptions, branch?: string, expected?: string): { branch: string; path: string; removed: boolean; tracked: boolean } {
+  const state = inspectClose(options, branch, expected);
+  const removed = state.existing !== null;
+  if (removed) applyHandoff(state);
+  return { branch: state.branch, path: state.path, removed, tracked: state.tracked };
 }
 
 /** The branch a pull request most likely targets: the remote's default, else main or master. */

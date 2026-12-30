@@ -36,6 +36,14 @@ function loadConfig(): ReturnType<typeof findConfig> {
   return config;
 }
 
+/**
+ * A dry run reads config without minting a scaffold identity. A missing or
+ * incomplete scaffold fails with the same message either way.
+ */
+function loadConfigFor(options: { dryRun?: boolean }): ReturnType<typeof findConfig> {
+  return options.dryRun ? findConfig() : loadConfig();
+}
+
 export function parseIntArg(raw: string): number {
   const n = Number.parseInt(raw, 10);
   if (!Number.isFinite(n) || n < 0) {
@@ -100,18 +108,83 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
   const { root, discovery } = telemetryProjectLocation(command);
   return getProjectTelemetryContext(root, discovery);
 });
+/** Whether the parsed command, nested or not, was asked for a dry run. */
+function isPreview(actionCommand: Command): boolean {
+  return actionCommand.optsWithGlobals<{ dryRun?: boolean }>().dryRun === true;
+}
+
+/** A refusal that was already printed. Throwing it stops the action and the postAction hook. */
+class RefusedOptionError extends Error {}
+
+/**
+ * Commander hands the token after `--to <name>` to that option even when it is
+ * `--dry-run` or `--`, so the command would run for real. A bare `--dry-run`
+ * passes only when every one follows a `--` and survives as an operand.
+ * `--to=--dry-run` is an explicit literal and passes too.
+ */
+function ignoredDryRun(actionCommand: Command): string | undefined {
+  if (isPreview(actionCommand)) return undefined;
+  // Commander keeps the arguments given to parse() here, untyped. Callers may pass their own.
+  const argv = (program as Command & { rawArgs?: string[] }).rawArgs ?? process.argv;
+  const count = (tokens: readonly string[]) => tokens.filter(token => token === "--dry-run").length;
+  const given = count(argv);
+  if (given === 0) return undefined;
+  const index = argv.indexOf("--dry-run");
+  const separator = argv.indexOf("--");
+  if (separator !== -1 && separator < index && count(actionCommand.args) === given) return undefined;
+
+  const chain: Command[] = [];
+  for (let node: Command | null = actionCommand; node; node = node.parent) chain.unshift(node);
+  const options = chain.flatMap(node => node.options);
+  const command = ["mex", ...chain.slice(1).map(node => node.name())].join(" ");
+  // A hint only: the first value-taking option written just before a bare --dry-run.
+  const takers = argv.flatMap((token, i) => token === "--dry-run" && i > 0
+    ? options.filter(option => option.required && (option.long === argv[i - 1] || option.short === argv[i - 1])) : []);
+  const flag = takers[0]?.long ?? takers[0]?.short;
+  const cause = flag ? `--dry-run was read as the value of ${flag}` : "--dry-run was not read as a flag";
+  const outcome = options.some(option => option.long === "--dry-run")
+    ? `so \`${command}\` would run for real` : `and \`${command}\` has no --dry-run option`;
+  const fix = flag ? `Write ${flag}=--dry-run to use it as literal text.` : "Put it after -- to use it as literal text.";
+  return `Refused to run: ${cause}, ${outcome}. Nothing was changed. ${fix}`;
+}
+
+/** `mex handoff` collects every --branch and --expect, so a repeat is refused and the last one never silently wins. */
+function repeatedBranch(actionCommand: Command): string | undefined {
+  if (actionCommand !== handoffCommand) return undefined;
+  const repeated = ["branch", "expect"].find(name => (actionCommand.getOptionValue(name)?.length ?? 0) > 1);
+  return repeated && `Refused to run: --${repeated} was given more than once. Pass it once. Nothing was changed.`;
+}
+/** A handoff pinned to a previewed revision. */
+function pinnedHandoff(actionCommand: Command): boolean {
+  return actionCommand === handoffCommand && actionCommand.getOptionValue("expect") !== undefined;
+}
+
 program.hook("preAction", async (_thisCommand, actionCommand) => {
   dashboardEntry = false;
+  // A --dry-run that did not take effect, or a repeated --branch, fails closed before anything writes.
+  const refusal = ignoredDryRun(actionCommand) ?? repeatedBranch(actionCommand);
+  if (refusal) {
+    process.exitCode = 1;
+    if (actionCommand.optsWithGlobals<{ json?: boolean }>().json === true) console.log(JSON.stringify({ ok: false, error: { code: "INVALID_OPTION", message: refusal } }));
+    else console.error(refusal);
+    throw new RefusedOptionError(refusal);
+  }
+  // Every dry run skips healing, the first-run notice and telemetry before any of them can write.
+  if (isPreview(actionCommand)) return;
+  // Nothing is healed or recorded before a pinned handoff has checked its revision.
+  if (pinnedHandoff(actionCommand)) return;
   if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
-  // Uninstall, including --dry-run and a later refusal, must not heal rules or write first.
+  // Uninstall, including a later refusal, must not heal rules or write first.
   if (family.name() !== "uninstall") await healPersonalRules();
-  if (["sync", "learn"].includes(family.name()) && family.opts().dryRun) return;
   if (cliStarted && !isFirstRunNoticeExemptCommand(family === program ? undefined : family.name())) showFirstRunNotice();
   cliTelemetry.start(actionCommand);
 });
 program.hook("postAction", async (_thisCommand, actionCommand) => {
+  // A dry run leaves telemetry, the launcher, waiting jobs and the daily review alone.
+  if (isPreview(actionCommand)) return;
+  if (pinnedHandoff(actionCommand) && Number(process.exitCode ?? 0) !== 0) return;
   if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   await cliTelemetry.finish(process.exitCode);
   let family = actionCommand;
@@ -120,8 +193,7 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   if (family.name() === "uninstall" || family.name() === "off" || family.name() === "pause" || family.name() === "capture" || family.name() === "compact"
     || family.name() === "status" || family.name() === "doctor"
     || (family.name() === "report" && (family.opts().ledger || family.opts().holdout))
-    || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))
-    || (["install", "sync", "learn"].includes(family.name()) && family.opts().dryRun)) return;
+    || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))) return;
   // A held or paused default sync must not wake another host’s queued judge.
   // Changing a setting can make a weekly schedule due before it queues a job.
   await maintainLauncher({
@@ -383,19 +455,30 @@ setupCommand.addCommand(new Command("next")
   .action(() => { console.error(REMOVED_SUBCOMMANDS["setup next"]); process.exitCode = 1; }), { hidden: true });
 
 // ── Handoff ──
-program
+const handoffCommand = program
   .command("handoff [line...]")
   .description("Hand this branch to a teammate: write .mex/handoffs/<branch>.md with no AI; `mex handoff done` closes it")
-  .option("--to <name>", "Who it is for")
-  .option("--yes", "Write without asking after the preview")
-  .option("--dry-run", "Show the preview only")
-  .option("--branch <name>", "With done: the handoff's branch")
+  .option("--to <name>", "Who the new handoff is for (not accepted with done)")
+  .option("--yes", "Write without asking after the preview; --dry-run takes precedence")
+  .option("--dry-run", "Preview only and change nothing, even with done or --yes")
+  // Collected so preAction can refuse a repeat, in JSON when asked, after parsing ends.
+  .option<string[]>("--branch <name>", "Only with done: the branch whose handoff to close", (value, previous) => [...(previous ?? []), value])
+  .option<string[]>("--expect <revision>", "Write or close only if nothing changed since the --dry-run that printed this revision", (value, previous) => [...(previous ?? []), value])
   .option("--json", "Print the result as JSON")
-  .addHelpText("after", "\nThe handoff holds the branch, uncommitted file names, your last ask, the last failing\ncommand and one optional line of yours. It passes a secret scan and a check for names,\nhosts and emails the repo doesn't already contain. You commit it; MEX never pushes.\nThe next agent session on the branch gets it once. It closes when the branch merges,\nat the receiver's first commit, or with `mex handoff done`.\n")
-  .action(async (words: string[], opts: { to?: string; yes?: boolean; dryRun?: boolean; branch?: string; json?: boolean }) => {
+  .addHelpText("after", "\nThe handoff holds the branch, uncommitted file names, your last ask, the last failing\ncommand and one optional line of yours. It passes a secret scan and a check for names,\nhosts and emails the repo doesn't already contain. You commit it; MEX never pushes.\nThe next agent session on the branch gets it once. It closes when the branch merges,\nat the receiver's first commit, or with `mex handoff done`.\n"
+    + "\nA new handoff always belongs to the current branch. --branch works only with\n"
+    + "`mex handoff done`, to close another branch's handoff.\n"
+    + "--dry-run is a pure preview: it writes, replaces and removes nothing, even with\n"
+    + "`done` or --yes.\n"
+    + "To guard a later run, pass the revision --dry-run printed as --expect <revision>,\n"
+    + "with --yes when writing. MEX changes nothing if the handoff, branch or new content\n"
+    + "differs from that preview.\n"
+    + "MEX replaces or closes an existing handoff file only when that file identifies the\n"
+    + "same branch. Different branch names can map to the same file name.\n")
+  .action(async (words: string[], { branch, expect, ...opts }: { to?: string; yes?: boolean; dryRun?: boolean; branch?: string[]; expect?: string[]; json?: boolean }) => {
     try {
       const { runHandoff } = await import("./knowledge/handoff-cli.js");
-      process.exitCode = await runHandoff(words, opts);
+      process.exitCode = await runHandoff(words, { ...opts, branch: branch?.[0], expect: expect?.[0] });
     } catch (error) {
       const err = error as { code?: string; message: string };
       if (opts.json) console.log(JSON.stringify({ ok: false, error: { code: err.code ?? "HANDOFF_FAILED", message: err.message } }));
@@ -632,7 +715,7 @@ graphCommand
   .option("--dry-run", "Print the migration prompt without launching an agent")
   .action(async (opts) => {
     try {
-      const config = loadConfig();
+      const config = loadConfigFor(opts);
       const { runGraphGround } = await import("./graph/cli-ground.js");
       const { wikiGroundingDocumentReader } = await import("./wiki/grounding/document-reader.js");
       await runGraphGround(config, opts, { documentReader: wikiGroundingDocumentReader });
@@ -650,7 +733,7 @@ graphCommand
   .option("--json", "Output the result as JSON")
   .action(async (opts) => {
     try {
-      const config = loadConfig();
+      const config = loadConfigFor(opts);
       const { runCompactFingerprints } = await import("./fingerprint-compaction.js");
       runCompactFingerprints(config, {
         dryRun: opts.dryRun === true,
@@ -813,6 +896,14 @@ program
   ].join("\n"))
   .action(async (options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string; review?: boolean }) => {
     try {
+      // These options open a writer or save a setting, so a preview refuses them before any module loads.
+      // runLearnCommand checks the last two only after opening the record and requiring a registered repo.
+      // --model-setup and --no-weekly only shape a real run; the preview accepts them and writes nothing for them.
+      if (options.dryRun) {
+        if (options.review) throw new Error("Use --review without --dry-run. Reviewing learned rules can save changes; --dry-run only previews sources.");
+        if (options.raiseCeiling) throw new Error("Use --raise-ceiling by itself to approve a higher limit for the waiting job.");
+        if (options.agent !== undefined) throw new Error("Set the agent without --dry-run, or use the existing setting for a preview.");
+      }
       if (options.review) {
         const { runLearnReview } = await import("./repo-start/review-list.js");
         await runLearnReview();
@@ -1343,8 +1434,9 @@ export function runCli(): void {
     process.exitCode = 1;
   } else {
     if (runRemovedCommand(process.argv.slice(2))) return;
+    // finish() does nothing when preAction skipped cliTelemetry.start, as on a dry run or a refusal.
     program.parseAsync().catch((err: Error) => {
-      console.error(err.message);
+      if (!(err instanceof RefusedOptionError)) console.error(err.message);
       process.exitCode = 1;
     }).finally(() => cliTelemetry.finish(process.exitCode));
   }

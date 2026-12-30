@@ -3,8 +3,9 @@ import { join } from "node:path";
 import { mexHomeDir } from "./global-config.js";
 
 export async function healPersonalRules(): Promise<void> {
-  // A personal rule that moved is hidden again before the command, including a
-  // dry run. The check reads files only; Git runs when a recorded file is gone.
+  // A personal rule that moved is hidden again before the command. The CLI skips
+  // this on a dry run, which writes nothing. The check reads files only; Git runs
+  // when a recorded file is gone.
   try {
     const { commandNeedsPersonalExcludeHeal } = await import("./knowledge/personal-exclude-fast.js");
     if (commandNeedsPersonalExcludeHeal(process.cwd())) {

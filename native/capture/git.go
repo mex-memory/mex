@@ -83,6 +83,7 @@ func gitDirs(checkout string) (dir, common string, ok bool) {
 }
 
 // Branch is the checked-out branch, or "" on a detached HEAD or no git.
+// Only the line ending is stripped: git allows Unicode spaces in a name.
 func Branch(checkout string) string {
 	dir, _, ok := gitDirs(checkout)
 	if !ok {
@@ -92,7 +93,10 @@ func Branch(checkout string) string {
 	if err != nil {
 		return ""
 	}
-	ref, found := strings.CutPrefix(strings.TrimSpace(head), "ref: refs/heads/")
+	if line, ended := strings.CutSuffix(head, "\n"); ended {
+		head = strings.TrimSuffix(line, "\r")
+	}
+	ref, found := strings.CutPrefix(head, "ref: refs/heads/")
 	if !found || ref == "" || strings.ContainsAny(ref, "\x00\n") {
 		return ""
 	}

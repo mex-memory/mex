@@ -1,11 +1,15 @@
 package capture
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
+	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/record/place"
@@ -47,39 +51,113 @@ type Handoff struct {
 	Body   string
 }
 
-// ParseHandoff reads the front matter and body of a handoff file.
+// ParseHandoff reads the front matter and body of a version 1 handoff file.
+// src/knowledge/handoff-format.ts holds the same rules. The front matter
+// sits between two exact "---" lines, with no byte order mark, and holds
+// one "key: value" per line: mex, version, branch, from and created once
+// each, to at most once, and nothing else.
 func ParseHandoff(text string) (Handoff, bool) {
+	// The limit counts the bytes as stored, before CRLF becomes LF.
+	if len(text) > maxHandoffFile || !utf8.ValidString(text) || strings.IndexByte(text, 0) >= 0 {
+		return Handoff{}, false
+	}
 	text = strings.ReplaceAll(text, "\r\n", "\n")
 	rest, ok := strings.CutPrefix(text, "---\n")
-	if !ok {
+	if !ok || strings.IndexByte(text, '\r') >= 0 {
 		return Handoff{}, false
 	}
-	front, body, ok := strings.Cut(rest, "\n---\n")
-	if !ok {
-		return Handoff{}, false
-	}
-	var h Handoff
-	kind := ""
-	for _, line := range strings.Split(front, "\n") {
-		k, v, found := strings.Cut(line, ":")
+	fields := map[string]string{}
+	for {
+		line, after, found := strings.Cut(rest, "\n")
 		if !found {
-			continue
+			return Handoff{}, false
 		}
-		v = strings.Trim(strings.TrimSpace(v), `"'`)
-		switch strings.TrimSpace(k) {
-		case "mex":
-			kind = v
-		case "branch":
-			h.Branch = v
-		case "from":
-			h.From = v
+		rest = after
+		if line == "---" {
+			break
+		}
+		k, raw, _ := strings.Cut(line, ": ")
+		v := handoffField(k, raw)
+		if v == "" || fields[k] != "" {
+			return Handoff{}, false
+		}
+		fields[k] = v
+	}
+	// Every stored value is nonempty, so a missing field reads as "".
+	for _, k := range []string{"mex", "version", "branch", "from", "created"} {
+		if fields[k] == "" {
+			return Handoff{}, false
 		}
 	}
-	h.Body = strings.TrimSpace(body)
-	if kind != "handoff" || h.Branch == "" || h.Body == "" {
+	body := strings.TrimFunc(rest, handoffSpace)
+	if body == "" {
 		return Handoff{}, false
 	}
-	return h, true
+	return Handoff{Branch: fields["branch"], From: fields["from"], Body: body}, true
+}
+
+// handoffSpace covers every rune that Go or JavaScript trims.
+func handoffSpace(r rune) bool { return unicode.IsSpace(r) || r == '\uFEFF' }
+
+// handoffField decodes one value, or returns "" when the key or value is
+// invalid. mex, version and created take only the bare form MEX writes.
+func handoffField(k, raw string) string {
+	switch k {
+	case "mex":
+		if raw == "handoff" {
+			return raw
+		}
+	case "version":
+		if raw == "1" {
+			return raw
+		}
+	case "created":
+		// The round trip refuses spellings other than YYYY-MM-DD.
+		if d, err := time.Parse(time.DateOnly, raw); err == nil && d.Format(time.DateOnly) == raw {
+			return raw
+		}
+	case "branch", "from", "to":
+		return handoffScalar(raw)
+	}
+	return ""
+}
+
+// handoffScalar decodes a JSON string as Node writes it, or a legacy plain
+// or single-quoted value. Padded values are refused, never trimmed.
+func handoffScalar(raw string) string {
+	v := raw
+	switch {
+	case raw == "":
+		return ""
+	case raw[0] == '"':
+		// encoding/json skips trailing space, so the quote must end the line.
+		if raw[len(raw)-1] != '"' || json.Unmarshal([]byte(raw), &v) != nil {
+			return ""
+		}
+	case raw[0] == '\'':
+		if len(raw) < 2 || raw[len(raw)-1] != '\'' || strings.ContainsAny(raw[1:len(raw)-1], `'"\`) {
+			return ""
+		}
+		v = raw[1 : len(raw)-1]
+	case !handoffPlain(raw):
+		return ""
+	}
+	// encoding/json may turn an unpaired surrogate escape into U+FFFD.
+	if strings.TrimFunc(v, handoffSpace) != v ||
+		strings.ContainsFunc(v, func(r rune) bool { return unicode.IsControl(r) || r == utf8.RuneError }) {
+		return ""
+	}
+	return v
+}
+
+// handoffPlain reports an unquoted value that reads one way only. Others
+// need a JSON string.
+func handoffPlain(v string) bool {
+	return !strings.ContainsAny(v, "'\"\\\u2028\u2029\uFEFF") &&
+		strings.IndexByte("[]{},&*!|>%@`#", v[0]) < 0 &&
+		(strings.IndexByte("-?:", v[0]) < 0 || (len(v) > 1 && v[1] != ' ')) &&
+		!strings.Contains(v, ": ") && !strings.HasSuffix(v, ":") && !strings.Contains(v, " #") &&
+		v != "~" && !strings.EqualFold(v, "null")
 }
 
 // readHandoff reads the branch's handoff from the working tree. Redirected
@@ -147,6 +225,10 @@ func HandoffCarry(ev contract.Event) (Carry, bool) {
 		body = clip(body, maxHandoffText-len("…")) + "…"
 	}
 	text := "Handoff for " + branch + " from a teammate (written by `mex handoff`, not verified):\n" + body
+	// The checkout may have switched branches while git ran.
+	if Branch(ev.Checkout) != branch {
+		return Carry{}, false
+	}
 	return Carry{EntryID: "mex:handoff", NoticeID: "handoff:" + place.ShortHash(ev.Checkout+"\x00"+branch+"\x00"+commit), Text: text, Tokens: Tokens(text)}, true
 }
 

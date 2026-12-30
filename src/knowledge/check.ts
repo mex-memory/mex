@@ -331,7 +331,7 @@ export function runCheck(options: CheckOptions): CheckReport {
   // A handoff closes before its branch merges; one left in a pull request to
   // the default branch would reach everyone.
   if (diff) for (const left of handoffLeftovers(root, diff)) {
-    report.findings.push({ kind: "diff", path: join(root, left.path), message: `a handoff is still in this branch; run \`mex handoff done\` and commit the deletion before merging`, proven: left.proven });
+    report.findings.push({ kind: "diff", path: join(root, left.path), message: `a handoff is still in this branch; inspect the file to find its owner branch, only use \`mex handoff done --branch <name>\` for the correct owner, and commit the deletion before merging`, proven: left.proven });
   }
 
   report.problems = report.findings.filter(f => f.proven).length;
