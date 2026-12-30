@@ -1,6 +1,7 @@
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { offsetDateTime } from "../offset-datetime.js";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import { shortHash } from "../record/project.js";
@@ -24,8 +25,8 @@ export interface FilterInput { messages: Message[]; notes: NoteInput[]; files: A
 export interface ScanWindow { after: number; carry?: number[]; deferred?: number[]; through?: number; more?: boolean; }
 interface Journal { id: number; session_id: string; ts: string; text: string; marks: string; last_seen_at: string; paused: number; agent: string; }
 const Metadata = z.object({ version: z.literal(1), project_id: z.string(), checkout: z.string(), agent: z.string(),
-  session_id: z.string(), seen_at: z.string().datetime({ offset: true }), finished: z.boolean(), transcript: z.string().max(4096),
-  branch: z.string().min(1).max(1024).optional(), head: z.string().regex(/^[a-f0-9]{40,64}$/u).optional(), position_at: z.string().datetime({ offset: true }).optional() }).strict();
+  session_id: z.string(), seen_at: offsetDateTime, finished: z.boolean(), transcript: z.string().max(4096),
+  branch: z.string().min(1).max(1024).optional(), head: z.string().regex(/^[a-f0-9]{40,64}$/u).optional(), position_at: offsetDateTime.optional() }).strict();
 export const ackKey = (session: string) => `filter.session.${shortHash(session)}`;
 export function acknowledged(writer: RecordWriter, project: string, session: string): number {
   const n = Number(writer.setting(project, ackKey(session)) ?? 0);
@@ -62,7 +63,7 @@ function readDeliveredEntry(personal: string | undefined, checkout: string, id: 
 export function timestampNs(value: string): bigint | undefined {
   const milliseconds = Date.parse(value);
   if (!Number.isFinite(milliseconds)) return undefined;
-  const fraction = (value.match(/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/u)?.[1] ?? "").padEnd(9, "0").slice(3, 9);
+  const fraction = (value.match(/\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/u)?.[1] ?? "").padEnd(9, "0").slice(3, 9);
   return BigInt(milliseconds) * 1_000_000n + BigInt(fraction || "0");
 }
 function heartbeat(writer: RecordWriter, agent: string, session: string): bigint | undefined {

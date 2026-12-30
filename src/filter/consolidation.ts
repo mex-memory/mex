@@ -171,7 +171,7 @@ export async function consolidateNext(writer: RecordWriter, project: string, par
   let plan: Grouping, tokens = 0;
   const saved = writer.setting(project, `learning.plan.${pending}`);
   let cached: { identity: string; plan?: unknown } | undefined;
-  if (saved && Buffer.byteLength(saved) <= 512 << 10) { try { cached = z.object({ identity: z.string(), plan: z.unknown() }).strict().parse(JSON.parse(saved)); } catch { /* replan invalid cache */ } }
+  if (saved && Buffer.byteLength(saved) <= 512 << 10) { try { cached = z.object({ identity: z.string(), plan: z.unknown().optional() }).strict().parse(JSON.parse(saved)); } catch { /* replan invalid cache */ } }
   if (cached?.identity === identity) plan = validatePlan(cached.plan, candidates, inventory);
   else if (!candidates.length) plan = { groups: [] };
   else {

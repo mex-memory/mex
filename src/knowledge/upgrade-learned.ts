@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { utcDateTime } from "../offset-datetime.js";
 import { automaticCheckoutEnabled } from "../controls/index.js";
 import { readProof, noteKey } from "../learn-deeper/coverage.js";
 import { PinnedTree, readRemote } from "../learn-deeper/git.js";
@@ -54,7 +55,7 @@ type RunState = z.infer<typeof State>;
 type Run = { id: string; pin: string | null; state: string | null };
 type Target = { review?: string; recent?: boolean; id: string; text: string; quote?: string; scope: string[]; raw: string; revision: string; proof: string };
 
-function parsed<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, value: string | null): T | undefined {
+function parsed<T>(schema: z.ZodType<T>, value: string | null): T | undefined {
   try { return schema.safeParse(JSON.parse(value ?? "")).data; } catch { return undefined; }
 }
 
@@ -90,7 +91,7 @@ function dueRuns(writer: RecordWriter, project: string, checkout: string, now: n
 }
 
 const Recent = z.object({
-  expires: z.string().datetime(),
+  expires: utcDateTime,
   targets: z.array(z.object({ id: EntryIdSchema, hash: z.string(), confirmed: z.string().optional() }).strict()).max(8),
 }).strict();
 

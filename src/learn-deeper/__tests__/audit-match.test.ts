@@ -154,3 +154,16 @@ it("reads a single path named as a bare string as that path's list, and still re
   expect(parseTriage(reply("repo"), units, byId).observations).toMatchObject([{ scope: "repo" }]);
   expect(parseTriage(reply(""), units, byId).drops).toEqual({ format: 1 });
 });
+
+it("keeps a UTC line time without seconds and drops an offset timestamp", () => {
+  const quote = "Keep `queueTransport`, because retries must be serialized.";
+  const at = "2026-12-01T08:30Z";
+  const change = candidate(1, quote, { at, lines: [{ id: "a", at, role: "maintainer", text: quote }] });
+  const units = prUnits([change]), byId = new Map([[change.id, change]]);
+  const reply = JSON.stringify({ o: [{ i: "i1", q: quote, n: fields.norm, w: fields.why,
+    k: fields.kind, s: fields.scope, f: fields.form, g: fields.stated_as_rule, r: fields.response }] });
+  expect(parseTriage(reply, units, byId).observations).toMatchObject([{ at }]);
+  const offset = "2026-12-01T08:30:00+00:00";
+  const shifted = candidate(1, quote, { at: offset, lines: [{ id: "a", at: offset, role: "maintainer", text: quote }] });
+  expect(parseTriage(reply, prUnits([shifted]), new Map([[shifted.id, shifted]])).drops).toEqual({ source: 1 });
+});

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { utcDateTime } from "../offset-datetime.js";
 import { EntrySchema, type KnowledgeEntry } from "../knowledge/entry.js";
 import type { RecordWriter } from "../record/index.js";
 import { shortHash } from "../record/project.js";
@@ -18,7 +19,7 @@ export const JudgementSchema = z.object({
   position: z.object({ branch: z.string().max(1024).nullable(), head: z.string().regex(/^[a-f0-9]{40,64}$/u).nullable() }).strict(),
   entry_hash: sha, checks_hash: sha, evaluation_hash: sha.optional(), files: z.array(z.object({ path: z.string().min(1).max(512), hash: sha.nullable() }).strict()).max(JUDGE_LIMITS.files),
   result: z.enum(["still-true", "rewritten", "cannot-tell"]), label: z.literal("checked by model"),
-  model: z.string().min(1).max(128), model_version: z.string().min(1).max(128).optional(), at: z.string().datetime(), rewrite: EntrySchema.optional(),
+  model: z.string().min(1).max(128), model_version: z.string().min(1).max(128).optional(), at: utcDateTime, rewrite: EntrySchema.optional(),
 }).strict();
 export const resultKey = (checkout: string, id: string) => `judge.${shortHash(checkout)}.${id}`;
 

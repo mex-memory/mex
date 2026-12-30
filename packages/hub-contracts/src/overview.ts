@@ -100,7 +100,7 @@ export const OverviewFocusPanelSchema = z.union([
   overviewUnavailablePanel,
 ]);
 
-const overviewActivityAvailable = ActivityResponseSchema.innerType().extend({
+const overviewActivityAvailable = z.strictObject(ActivityResponseSchema.shape).extend({
   availability: z.literal("available"),
   observedAt: HubIsoTimestampSchema,
   items: z.array(ActivityItemSchema).max(5),
@@ -119,7 +119,7 @@ export const OverviewActivityPanelSchema = z.union([
   overviewUnavailablePanel,
 ]);
 
-export const OverviewGraphHealthDetailsSchema = GraphHealthDetailsSchema.innerType().omit({
+export const OverviewGraphHealthDetailsSchema = z.strictObject(GraphHealthDetailsSchema.shape).omit({
   activeJobId: true,
 }).strict().superRefine((value, context) => {
   if (
@@ -142,7 +142,7 @@ export const OverviewGraphHealthDetailsSchema = GraphHealthDetailsSchema.innerTy
   }
 });
 
-export const OverviewWikiHealthDetailsSchema = WikiHealthDetailsSchema.innerType().omit({
+export const OverviewWikiHealthDetailsSchema = z.strictObject(WikiHealthDetailsSchema.shape).omit({
   activeJobId: true,
 }).strict().superRefine((value, context) => {
   if (

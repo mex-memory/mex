@@ -175,6 +175,11 @@ it("round-trips the canonical reason kinds and keeps historical kinds readable",
     expect(noteProbe(item.id, "wrong", options(), legacy)).toBe(true);
     expect(agentReports(writer.location.home, project, checkout).get(`${item.id}:${item.entry_hash}`)).toMatchObject({ kind, reason: kind });
   }
+  const item = save(learned("mx_guidshape"));
+  const invocation = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+  const report = { version: 1, type: "agent-report", kind: "other", reason: "guid", entry_hash: item.entry_hash, invocation };
+  expect(noteProbe(item.id, "wrong", options(), report)).toBe(true);
+  expect(agentReports(writer.location.home, project, checkout).get(`${item.id}:${item.entry_hash}`)).toMatchObject({ kind: "other", reason: "guid" });
 });
 
 it("returns a clear failure and queues nothing when the native report cannot be saved", async () => {

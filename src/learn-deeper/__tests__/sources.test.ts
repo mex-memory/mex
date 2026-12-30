@@ -4,7 +4,7 @@ import { ForgeClient } from "../forge.js";
 import { PinnedTree } from "../git.js";
 import { githubReviews } from "../github.js";
 import { gitlabInventory, gitlabReviews } from "../gitlab.js";
-import { BACKFILL_PULLS_PER_BATCH, orderBackfillPulls, promptEstimate, quoteTokens } from "../plan.js";
+import { BACKFILL_PULLS_PER_BATCH, orderBackfillPulls, PlanFields, promptEstimate, quoteTokens } from "../plan.js";
 import { Reviewers } from "../reviewers.js";
 import { BACKFILL_REVIEW_LIMIT, cleanSourceText, documentExcerpt, prioritizeReviews, redactReviews, repositoryFromRemote, reviewRelevance,
   spreadPulls,
@@ -261,4 +261,12 @@ it("reports the anonymous GitLab discussion gap and respects the host's retry-af
     reviews: [], gaps: ["Some GitLab discussions need a login."],
   });
   await expect(client.get("/projects/3")).rejects.toMatchObject({ problem: "rate-limit", retryAt: expect.any(Number) });
+});
+
+it("keeps quoted plan timestamps, including omitted seconds and offsets", () => {
+  const since = PlanFields.shape.since;
+  for (const value of ["2026-12-01T08:30Z", "2026-12-01T08:30:00Z", "2026-12-01T08:30+05:30", "2026-12-01T08:30+0530"]) {
+    expect(since.parse(value)).toBe(value);
+  }
+  expect(since.safeParse("2026-12-01T08:30").success).toBe(false);
 });

@@ -31,6 +31,11 @@ const norm = z.object({ ...writerFields, support: z.array(z.string()).min(1).max
   extends: z.string().optional(), refusal: z.string().optional(), lint: WriterEntry.shape.lint, alternatives: WriterEntry.shape.alternatives,
   follow: z.array(z.string().max(300)).max(4).optional(), check: z.unknown().optional() }).strict();
 const choiceNorm = norm.extend({ localQuote: z.string().trim().min(1).max(1800).optional() });
+// After preprocess, scope is already "repo" or a path list. Revalidate that shape
+// so the joined fidelity text still meets the writer limits.
+const parsedChoiceNorm = choiceNorm.extend({
+  scope: z.union([z.literal("repo"), z.array(z.string().trim().min(1).max(300)).min(1).max(12)]),
+});
 // In a new job the complete action must fit the agent's one-line instruction.
 // A second action or restriction must never be demoted to a removable reason.
 const fidelityNorm = choiceNorm.extend({ reason: z.string().trim().min(1).max(400).optional() })
@@ -42,7 +47,7 @@ const fidelityNorm = choiceNorm.extend({ reason: z.string().trim().min(1).max(40
     const text = /[.!?]$/u.test(row.text) ? row.text : row.text + ".";
     const joined = text + " " + reason;
     return { ...row, text: joined };
-  }).pipe(choiceNorm);
+  }).pipe(parsedChoiceNorm);
 const doc = z.object({ ...writerFields, source: z.string().max(512), quote: z.string().trim().min(1).max(1800)
   .refine(text => text.split(/\s+/u).length <= 30), check: z.unknown().optional() }).strict();
 const citedDoc = doc.extend({ also: z.array(doc.pick({ source: true, quote: true })).max(3).optional() });

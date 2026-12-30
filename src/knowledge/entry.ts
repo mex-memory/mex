@@ -93,7 +93,10 @@ export const CheckSchema = z.discriminatedUnion("kind", [
     saw: z.object({ exists: z.boolean(), hash: hash.optional() }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("section"), target: z.object({ file, heading: line }).strict(), saw: z.object({ hash }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("source"), target: z.union([
-    z.object({ file }).strict(), z.object({ url: z.string().url().max(2048).refine(s => /^https?:\/\//u.test(s), "Expected HTTP or HTTPS") }).strict(),
+    z.object({ file }).strict(), z.object({ url: z.string().max(2048).refine(s => {
+      if (!/^https?:\/\//u.test(s)) return false;
+      try { new URL(s); return true; } catch { return false; }
+    }, "Expected HTTP or HTTPS") }).strict(),
   ]), saw: z.object({ hash }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("value"), target: z.object({ file, symbol: line }).strict(), saw: z.object({ value }).strict() }).strict(),
   z.object({ ...checkBase, kind: z.literal("symbol"), target: z.object({ file, symbol: line }).strict(), saw: z.object({ fingerprint: line }).strict() }).strict(),

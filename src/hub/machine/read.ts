@@ -1,5 +1,5 @@
 import { lstatSync } from "node:fs";
-import { z } from "zod";
+import { offsetDateTime } from "../../offset-datetime.js";
 import type { EntryCheck, KnowledgeEntry } from "../../knowledge/entry.js";
 import type { RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
@@ -44,7 +44,7 @@ export function mostRecentCheckout(hooks: RecordReader | undefined, project: str
 
 export const emptyStatusCounts = () => ({ upToDate: 0, limited: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, noCheck: 0 });
 
-const editTimestamp = z.string().datetime({ offset: true });
+const editTimestamp = offsetDateTime;
 
 /** Native checks record whole seconds. Older day-only references cannot order an edit and a check. */
 export function knowledgeEditedAt(source: KnowledgeEntry["mex"]["source"]): number | undefined {

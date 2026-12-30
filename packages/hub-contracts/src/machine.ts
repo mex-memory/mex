@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isoTimestampSchema } from "./iso-timestamp.js";
 
 const hubModeSchema = z.enum(["background", "terminal"]);
 const versionSchema = z.string().min(1);
@@ -15,7 +16,7 @@ export const MachineHelloSchema = z.object({
 
 export const MachineBootstrapSchema = z.object({
   csrfToken: z.string().min(1),
-  expiresAt: z.string().datetime({ offset: true }),
+  expiresAt: isoTimestampSchema(true),
 });
 
 export const MachineSessionSchema = MachineBootstrapSchema.extend({
@@ -59,7 +60,16 @@ export type MachineCheckout = z.infer<typeof checkoutSchema>;
 export type MachineProblem = z.infer<typeof MachineProblemSchema>;
 
 const countSchema = z.number().int().nonnegative();
-const isoTimeSchema = z.string().datetime({ offset: true });
+const isoTimeSchema = isoTimestampSchema(true);
+/** Keep the original source URL bytes; `new URL` is validation only. */
+const sourceUrlSchema = z.string().refine((value) => {
+  try {
+    new URL(value);
+    return true;
+  } catch {
+    return false;
+  }
+}).startsWith("https://");
 
 export const MachineKnowledgeKindSchema = z.enum(["rule", "recipe", "decision", "pitfall", "procedure", "fact", "hint"]);
 export const MachineKnowledgeAudienceSchema = z.enum(["onlyYou", "team", "hint"]);
@@ -79,7 +89,7 @@ export const MachineKnowledgeSummarySchema = MachineKnowledgeStatusCountsSchema.
   onlyYou: countSchema,
   team: countSchema,
   updatingSince: isoTimeSchema.optional(),
-  byKind: z.record(MachineKnowledgeKindSchema, MachineKnowledgeStatusCountsSchema),
+  byKind: z.partialRecord(MachineKnowledgeKindSchema, MachineKnowledgeStatusCountsSchema),
 });
 
 const knowledgeRevisionSchema = z.string().min(1).max(256);
@@ -156,7 +166,7 @@ export const MachineKnowledgeDetailSchema = MachineKnowledgeItemSchema.merge(kno
   revision: knowledgeRevisionSchema,
   source: knowledgeSourceSchema,
   evidence: z.string().max(8192).optional(),
-  sourceUrl: z.string().url().startsWith("https://").optional(),
+  sourceUrl: sourceUrlSchema.optional(),
   trialWrong: z.boolean().optional(),
   checkNotSaved: z.boolean().optional(),
   checkConflict: z.string().min(1).max(1024).optional(),
@@ -184,8 +194,8 @@ export const MachineKnowledgePageSchema = z.object({
   nextCursor: z.string().nullable(),
   counts: z.object({
     status: MachineKnowledgeStatusCountsSchema,
-    kind: z.record(MachineKnowledgeKindSchema, countSchema),
-    audience: z.record(MachineKnowledgeAudienceSchema, countSchema),
+    kind: z.partialRecord(MachineKnowledgeKindSchema, countSchema),
+    audience: z.partialRecord(MachineKnowledgeAudienceSchema, countSchema),
   }),
 });
 
@@ -287,7 +297,7 @@ const reviewRowSchema = reviewContent.omit({ text: true }).extend({
   choices: z.array(z.object({ key: z.string().max(64), label: z.string().max(1000), evidence: z.string().max(4096).optional() })).max(10).optional(),
   retireTarget: reviewNote.optional(),
   actions: z.array(reviewAction),
-  disabled: z.record(reviewAction, z.string().min(1)).optional(),
+  disabled: z.partialRecord(reviewAction, z.string().min(1)).optional(),
 });
 const reviewKeyMatches = ({ key, repoId, cardId }: z.infer<typeof reviewRowSchema>) => key === `${repoId}:${cardId}`;
 export const MachineReviewRowSchema = reviewRowSchema.refine(reviewKeyMatches);
@@ -303,7 +313,7 @@ export const MachineReviewAnswerSchema = z.object({
   choice: z.string().min(1).max(1000), claim: z.string().max(500).optional(), knowledgeKey: knowledgeKeySchema.optional(),
 });
 export type MachineReviewAnswer = z.infer<typeof MachineReviewAnswerSchema>;
-export const MachineReviewCountsSchema = z.object({ total: countSchema, byRepo: z.record(countSchema) });
+export const MachineReviewCountsSchema = z.object({ total: countSchema, byRepo: z.record(z.string(), countSchema) });
 export const MachineReviewQueueSchema = MachineReviewCountsSchema.extend({
   cards: z.array(MachineReviewRowSchema).max(100).readonly(),
   nextCursor: z.string().nullable(),
@@ -389,7 +399,7 @@ export const MachineHomeSchema = homeMetricsSchema.extend({
   pending: z.boolean().optional(),
   activityUpdating: z.boolean().optional(),
   activityReady: z.boolean().optional(),
-  byRepo: z.record(homeMetricsSchema).readonly(),
+  byRepo: z.record(z.string(), homeMetricsSchema).readonly(),
   needs: z.array(z.object({
     id: z.string(),
     repoId: z.string(),
@@ -397,8 +407,8 @@ export const MachineHomeSchema = homeMetricsSchema.extend({
     waitingSince: isoTimeSchema,
     kind: z.enum(["rule", "missingFolder"]).optional(),
   })).max(20).readonly(),
-  needsCount: z.record(z.object({ count: countSchema, oldest: isoTimeSchema })).readonly(),
-  knowledge: z.record(MachineKnowledgeSummarySchema.extend({
+  needsCount: z.record(z.string(), z.object({ count: countSchema, oldest: isoTimeSchema })).readonly(),
+  knowledge: z.record(z.string(), MachineKnowledgeSummarySchema.extend({
     onTrial: countSchema.optional(),
     proposals: countSchema.optional(),
     checkedAt: isoTimeSchema.optional(),
@@ -644,7 +654,7 @@ export const MachineSetupPathRequestSchema = z.object({ path: setupPath }).stric
 export const MachineSetupPathSchema = z.object({ folder: MachineSetupFolderSchema.optional(), problem: z.string().min(1).optional() });
 
 export const MachineSetupStartRequestSchema = z.object({
-  requestId: z.string().uuid(),
+  requestId: z.guid(),
   repos: z.array(z.object({
     path: setupPath, withoutGit: z.boolean().optional(),
     /** Explicitly repeat free setup for this registered checkout. */
@@ -653,7 +663,7 @@ export const MachineSetupStartRequestSchema = z.object({
 }).strict();
 /** C4: point a repo whose folder moved at its new folder. */
 export const MachineLocateRequestSchema = z.object({
-  requestId: z.string().uuid(),
+  requestId: z.guid(),
   from: z.string().min(1).max(4096),
   path: setupPath,
 }).strict();
@@ -886,7 +896,7 @@ export const MachineAgentRepairPreviewSchema = z.discriminatedUnion("type", [
     type: z.literal("browser"),
     agentId: MachineAgentIdSchema,
     revision: z.string().min(1).max(256),
-    previewToken: z.string().uuid().optional(),
+    previewToken: z.guid().optional(),
     changes: z.array(repairChangeSchema).min(1).max(16),
   }),
   z.object({
@@ -899,7 +909,7 @@ export const MachineAgentRepairPreviewSchema = z.discriminatedUnion("type", [
 
 export const MachineAgentRepairRequestSchema = z.object({
   revision: z.string().regex(/^[a-f0-9]{64}$/u),
-  previewToken: z.string().uuid(),
+  previewToken: z.guid(),
 }).strict();
 
 export const MachineAgentRepairResultSchema = z.object({ agent: MachineAgentSchema });
@@ -1238,7 +1248,7 @@ const ruleFile = z.object({
 });
 const ruleUpdate = z.object({
   state: z.enum(["preview", "waiting", "updated", "changed", "failed"]),
-  revision: z.string().uuid().optional(),
+  revision: z.guid().optional(),
   files: z.array(z.object({ path: knowledgePathSchema, patch: z.string(), masked: z.boolean().optional() })),
   agents: z.array(z.enum(["claude-code", "codex", "copilot", "cursor", "gemini", "opencode"])),
   message: z.string().optional(),
@@ -1246,7 +1256,7 @@ const ruleUpdate = z.object({
 export const MachineRuleWriteSchema = z.discriminatedUnion("action", [
   MachineKnowledgeCheckoutSchema.extend({ action: z.literal("preview") }),
   MachineKnowledgeCheckoutSchema.extend({ action: z.literal("refresh") }),
-  MachineKnowledgeCheckoutSchema.extend({ action: z.enum(["apply", "now"]), revision: z.string().uuid() }),
+  MachineKnowledgeCheckoutSchema.extend({ action: z.enum(["apply", "now"]), revision: z.guid() }),
   MachineKnowledgeCheckoutSchema.extend({ action: z.literal("answer"), id: z.string().regex(/^[a-f0-9]{24}$/u),
     revision: z.string().regex(/^[a-f0-9]{64}$/u), choice: z.enum(["1", "2"]) }),
 ]);
@@ -1308,7 +1318,7 @@ export const MachineHealthSchema = z.object({
 export const MachineHealthSnapshotSchema = z.object({ ...machineSnapshot, health: MachineHealthSchema.optional() });
 export const MachineBugReportSchema = z.object({ text: z.string().min(1).max(32 << 10) });
 export const MachineRestoreRequestSchema = z.object({
-  date: z.string().date(), requestId: z.string().uuid(), confirmed: z.literal(true),
+  date: z.string().date(), requestId: z.guid(), confirmed: z.literal(true),
 }).strict();
 export const MachineRestoreResultSchema = z.object({ restored: z.literal(true), date: z.string().date(), already: z.boolean().optional() });
 

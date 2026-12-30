@@ -4,7 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "@/lib/utils"
 
 const buttonVariants = cva(
-  "group/button inline-flex shrink-0 items-center justify-center rounded-lg border border-transparent bg-clip-padding text-sm font-[500] whitespace-nowrap no-underline transition-[color,background-color,border-color,box-shadow,transform] outline-none select-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/35 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0 [&_svg:not([class*='size-'])]:size-4",
+  "group/button inline-flex shrink-0 items-center justify-center border bg-clip-padding font-[500] whitespace-nowrap no-underline transition-[color,background-color,border-color,box-shadow,transform] outline-none select-none focus-visible:ring-3 active:not-aria-[haspopup]:translate-y-px disabled:pointer-events-none disabled:opacity-50 aria-invalid:border-destructive aria-invalid:ring-3 aria-invalid:ring-destructive/20 dark:aria-invalid:border-destructive/50 dark:aria-invalid:ring-destructive/40 [&_svg]:pointer-events-none [&_svg]:shrink-0",
   {
     variants: {
       variant: {
@@ -33,6 +33,29 @@ const buttonVariants = cva(
         "icon-lg": "size-9",
       },
     },
+    // Shared defaults apply only where the variant or size sets none of its own.
+    compoundVariants: [
+      {
+        variant: ["default", "secondary", "ghost", "destructive", "link"],
+        className: "border-transparent",
+      },
+      {
+        variant: ["default", "outline", "secondary", "ghost", "link"],
+        className: "focus-visible:border-ring focus-visible:ring-ring/35",
+      },
+      {
+        size: ["default", "lg", "icon", "icon-lg"],
+        className: "rounded-lg",
+      },
+      {
+        size: ["default", "lg", "icon", "icon-xs", "icon-sm", "icon-lg"],
+        className: "text-sm",
+      },
+      {
+        size: ["default", "lg", "icon", "icon-sm", "icon-lg"],
+        className: "[&_svg:not([class*='size-'])]:size-4",
+      },
+    ],
     defaultVariants: {
       variant: "default",
       size: "default",

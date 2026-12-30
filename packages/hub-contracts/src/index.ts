@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isoTimestampSchema } from "./iso-timestamp.js";
 import { HUB_LIMITS } from "./limits.js";
 export { HUB_LIMITS } from "./limits.js";
 import {
@@ -72,7 +73,7 @@ export const HUB_JOB_PHASES = [
   "interrupted",
 ] as const;
 
-const isoTimestamp = z.string().datetime({ offset: true });
+const isoTimestamp = isoTimestampSchema(true);
 const boundedReason = z.string().trim().min(1).max(512);
 const cursor = z.string().refine(
   (value) => new TextEncoder().encode(value).byteLength <= HUB_LIMITS.maxCursorBytes,
@@ -144,7 +145,7 @@ export const HubProblemDetailsSchema = z.object({
   code: HubProblemCodeSchema,
   detail: z.string().min(1).max(4_096),
   instance: z.string().min(1).max(4_096).optional(),
-  requestId: z.string().uuid(),
+  requestId: z.guid(),
   activeJobId: hubJobId.optional(),
   diagnostics: z.array(HubDiagnosticSchema).max(HUB_LIMITS.maxDiagnosticCount).optional(),
 }).strict();

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { utcDateTime } from "../offset-datetime.js";
 import { LEARNING_AGENTS, modelAgent } from "../model-runner/agents.js";
 import { tokenCount } from "../model-runner/consent.js";
 import { ZERO, type Tokens } from "../record/usage.js";
@@ -30,7 +31,10 @@ export const inputOverhead = 8192;
 // token ceilings and the model's cache-read price see it. Text-only calls need
 // less (2,432 cached on 25 Nov); the reservation stays at the larger prefix.
 export const codexCacheRead = 12_288;
-const iso = z.string().datetime({ offset: true });
+// Zod 3 `datetime({ offset: true })` accepted any four offset digits, such as +99:99.
+// Keep that spelling unchanged so the job's approval check can reject it and ask again.
+// Only a temporary candidate swaps the offset for Z to check the calendar date and clock time.
+const iso = z.string().refine(value => utcDateTime.safeParse(value.replace(/[+-]\d{2}:?\d{2}$/u, "Z")).success);
 const slug = z.object({ host: z.enum(["github.com", "gitlab.com"]), slug: z.string() }).strict()
   .refine(value => repository(value.host, value.slug)?.slug === value.slug);
 

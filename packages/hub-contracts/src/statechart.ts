@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isoTimestampSchema } from "./iso-timestamp.js";
 
 /** Private v1 application seam. These limits also bound storage and browser work. */
 export const STATECHART_LIMITS = Object.freeze({ bytes: 512 * 1024, files: 16, fileBytes: 128 * 1024, states: 80, transitions: 200, rules: 32, traces: 16, steps: 256, evidence: 64, previews: 20, snapshots: 100, ttlMs: 24 * 60 * 60 * 1000, checkerMs: 60_000, checkerBytes: 2 * 1024 * 1024, heapMb: 512, modelStates: 100_000 });
@@ -17,7 +18,7 @@ const evidence = z.object({ id, path: DiagramPathSchema, line: z.number().int().
 const outcome = z.enum(["passed", "violated", "goal-reached", "incomplete", "cancelled", "unavailable", "resource-limited"]);
 export const StatechartArtifactSchema = z.object({
   schemaVersion: z.literal(1), title: label, summary: text, scope: text, subject: text, reader: text,
-  classification: z.enum(["implemented", "proposed", "agreed-model"]), createdAt: z.string().datetime(),
+  classification: z.enum(["implemented", "proposed", "agreed-model"]), createdAt: isoTimestampSchema(),
   states: z.array(state).min(1).max(STATECHART_LIMITS.states), transitions: z.array(transition).max(STATECHART_LIMITS.transitions), initial: refs,
   rules: z.array(rule).max(STATECHART_LIMITS.rules), evidence: z.array(evidence).max(STATECHART_LIMITS.evidence),
   mapping: z.array(z.object({ model: text, targets: refs, evidence: refs }).strict()).max(200),
@@ -84,11 +85,11 @@ export function statechartTerminal(a: StatechartArtifact): string {
   const names = new Map(a.states.map(s => [s.id, s.label]));
   return [`${a.title} — model check: ${a.check.outcome}`, ...a.states.map(s => `[${s.id}] ${s.label}${s.parent ? ` (within ${s.parent}${s.region ? ` / ${s.region}` : ""})` : ""}`), ...a.transitions.map(t => `${names.get(t.from)} -- ${t.event} --> ${names.get(t.to)}${t.condition ? ` [${t.condition}]` : ""}`), ...a.traces.map(t => `${t.kind}: ${t.rule}\n${t.steps.map((s, i) => `${i + 1}. ${names.get(s.state)}${s.transition ? ` via ${s.transition}` : ""}`).join("\n")}${t.kind === "temporal" ? `\n${t.raw}` : ""}`), ...a.rules.map(r => `Rule (${a.check.results.find(x => x.rule === r.id)?.outcome ?? "incomplete"}): ${r.label}`), `Diagram validity: ${a.diagram.validity}. Scope: ${a.scope}`, `Bounds: ${a.check.bounds}`, "Evidence freshness: recorded baselines only; compare current dependencies in Hub.", `Implementation reproduction: ${a.reproduction.outcome}. ${a.reproduction.detail}`, `Omitted: ${a.omissions.join("; ") || "none recorded"}`].join("\n");
 }
-export const DiagramSummarySchema = z.object({ id: DiagramIdSchema, title: label, summary: text, kind: z.enum(["preview", "saved"]), expiresAt: z.string().datetime().nullable(), outcome }).strict();
+export const DiagramSummarySchema = z.object({ id: DiagramIdSchema, title: label, summary: text, kind: z.enum(["preview", "saved"]), expiresAt: isoTimestampSchema().nullable(), outcome }).strict();
 export const DiagramCollectionSchema = z.object({ items: z.array(DiagramSummarySchema).max(120), truncated: z.boolean() }).strict();
 export const DiagramDetailSchema = z.object({ ...DiagramSummarySchema.shape, revision: z.string().regex(/^[a-f0-9]{64}$/u), artifact: StatechartArtifactSchema, freshness: z.array(z.object({ evidence: id, status: z.enum(["unchanged", "changed", "missing", "unverified"]) }).strict()).max(64), alignment: z.enum(["source-mapped", "unverified"]) }).strict();
 export const DiagramSaveRequestSchema = z.object({ revision: z.string().regex(/^[a-f0-9]{64}$/u) }).strict();
-export const DiagramSavePlanSchema = z.object({ token: DiagramIdSchema, previewId: DiagramIdSchema, revision: z.string(), expiresAt: z.string().datetime(), writes: z.array(z.object({ path: DiagramPathSchema, content: z.string().max(STATECHART_LIMITS.bytes) }).strict()).max(18) }).strict();
+export const DiagramSavePlanSchema = z.object({ token: DiagramIdSchema, previewId: DiagramIdSchema, revision: z.string(), expiresAt: isoTimestampSchema(), writes: z.array(z.object({ path: DiagramPathSchema, content: z.string().max(STATECHART_LIMITS.bytes) }).strict()).max(18) }).strict();
 export const DiagramSaveApplySchema = z.object({ token: DiagramIdSchema }).strict();
 export type DiagramCollection = z.infer<typeof DiagramCollectionSchema>;
 export type DiagramDetail = z.infer<typeof DiagramDetailSchema>;

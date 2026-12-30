@@ -10,6 +10,8 @@ All notable changes to this project will be documented in this file.
 - Personal `AGENTS.md` git exclude entries are healed after a move or edit.
 - Deep analysis asks more clearly before using your agent plan.
 - Uninstall keeps unfamiliar install data it does not recognize.
+- Uninstall handles moved personal rules before undoing git exclude entries. If MEX recorded the move and cannot remove an unchanged rule, it leaves that rule's exclude entry in place.
+- When a dashboard uninstall delays deleting MEX data until the background process exits, MEX checks again before deleting that the request is still valid and the install data is recognized.
 
 ### Removed
 
@@ -20,6 +22,7 @@ All notable changes to this project will be documented in this file.
 
 - Raised the direct `cross-spawn` dependency floor to `^7.1.2`.
 - Raised the direct `@hono/node-server` dependency to `^2.1.3` and `glob` to `^14.0.6`.
+- Migrated to Zod `^4.6.7` (4.6.7 or a newer v4 release). Stored timestamps without seconds, or with compact offsets such as `+0530` where offsets are allowed, are still accepted, as are partial counts that list only some kinds.
 
 ### Fixed
 
