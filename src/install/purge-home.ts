@@ -383,7 +383,7 @@ export async function purgeIfAsked(location: PurgeLocation): Promise<boolean> {
   if (!readMarker(location.home)) return false;
   let purged = false;
   try {
-    await withInstallLock(location.home, () => {
+    await withInstallLock(location.home, async () => {
       const marker = readMarker(location.home);
       if (!marker) return;
       if (!matchingLiveRequest(location, marker)) {
@@ -394,6 +394,8 @@ export async function purgeIfAsked(location: PurgeLocation): Promise<boolean> {
         assertCompatibleInstallStores({ home: location.home, create: false });
         return;
       }
+      const { assertCompatibleInstallData } = await import("./index.js");
+      assertCompatibleInstallData({ home: location.home });
       purgeKeepingInstallLock(location);
       purged = true;
     });

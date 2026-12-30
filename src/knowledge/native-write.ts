@@ -6,25 +6,28 @@
 import { createHash } from "node:crypto";
 import { gitSlowSentence, runGit, type GitResult } from "../git-run.js";
 import { existsSync, lstatSync, statSync } from "node:fs";
-import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
+import { dirname, join, posix, relative, sep } from "node:path";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { KnowledgeError } from "./contract.js";
 import { absolutePath, realPath } from "../record/project.js";
 import type { NativePlan, Sharing } from "./native-plan.js";
 import { GENERATED_MARK } from "./rule-files.js";
-import { changeNativeFile, EXCLUDE_END, EXCLUDE_START, excludeBeforeBlock, journalOwnsNativeFile, nativeExcludeBlock } from "./native-journal.js";
+import {
+  activeJournalPaths, canonicalFile, changeNativeFile, EXCLUDE_END, EXCLUDE_START, excludeBeforeBlock, journalOwnsNativeFile,
+  nativeExcludeBlock, uninstallReceipts, type JournalClaims,
+} from "./native-journal.js";
+import {
+  assertNativePath, checkoutReceipts, existingParent, LOCAL_MANIFEST, parseManifest, readNativeManifest, SHARED_MANIFEST, type NativeManifest,
+} from "./native-manifest.js";
 import { equalSnapshot, readSnapshot, snapshotBytes, type Snapshot } from "../install/files.js";
 import type { RecordReader, RecordWriter } from "../record/index.js";
 import {
   canonicalExcludeLine, decodePatternLine, exactExcludePath, generatedIgnoreHides, generatedScopeIgnore,
-  gitExcludePath, gitRoot, isSafeRel, personalAgentsState, personalAgentsStillHidden, personalAgentsStillOwned, personalPathPresence, rawSha256,
+  gitExcludePath, gitRoot, personalAgentsState, personalAgentsStillHidden, personalAgentsStillOwned, personalPathPresence, rawSha256,
   readGeneratedScopeIgnore, readRegularBytes, scopedIgnoreContained, sharesGitExclude, spelledPersonalPath,
 } from "./personal-exclude-fast.js";
 
-/** What MEX generated, with the hash it wrote, so a person's edit is never overwritten or deleted. */
-export interface NativeManifest { version: 1; files: Record<string, string>; checkouts?: Record<string, Record<string, string>>; }
-export const SHARED_MANIFEST = ".mex/native.json";
-export const LOCAL_MANIFEST = "native-local.json";
+export { LOCAL_MANIFEST, readNativeManifest, SHARED_MANIFEST, type NativeManifest };
 
 export interface NativeWrite {
   written: string[]; unchanged: string[]; removed: string[];
@@ -39,35 +42,6 @@ const rawHashFile = (path: string): string | undefined => {
   return bytes ? rawSha256(bytes) : undefined;
 };
 const namedScopedRule = (path: string) => posix.basename(path).startsWith("mex-local-area-");
-
-export function readNativeManifest(path: string): NativeManifest {
-  return parseManifest(readText(path));
-}
-
-function parseManifest(text: string | undefined): NativeManifest {
-  if (text === undefined) return { version: 1, files: {} };
-  try {
-    const parsed = JSON.parse(text) as NativeManifest;
-    if (parsed.version !== 1 || !parsed.files || typeof parsed.files !== "object" || Array.isArray(parsed.files)) throw new Error();
-    if (parsed.checkouts && (typeof parsed.checkouts !== "object" || Array.isArray(parsed.checkouts) || Object.keys(parsed.checkouts).length > 256)) throw new Error();
-    for (const files of [parsed.files, ...Object.values(parsed.checkouts ?? {})]) {
-      if (!files || typeof files !== "object" || Array.isArray(files)) throw new Error();
-      for (const [name, wrote] of Object.entries(files)) {
-        assertNativePath(name);
-        if (typeof wrote !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(wrote)) throw new Error();
-      }
-    }
-    return parsed;
-  } catch { throw new KnowledgeError("UNSAFE_NATIVE", "The generated-file manifest is invalid; its files were kept for review."); }
-}
-
-function assertNativePath(path: string): void {
-  const agents = posix.basename(path) === "AGENTS.md";
-  const generated = agents || /^\.claude\/rules\/mex[\w-]*\.md$/u.test(path) || /^\.github\/instructions\/mex[\w-]*\.instructions\.md$/u.test(path);
-  // Moved personal AGENTS.md files keep the folder name the person chose, including spaces and Unicode.
-  const safe = agents ? isSafeRel(path) : path.split("/").every(part => /^[A-Za-z0-9._-]+$/u.test(part) && part !== "." && part !== "..");
-  if (!generated || !safe) throw new KnowledgeError("UNSAFE_NATIVE", "A generated file has an unsafe path.");
-}
 
 type NativeChange = {
   path: string;
@@ -180,34 +154,6 @@ function parentOf(root: string, path: string): string {
 
 function readText(path: string): string | undefined {
   return readBoundedTextFile(path, 1024 * 1024);
-}
-
-/** Walk a generated-rule parent, allowing the folder names a person can move to. */
-function containedNativeDirectory(root: string, parts: string[]): string | undefined {
-  if (parts.some(part => !part || part === "." || part === ".." || part.includes("/") || part.includes("\\") || part.includes("\0"))) {
-    throw new KnowledgeError("UNSAFE_NATIVE", "A generated file has an unsafe path.");
-  }
-  let current = root;
-  const base = realPath(root);
-  for (const part of parts) {
-    current = join(current, part);
-    let stat;
-    try { stat = lstatSync(current); } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
-      throw error;
-    }
-    const actual = realPath(current), within = relative(base, actual);
-    if (!stat.isDirectory() || stat.isSymbolicLink() || within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within)
-      || actual !== absolutePath(current)) throw new KnowledgeError("UNSAFE_NATIVE", "A generated file has an unsafe path.");
-  }
-  return current;
-}
-
-function existingParent(root: string, path: string): string | undefined {
-  const parts = path.split("/").slice(0, -1);
-  if (!parts.length) return root;
-  return posix.basename(path) === "AGENTS.md" || posix.basename(path) === ".gitignore"
-    ? containedNativeDirectory(root, parts) : containedDirectory(root, parts);
 }
 
 const literalPathspec = (path: string) => process.platform === "win32" ? `:(literal,icase)${path}` : `:(literal)${path}`;
@@ -787,12 +733,6 @@ function provenSiblingCheckouts(root: string, checkouts: readonly string[]): str
   });
 }
 
-function siblingManifestFiles(manifest: NativeManifest, checkout: string): Record<string, string> | undefined {
-  return manifest.checkouts?.[checkout] ?? Object.entries(manifest.checkouts ?? {}).find(([key]) => {
-    try { return realPath(key) === realPath(checkout); } catch { return false; }
-  })?.[1];
-}
-
 /** A stale sibling receipt is not an edit when that checkout's latest journal still proves the current generated bytes. */
 function siblingPersonalState(reader: RecordReader | RecordWriter | undefined, checkout: string, path: string, digest: string): ReturnType<typeof personalAgentsState> {
   const state = personalAgentsState(checkout, path, digest);
@@ -803,7 +743,7 @@ function siblingPersonalState(reader: RecordReader | RecordWriter | undefined, c
 function siblingStillPrivate(root: string, manifest: NativeManifest, checkouts: readonly string[], path: string, reader?: RecordReader | RecordWriter): boolean {
   if (!personalLocalPath(path)) return false;
   for (const checkout of provenSiblingCheckouts(root, checkouts)) {
-    const digest = siblingManifestFiles(manifest, checkout)?.[path];
+    const digest = checkoutReceipts(manifest, checkout)?.[path];
     if (!digest) continue;
     const state = siblingPersonalState(reader, checkout, path, digest);
     if (state === "unknown") return true;
@@ -826,7 +766,7 @@ function siblingPathKind(checkout: string, path: string): "absent" | "present" |
 
 /** Receipt for this path, including a case-only spelling already on disk. */
 function siblingReceipt(manifest: NativeManifest, checkout: string, path: string): { path: string; digest: string } | undefined {
-  const files = siblingManifestFiles(manifest, checkout);
+  const files = checkoutReceipts(manifest, checkout);
   if (!files) return undefined;
   if (files[path]) return { path, digest: files[path]! };
   const spelled = spelledPersonalPath(checkout, path);
@@ -1096,22 +1036,19 @@ function removeMovedRules(root: string, before: Record<string, string>, planned:
   return [...retry];
 }
 
-function journaledNativeFile(writer: RecordWriter, root: string, name: string): boolean {
-  const rows = writer.db.prepare("SELECT path FROM installs WHERE key=? LIMIT ?")
-    .all("native-v1:file", 16_384) as Array<{ path: string }>;
-  for (const row of rows) {
-    const rel = relative(root, row.path);
-    if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
-    if (rel.split(sep).join("/") === name) return true;
-  }
-  return false;
-}
+const claimed = (claims: JournalClaims | undefined, path: string) => !!claims?.paths.size && claims.paths.has(canonicalFile(path));
+
+/** The receipt that decides whether a file is still MEX's: the journal's for that exact path, else the current one. */
+const provedReceipt = (journaled: Record<string, string> | undefined, name: string, digest: string) =>
+  journaled && (journaled[name] ?? digest);
 
 /** Exact local-manifest ownership for a healed destination the journal never
- * wrote. Original journaled paths keep before/after restore semantics. */
-function removeHealedRecordedRules(writer: RecordWriter, root: string, recorded: Record<string, string>, result: NativeWrite): string[] {
+ * wrote. Original journaled paths keep before/after restore semantics.
+ * Deletion needs the current and journaled receipts to agree. */
+function removeHealedRecordedRules(claims: JournalClaims, root: string, recorded: Record<string, string>,
+  journaled: Record<string, string> | undefined, result: NativeWrite): string[] {
   const names = Object.keys(recorded).filter(name => name === "AGENTS.md" || localRuleCandidate(name));
-  const present = names.filter(name => !recordedPathGone(root, name) && !journaledNativeFile(writer, root, name));
+  const present = names.filter(name => !recordedPathGone(root, name) && !claimed(claims, join(root, ...name.split("/"))));
   if (!present.length) return [];
   const shared = sharedManifestPaths(root);
   if (!shared) return present;
@@ -1132,7 +1069,9 @@ function removeHealedRecordedRules(writer: RecordWriter, root: string, recorded:
       const ignoredBy = ignore ? readText(join(root, ...ignore.split("/"))) : undefined;
       const ownsIgnore = ignoredBy === scopeIgnore(root, name);
       if (ownsIgnore && tracked(root, ignore!) !== false) { kept.push(name); continue; }
-      if (currentHash !== digest || !current.includes(GENERATED_MARK)) {
+      const proved = provedReceipt(journaled, name, digest);
+      if (proved === undefined && current.includes(GENERATED_MARK)) { kept.push(name); continue; }
+      if (currentHash !== proved || !current.includes(GENERATED_MARK)) {
         if (ownsIgnore) {
           writeExact(undefined, join(root, ...ignore!.split("/")), ignoredBy, undefined, () => {
             if (tracked(root, ignore!) !== false) {
@@ -1143,6 +1082,7 @@ function removeHealedRecordedRules(writer: RecordWriter, root: string, recorded:
         kept.push(name);
         continue;
       }
+      if (proved !== digest) { kept.push(name); continue; }
       writeExact(undefined, full, current, undefined, () => {
         if (tracked(root, name) !== false) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule was added to Git.");
       }, undefined, true);
@@ -1506,19 +1446,24 @@ const legacyCheckouts = "SELECT path,project_id FROM checkouts ORDER BY path";
 
 export function restoreMovedNativeFiles(writer: RecordWriter): { restored: string[]; conflicts: string[]; notes: string[] } {
   const restored: string[] = [], conflicts: string[] = [], notes: string[] = [];
-  for (const { path: root, project_id: project } of writer.db.prepare(legacyCheckouts).all() as LegacyCheckout[]) {
+  const checkouts = writer.db.prepare(legacyCheckouts).all() as LegacyCheckout[];
+  const claims = activeJournalPaths(writer, checkouts);
+  if (!claims) return { restored, conflicts, notes };
+  for (const { path: root, project_id: project } of checkouts) {
     if (!existsSync(root)) continue;
     try {
       const directory = containedDirectory(writer.location.home, ["projects", project]);
       if (!directory || realPath(root) !== root) continue;
-      const manifest = parseManifest(readText(join(directory, LOCAL_MANIFEST)));
-      const recorded = manifest.checkouts?.[root] ?? manifest.files;
+      const manifestPath = join(directory, LOCAL_MANIFEST);
+      const { files: recorded, journaled } = uninstallReceipts(claims, manifestPath, parseManifest(readText(manifestPath)), root);
       const result: NativeWrite = { written: [], unchanged: [], removed: [], kept: [], notes: [] };
-      const missing = Object.fromEntries(Object.entries(recorded).filter(([name]) => recordedPathGone(root, name)));
+      // A disputed receipt neither proves a move nor lets one claim its destination.
+      const disputed = new Set(Object.keys(recorded).filter(name => provedReceipt(journaled, name, recorded[name]!) !== recorded[name]));
+      const missing = Object.fromEntries(Object.entries(recorded).filter(([name]) => !disputed.has(name) && recordedPathGone(root, name)));
       // Delete still-owned recorded files first, including a healed destination
       // whose original folder is still present, so exclude rollback cannot show them.
-      const keptHere = removeHealedRecordedRules(writer, root, recorded, result);
-      const remaining = removeMovedRules(root, missing, new Set(), result);
+      const keptHere = removeHealedRecordedRules(claims, root, recorded, journaled, result);
+      const remaining = removeMovedRules(root, missing, disputed, result);
       restored.push(...result.removed.map(path => join(root, path)));
       conflicts.push(...[...result.kept, ...keptHere, ...remaining].map(path => join(root, path)));
       notes.push(...result.notes);
@@ -1527,8 +1472,10 @@ export function restoreMovedNativeFiles(writer: RecordWriter): { restored: strin
   return { restored, conflicts, notes };
 }
 
-/** Before journaling existed, a manifest hash was the only proof of ownership. */
-function legacyNativeFiles(home: string, checkouts: LegacyCheckout[], apply: boolean): { restored: string[]; conflicts: string[] } {
+/** Before journaling existed, a manifest hash was the only proof of ownership.
+ * Whatever the journal still holds after its restore stays with the journal. */
+function legacyNativeFiles(home: string, checkouts: LegacyCheckout[], apply: boolean,
+  claims?: JournalClaims): { restored: string[]; conflicts: string[] } {
   const restored = new Set<string>(), conflicts = new Set<string>(), localManifests = new Map<string, boolean>();
   for (const { path: root, project_id: project } of checkouts) {
     if (!existsSync(root)) continue;
@@ -1538,23 +1485,25 @@ function legacyNativeFiles(home: string, checkouts: LegacyCheckout[], apply: boo
       if (dir) local = join(dir, LOCAL_MANIFEST);
     } catch { /* redirected project data is never read */ }
     for (const manifest of [join(root, SHARED_MANIFEST), local]) {
-      if (!manifest) continue;
+      if (!manifest || claimed(claims, manifest)) continue;
       try {
         if (realPath(root) !== root || manifest !== local && !existingParent(root, SHARED_MANIFEST)) continue;
         const content = readText(manifest);
         const parsed = content === undefined ? undefined : parseManifest(content);
-        const files = parsed === undefined ? {} : manifest === local ? parsed.checkouts?.[root] ?? parsed.files : parsed.files;
+        const { files, journaled }: ReturnType<typeof uninstallReceipts> = parsed !== undefined && manifest === local
+          ? uninstallReceipts(claims, manifest, parsed, root) : { files: parsed?.files ?? {}, journaled: {} };
         // Unknown is not "untracked": a slow git must not delete a generated file.
         const known = content === undefined ? undefined : trackMany(root, [SHARED_MANIFEST, ...Object.keys(files)]);
         if (content === undefined || manifest !== local && known?.get(SHARED_MANIFEST) !== false) continue;
         let kept = false;
         for (const [name, wrote] of Object.entries(files)) {
-          if (!existingParent(root, name)) continue;
           const full = join(root, name);
+          if (claimed(claims, full)) { kept = true; continue; }
+          if (!existingParent(root, name)) continue;
           const current = readText(full);
           if (current === undefined) continue;
           if (known?.get(name) !== false) { kept = true; continue; }
-          if (hash(current) !== wrote || !current.includes(GENERATED_MARK)) {
+          if (hash(current) !== wrote || provedReceipt(journaled, name, wrote) !== wrote || !current.includes(GENERATED_MARK)) {
             kept = true; conflicts.add(full); continue;
           }
           if (apply) writeExact(undefined, full, current, undefined);
@@ -1562,7 +1511,9 @@ function legacyNativeFiles(home: string, checkouts: LegacyCheckout[], apply: boo
         }
         if (manifest === local) {
           const exclude = excludeFile(root);
-          if (!kept && exclude && nativeExcludeBlock(snapshotBytes(readSnapshot(exclude, 1024 * 1024))?.toString("latin1") ?? "")
+          // Linked worktrees share this exclude, so a sibling's journal claim counts too.
+          if (!kept && exclude && !claims?.excludes.has(canonicalFile(exclude))
+            && nativeExcludeBlock(snapshotBytes(readSnapshot(exclude, 1024 * 1024))?.toString("latin1") ?? "")
             && (!apply || setExcluded(root, []))) restored.add(exclude);
           localManifests.set(manifest, kept || !!localManifests.get(manifest));
         } else if (!kept) {
@@ -1584,7 +1535,9 @@ function legacyNativeFiles(home: string, checkouts: LegacyCheckout[], apply: boo
 }
 
 export function restoreLegacyNativeFiles(writer: RecordWriter): { restored: string[]; conflicts: string[] } {
-  return legacyNativeFiles(writer.location.home, writer.db.prepare(legacyCheckouts).all() as LegacyCheckout[], true);
+  const checkouts = writer.db.prepare(legacyCheckouts).all() as LegacyCheckout[];
+  const claims = activeJournalPaths(writer, checkouts);
+  return claims ? legacyNativeFiles(writer.location.home, checkouts, true, claims) : { restored: [], conflicts: [] };
 }
 
 export function previewLegacyNativeFiles(reader: RecordReader, home: string): string[] {

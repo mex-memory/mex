@@ -900,40 +900,41 @@ export function restoreChange(row: InstallRow, home: string): void {
   restoreRuntime([row]);
 }
 
+/** Whether two journal values name the same file, each stored as full bytes or as a hash. */
+function recordedEquals(left: Recorded, right: Recorded): boolean {
+  if (!isDigest(left)) return matchesRecorded(left, right);
+  if (!isDigest(right)) return matchesRecorded(right, left);
+  return left.sha256 === right.sha256 && left.size === right.size
+    && (process.platform === "win32" ? (left.mode & 0o200) === (right.mode & 0o200) : left.mode === right.mode);
+}
+
+function recordedAbsent(value: Recorded): boolean {
+  return !isDigest(value) && value.data === null;
+}
+
 /**
  * Undo every active install of one runtime path at once, newest row first.
  * Only the oldest row's earlier contents matter: that is the file as it was
  * before MEX first wrote it, either absent or the person's own bytes. Any
  * version MEX wrote in between is recognised by its hash and replaced.
  */
-function recordedEquals(left: Recorded, right: Recorded): boolean {
-  if (isDigest(left)) {
-    if (isDigest(right)) {
-      if (typeof left.sha256 !== "string" || typeof right.sha256 !== "string"
-        || typeof left.size !== "number" || typeof right.size !== "number") return false;
-      return left.sha256 === right.sha256 && left.size === right.size
-        && (process.platform === "win32" ? (left.mode & 0o200) === (right.mode & 0o200) : left.mode === right.mode);
-    }
-    return matchesRecorded(right, left);
-  }
-  if (isDigest(right)) return matchesRecorded(left, right);
-  return equalSnapshot(left, right);
-}
-
 function restoreRuntime(rows: InstallRow[]): void {
   const path = rows[0].path;
   assertUntracked(path);
   const steps = rows.map(row => ({ before: decodeRecorded(row.old_value), after: decodeRecorded(row.new_value) }));
   const original = steps[steps.length - 1].before;
   const current = readSnapshot(path);
-  if (matchesRecorded(current, original)) return; // Interrupted install or already-restored uninstall.
-  const chronological = [...steps].reverse();
-  for (let index = 1; index < chronological.length; index++) {
-    if (!recordedEquals(chronological[index].before, chronological[index - 1].after)) {
-      throw new Error(`Changed file kept: ${path}`);
-    }
+  const gaps = steps.filter((step, index) => index + 1 < steps.length && !recordedEquals(step.before, steps[index + 1].after));
+  // A runner MEX created may be rewritten after deletion, whether the earlier
+  // version was recorded in full or by hash. Any saved edit stays a conflict.
+  if (gaps.length && (!recordedAbsent(original) || gaps.some(gap => !recordedAbsent(gap.before)))) {
+    throw new Error(`Changed file kept: ${path}`);
   }
-  if (isDigest(original) || !steps.some(step => matchesRecorded(current, step.after) || matchesRecorded(current, step.before))) {
+  if (matchesRecorded(current, original)) return; // Interrupted install or already-restored uninstall.
+  // After a repair, trust only the newest write or, if that write was
+  // interrupted, the verified version it started from.
+  const trusted = gaps.length ? steps.slice(0, 1) : steps;
+  if (isDigest(original) || !trusted.some(step => matchesRecorded(current, step.after) || matchesRecorded(current, step.before))) {
     throw new Error(`Changed file kept: ${path}`);
   }
   replaceFile(path, current, original);

@@ -437,3 +437,281 @@ it("keeps a user's runtime edit that an upgrade recorded as a discontinuous befo
   expect(readFileSync(f.claude)).toEqual(f.original);
   expect(existsSync(join(f.home, "record.db"))).toBe(true);
 });
+
+function fallbackPath(home: string): string {
+  return join(home, "bin", "mex-hook.cjs");
+}
+
+function purgeRequest(home: string): string | undefined {
+  const reader = openRecordReadOnly({ home })!;
+  try { return reader.setting("install", "purge-on-exit"); }
+  finally { reader.close(); }
+}
+
+function fallbackRuntimeRows(home: string): Array<{ old_value: string; new_value: string }> {
+  const reader = openRecordReadOnly({ home })!;
+  try {
+    return reader.all<{ old_value: string; new_value: string }>(
+      "SELECT old_value,new_value FROM installs WHERE key='file-v1:runtime' AND path=? ORDER BY id",
+      fallbackPath(home),
+    );
+  } finally { reader.close(); }
+}
+
+it("refuses deferred purge finish when a future recovery journal appears after Hub scheduling", async () => {
+  const f = await installed();
+  const location = recordLocation({ home: f.home, create: false });
+  expect(await uninstallAgents({ home: f.home, purge: true, purgeOnExit: true })).toMatchObject({ conflicts: [], purged: true });
+  expect(readFileSync(f.claude)).toEqual(f.original);
+  const marker = readFileSync(join(f.home, PURGE_ON_EXIT));
+  writeFutureHooks(f.home, HOOKS_SCHEMA_VERSION);
+  const notes = join(f.home, "projects", "fixture", "notes.json");
+  write(notes, "private fixture notes after deferred purge\n");
+  const recovery = recoveryFile(f.home);
+  const future = Buffer.from(`${JSON.stringify({ version: 2, home: f.home, rows: [] })}\n`);
+  writeFileSync(recovery, future);
+  expect(() => installationChanges({ home: f.home })).toThrow(/Unrecognized installation recovery journal/);
+  const kept = [f.claude, recovery, notes, join(f.home, "hooks.db")];
+  const before = [f.original, future, readFileSync(notes), readFileSync(join(f.home, "hooks.db"))];
+  await expect(purgeIfAsked(location)).rejects.toThrow(/Unrecognized installation recovery journal/);
+  expect(purgeRequest(f.home)).toBeUndefined();
+  expect(existsSync(join(f.home, PURGE_ON_EXIT))).toBe(false);
+  expect(snapshot(kept)).toEqual(before);
+  expect(existsSync(f.home)).toBe(true);
+  expect(existsSync(join(f.home, "record.db"))).toBe(true);
+  expect(preservedHook(f.home)).toBe("keep-me");
+  expect(await purgeIfAsked(location)).toBe(false);
+  expect(snapshot(kept)).toEqual(before);
+  writeFileSync(join(f.home, PURGE_ON_EXIT), marker, { mode: 0o600 });
+  expect(await purgeIfAsked(location)).toBe(false);
+  expect(snapshot(kept)).toEqual(before);
+  expect(readFileSync(recovery)).toEqual(future);
+  expect(readFileSync(f.claude)).toEqual(f.original);
+});
+
+it("refuses deferred purge finish when an unknown active installs key appears after Hub scheduling", async () => {
+  const f = await installed();
+  const location = recordLocation({ home: f.home, create: false });
+  expect(await uninstallAgents({ home: f.home, purge: true, purgeOnExit: true })).toMatchObject({ conflicts: [], purged: true });
+  expect(readFileSync(f.claude)).toEqual(f.original);
+  const marker = readFileSync(join(f.home, PURGE_ON_EXIT));
+  writeFutureHooks(f.home, HOOKS_SCHEMA_VERSION);
+  const notes = join(f.home, "projects", "fixture", "notes.json");
+  write(notes, "private fixture notes after deferred purge\n");
+  const unknown = join(f.home, "future-plugin.js");
+  const unknownBytes = Buffer.from("future journal file\n");
+  write(unknown, unknownBytes);
+  const writer = openRecord({ home: f.home });
+  try {
+    writer.db.prepare("INSERT INTO installs(agent,path,key,old_value,new_value,ts) VALUES(?,?,?,?,?,?)")
+      .run("mex", unknown, "file-v2:runtime", snap(null, 0o600), snap(unknownBytes, 0o600), new Date().toISOString());
+  } finally { writer.close(); }
+  expect(() => installationChanges({ home: f.home })).toThrow(/Unrecognized installation journal record/);
+  const recovery = recoveryFile(f.home);
+  const kept = [f.claude, unknown, recovery, notes, join(f.home, "hooks.db")];
+  const before = snapshot(kept);
+  await expect(purgeIfAsked(location)).rejects.toThrow(/Unrecognized installation journal record/);
+  expect(purgeRequest(f.home)).toBeUndefined();
+  expect(existsSync(join(f.home, PURGE_ON_EXIT))).toBe(false);
+  expect(snapshot(kept)).toEqual(before);
+  expect(existsSync(f.home)).toBe(true);
+  expect(existsSync(join(f.home, "record.db"))).toBe(true);
+  expect(preservedHook(f.home)).toBe("keep-me");
+  expect(await purgeIfAsked(location)).toBe(false);
+  expect(snapshot(kept)).toEqual(before);
+  writeFileSync(join(f.home, PURGE_ON_EXIT), marker, { mode: 0o600 });
+  expect(await purgeIfAsked(location)).toBe(false);
+  expect(snapshot(kept)).toEqual(before);
+  expect(readFileSync(unknown)).toEqual(unknownBytes);
+  expect(readFileSync(f.claude)).toEqual(f.original);
+});
+
+it("restores a missing fallback runner after delete and reinstall without conflict", async () => {
+  const f = fixture();
+  const fallback = fallbackPath(f.home);
+  expect(existsSync(fallback)).toBe(false);
+  await installAgents(f.options);
+  const generated = readFileSync(fallback);
+  expect(generated.equals(readFileSync(f.options.fallbackFile!))).toBe(true);
+  rmSync(fallback);
+  expect(existsSync(fallback)).toBe(false);
+  await installAgents(f.options);
+  expect(readFileSync(fallback)).toEqual(generated);
+  const rows = fallbackRuntimeRows(f.home);
+  expect(rows).toHaveLength(2);
+  expect(rows.every(row => (JSON.parse(row.old_value) as { data: unknown }).data === null)).toBe(true);
+  expect(rows.every(row => typeof (JSON.parse(row.new_value) as { sha256?: unknown }).sha256 === "string")).toBe(true);
+  expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+  expect(existsSync(fallback)).toBe(false);
+  expect(readFileSync(f.claude)).toEqual(f.original);
+  expect(existsSync(join(f.home, "record.db"))).toBe(true);
+});
+
+it("keeps a nonempty fallback edit after delete and reinstall", async () => {
+  const f = fixture();
+  const fallback = fallbackPath(f.home);
+  expect(existsSync(fallback)).toBe(false);
+  await installAgents(f.options);
+  rmSync(fallback);
+  await installAgents(f.options);
+  const edited = Buffer.from("author fallback edit\n");
+  write(fallback, edited);
+  const result = await uninstallAgents({ home: f.home, purge: true });
+  expect(result.conflicts).toContain(fallback);
+  expect(result.purged).toBe(false);
+  expect(readFileSync(fallback)).toEqual(edited);
+  expect(readFileSync(f.claude)).toEqual(f.original);
+  expect(existsSync(join(f.home, "record.db"))).toBe(true);
+});
+
+const FALLBACK_EDIT = Buffer.from("author fallback edit\n");
+const REPAIRED_FALLBACK = "// fixture fallback v2\n";
+
+function recorded(value: string): { data?: string | null; sha256?: string } {
+  return JSON.parse(value) as { data?: string | null; sha256?: string };
+}
+
+async function installedFallback() {
+  const f = fixture();
+  const fallback = fallbackPath(f.home);
+  expect(existsSync(fallback)).toBe(false);
+  await installAgents(f.options);
+  return { ...f, fallback };
+}
+
+type FallbackFixture = Awaited<ReturnType<typeof installedFallback>>;
+
+/** Reinstall over a person's edit, so the journal keeps that edit in full. */
+async function recordedFallbackEdit() {
+  const f = await installedFallback();
+  write(f.fallback, FALLBACK_EDIT);
+  await installAgents(f.options);
+  const rows = fallbackRuntimeRows(f.home);
+  expect(rows).toHaveLength(2);
+  expect(recorded(rows[0].old_value).data).toBeNull();
+  expect(recorded(rows[1].old_value).data).toBe(FALLBACK_EDIT.toString("base64"));
+  const generated = readFileSync(f.fallback);
+  expect(generated.equals(FALLBACK_EDIT)).toBe(false);
+  return f;
+}
+
+async function reinstallDeletedFallback(f: FallbackFixture) {
+  rmSync(f.fallback);
+  expect(existsSync(f.fallback)).toBe(false);
+  write(f.options.fallbackFile!, REPAIRED_FALLBACK);
+  await installAgents(f.options);
+  expect(readFileSync(f.fallback, "utf8")).toBe(REPAIRED_FALLBACK);
+  const rows = fallbackRuntimeRows(f.home);
+  expect(recorded(rows[rows.length - 1].old_value).data).toBeNull();
+  return rows;
+}
+
+/** Journal a fallback upgrade, then stop before its bytes are written. */
+async function interruptFallbackUpgrade(f: FallbackFixture) {
+  const before = readFileSync(f.fallback);
+  const count = fallbackRuntimeRows(f.home).length;
+  write(f.options.fallbackFile!, "// fixture fallback v3\n");
+  await expect(installAgents({ ...f.options, beforeWrite: change => {
+    if (change.path === f.fallback) throw new Error("simulated crash");
+  } })).rejects.toThrow("simulated crash");
+  const rows = fallbackRuntimeRows(f.home);
+  expect(rows).toHaveLength(count + 1);
+  expect(readFileSync(f.fallback)).toEqual(before);
+  return rows;
+}
+
+async function expectFallbackRestored(f: FallbackFixture) {
+  expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+  expect(existsSync(f.fallback)).toBe(false);
+  expect(readFileSync(f.claude)).toEqual(f.original);
+  expect(existsSync(join(f.home, "record.db"))).toBe(true);
+}
+
+/** Uninstall reports a conflict and leaves the fallback and its journal rows as they were. */
+async function expectFallbackConflict(f: FallbackFixture) {
+  const before = readSnapshot(f.fallback);
+  const rows = fallbackRuntimeRows(f.home);
+  const result = await uninstallAgents({ home: f.home, purge: true });
+  expect(result.conflicts).toContain(f.fallback);
+  expect(result.purged).toBe(false);
+  expect(readSnapshot(f.fallback)).toEqual(before);
+  expect(fallbackRuntimeRows(f.home)).toEqual(rows);
+  expect(readFileSync(f.claude)).toEqual(f.original);
+  expect(existsSync(join(f.home, "record.db"))).toBe(true);
+  expect(existsSync(f.home)).toBe(true);
+}
+
+it("restores a missing fallback runner after delete and reinstall when the earlier version is a full snapshot", async () => {
+  const f = await installedFallback();
+  const generated = readSnapshot(f.fallback);
+  const writer = openRecord({ home: f.home });
+  try {
+    const rows = writer.db.prepare("SELECT id,path FROM installs WHERE key='file-v1:runtime'").all() as Array<{ id: number; path: string }>;
+    const update = writer.db.prepare("UPDATE installs SET old_value=?,new_value=? WHERE id=?");
+    for (const row of rows) {
+      update.run(snap(null, 0o600), JSON.stringify(readSnapshot(row.path)), row.id);
+    }
+  } finally { writer.close(); }
+  const rows = await reinstallDeletedFallback(f);
+  expect(rows).toHaveLength(2);
+  expect(JSON.parse(rows[0].new_value)).toEqual(generated);
+  expect(typeof recorded(rows[1].new_value).sha256).toBe("string");
+  await expectFallbackRestored(f);
+  expect(existsSync(runtimePath(f.home))).toBe(false);
+});
+
+it("restores a reinstalled fallback runner when a later upgrade stopped before writing", async () => {
+  const f = await installedFallback();
+  await reinstallDeletedFallback(f);
+  const rows = await interruptFallbackUpgrade(f);
+  expect(rows).toHaveLength(3);
+  const repaired = recorded(rows[1].new_value).sha256;
+  expect(typeof repaired).toBe("string");
+  expect(recorded(rows[0].new_value).sha256).not.toBe(repaired);
+  expect(recorded(rows[2].old_value).sha256).toBe(repaired);
+  expect(recorded(rows[2].new_value).sha256).not.toBe(repaired);
+  expect(readFileSync(f.fallback, "utf8")).toBe(REPAIRED_FALLBACK);
+  await expectFallbackRestored(f);
+});
+
+it("keeps a fallback edit that an interrupted upgrade recorded after delete and reinstall", async () => {
+  const f = await installedFallback();
+  await reinstallDeletedFallback(f);
+  write(f.fallback, FALLBACK_EDIT);
+  const rows = await interruptFallbackUpgrade(f);
+  expect(recorded(rows[2].old_value).data).toBe(FALLBACK_EDIT.toString("base64"));
+  await expectFallbackConflict(f);
+});
+
+it("fails safe on an interrupted upgrade when a nonempty fallback edit was recorded before a repair", async () => {
+  const f = await recordedFallbackEdit();
+  await reinstallDeletedFallback(f);
+  const rows = await interruptFallbackUpgrade(f);
+  expect(rows).toHaveLength(4);
+  expect(typeof recorded(rows[3].old_value).sha256).toBe("string");
+  expect(recorded(rows[3].old_value).sha256).toBe(recorded(rows[2].new_value).sha256);
+  await expectFallbackConflict(f);
+});
+
+it("fails safe when a nonempty fallback edit is recorded and the generated runner is present", async () => {
+  await expectFallbackConflict(await recordedFallbackEdit());
+});
+
+it("fails safe when a nonempty fallback edit is recorded before another disappearance", async () => {
+  const f = await recordedFallbackEdit();
+  rmSync(f.fallback);
+  expect(existsSync(f.fallback)).toBe(false);
+  await expectFallbackConflict(f);
+});
+
+it("fails safe when a nonempty fallback edit is recorded before another disappearance and reinstall", async () => {
+  const f = await recordedFallbackEdit();
+  rmSync(f.fallback);
+  await installAgents(f.options);
+  expect(readFileSync(f.fallback).equals(FALLBACK_EDIT)).toBe(false);
+  const afterRepair = fallbackRuntimeRows(f.home);
+  expect(afterRepair).toHaveLength(3);
+  expect(recorded(afterRepair[1].old_value).data).toBe(FALLBACK_EDIT.toString("base64"));
+  expect(recorded(afterRepair[2].old_value).data).toBeNull();
+  await expectFallbackConflict(f);
+});
