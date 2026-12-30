@@ -5,13 +5,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { confirmHint, expireHints, forgetHint, hintExpiresAt, hintMirrorPath, hintStatus, readHints, refreshHints } from "../hints.js";
 import { note, recall, expand } from "../store.js";
-import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/index.js";
+import { openRecord, openRecordReadOnly, projectIdentity, type RecordWriter } from "../../record/index.js";
 import { getSetting, setSetting } from "../../settings/index.js";
 import { prepareTeamWrite, applyTeamWrite } from "../team.js";
-import { parseEntry, serializeEntry } from "../entry.js";
+import { KnowledgeError, parseEntry, serializeEntry } from "../entry.js";
 import { MEMORY_LIMITS } from "../host-memory.js";
 import { knowledgeProject } from "../context.js";
 import * as noteChecks from "../note-checks.js";
+import * as files from "../files.js";
 import { realPath } from "../../record/project.js";
 
 let root: string, repo: string, home: string, claude: string, codex: string, memory: string;
@@ -263,5 +264,202 @@ describe("the delivery hint mirror", () => {
     expect(new Date(hint.expires).getTime()).toBe(hintExpiresAt(new Date(start).getTime(), 6));
     forgetHint(hint.id, "not true here", options());
     expect(mirror()?.agents.codex).toEqual([]);
+  });
+});
+
+describe("user bytes at a generated hint path", () => {
+  const userBytes = Buffer.from("My own notes about the café menu.\r\nKeep this file.\r\n");
+  function generated() {
+    const source = topic("fixtures.md", "Fixtures use fixed input because failures must reproduce.");
+    const original = { bytes: readFileSync(source), mtime: statSync(source).mtimeMs };
+    expect(refreshHints(options())).toMatchObject({ imported: 1, expired: 0 });
+    const id = readHints(options()).entries[0].entry.mex.id;
+    const path = join(home, "projects", projectIdentity(repo).id, "hints", `${id}.md`);
+    expect(parseEntry(readFileSync(path, "utf8")).mex.id).toBe(id);
+    const expiry = new Date(hintExpiresAt(Date.parse(start), hintStatus(options()).expiryMonths)).toISOString();
+    const expectKept = () => {
+      expect(existsSync(path)).toBe(true); expect(readFileSync(path)).toEqual(userBytes);
+      expect(readFileSync(source)).toEqual(original.bytes); expect(statSync(source).mtimeMs).toBe(original.mtime);
+    };
+    return { path, expiry, expectKept };
+  }
+  /** MEX may refuse with a KnowledgeError; otherwise the caller checks the returned result. */
+  function outcome<T>(action: () => T): T | undefined {
+    try { return action(); }
+    catch (error) {
+      expect(error).toBeInstanceOf(KnowledgeError);
+      expect((error as KnowledgeError).code).not.toBe("RECORD_UNAVAILABLE");
+      return undefined;
+    }
+  }
+  it("keeps them on refresh and does not count the hint as imported", () => {
+    const { path, expectKept } = generated(); writeFileSync(path, userBytes);
+    const result = outcome(() => refreshHints(options()));
+    expectKept();
+    if (result) expect(result).toMatchObject({ imported: 0, expired: 0 });
+  });
+  it("keeps them when the hint's lifetime ends and does not report a clean removal", () => {
+    const { path, expiry, expectKept } = generated(); writeFileSync(path, userBytes);
+    clock(expiry);
+    const result = outcome(() => expireHints(options()));
+    expectKept();
+    // The hint may still be retired, but only if the kept file is reported.
+    if (result) expect([{ expired: 1, retainedFiles: 1 }, { expired: 0, retainedFiles: 1 }, { expired: 0, retainedFiles: 0 }])
+      .toContainEqual({ expired: result.expired, retainedFiles: result.retainedFiles });
+  });
+  it("keeps a new file placed there after a normal expiry when expiry runs again", () => {
+    const { path, expiry, expectKept } = generated();
+    clock(expiry);
+    expect(expireHints(options())).toMatchObject({ expired: 1, retainedFiles: 0 });
+    expect(existsSync(path)).toBe(false);
+    writeFileSync(path, userBytes);
+    const result = outcome(() => expireHints(options()));
+    expectKept();
+    if (result) expect(result.expired).toBe(0);
+    expect(hintStatus(options()).active).toBe(0);
+    expect(readHints(options()).entries).toEqual([]);
+  });
+});
+
+describe("ownership of generated hint files", () => {
+  const text = "Fixtures use fixed input because failures must reproduce.";
+  const later = "2027-01-01T00:00:00Z";
+  const revisionKey = (id: string) => `knowledge.hint_revision.${id}`;
+  function withWriter<T>(action: (writer: RecordWriter, projectId: string) => T): T {
+    const writer = openRecord(options());
+    try { return action(writer, projectIdentity(repo).id); } finally { writer.close(); }
+  }
+  const setting = (key: string) => withWriter((writer, projectId) => writer.setting(projectId, key));
+  const drop = (key: string) => withWriter((writer, projectId) => { writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(projectId, key); });
+  function generated() {
+    const source = topic("fixtures.md", text);
+    expect(refreshHints(options())).toMatchObject({ imported: 1, retainedFiles: 0 });
+    const id = readHints(options()).entries[0].entry.mex.id;
+    const path = join(home, "projects", projectIdentity(repo).id, "hints", `${id}.md`);
+    const original = readFileSync(path, "utf8");
+    const entry = parseEntry(original);
+    const edited = serializeEntry({ ...entry, mex: { ...entry.mex, one_line: "A person's own summary of the fixture rule." } });
+    return { source, id, path, original, entry, edited };
+  }
+
+  it("records the generated revision outside the strict observation record", () => {
+    const { id, path } = generated();
+    expect(JSON.parse(setting(revisionKey(id))!)).toEqual({ version: 1, id, revision: `sha256:${files.readEntryRevision(path)!.revision}` });
+    expect(Object.keys(JSON.parse(setting(`knowledge.hint.${id}`)!)).sort()).toEqual(
+      ["agent", "claimHash", "confirmed", "firstSeen", "id", "lastSeen", "observations", "ref", "sourceBytes", "sourceHash", "sourcePath", "sourceRoot", "version"]);
+  });
+  it("replaces its own unchanged copy for a new source and later removes that copy", () => {
+    const { source, id, path, entry } = generated();
+    rmSync(source); topic("moved.md", text);
+    expect(refreshHints(options())).toMatchObject({ imported: 1, retainedFiles: 0 });
+    expect(parseEntry(readFileSync(path, "utf8")).mex.source.ref).not.toBe(entry.mex.source.ref);
+    expect(JSON.parse(setting(revisionKey(id))!).revision).toBe(`sha256:${files.readEntryRevision(path)!.revision}`);
+    clock(later);
+    expect(expireHints(options())).toEqual({ expired: 1, retainedFiles: 0 });
+    expect(existsSync(path)).toBe(false);
+  });
+  it("removes its own unchanged copy on forget and on confirm", () => {
+    const { id, path } = generated();
+    topic("other.md", "Builds are disposable because sources are canonical."); refreshHints(options());
+    const other = readHints(options()).entries.find(item => item.entry.mex.id !== id)!.entry.mex.id;
+    forgetHint(id, "No longer applicable.", options());
+    confirmHint(other, { text: "Build output can be recreated from source." }, options());
+    expect(existsSync(path)).toBe(false);
+    expect(existsSync(join(home, "projects", projectIdentity(repo).id, "hints", `${other}.md`))).toBe(false);
+  });
+  it.each([
+    ["edited metadata", (original: string, edited: string) => Buffer.from(edited)],
+    ["a byte order mark", (original: string) => Buffer.from(`\uFEFF${original}`)],
+    ["changed line endings", (original: string) => Buffer.from(original.replace(/\n/gu, "\r\n"))],
+    ["an empty file", () => Buffer.alloc(0)],
+    ["invalid UTF-8", () => Buffer.from([0xff, 0xfe, 0x00, 0x80])],
+    ["an oversized file", () => Buffer.alloc(70 * 1024, "a")],
+  ] as Array<[string, (original: string, edited: string) => Buffer]>)("keeps %s through refresh and expiry", (_name, change) => {
+    const { id, path, original, edited } = generated();
+    const bytes = change(original, edited), state = setting(`knowledge.hint.${id}`), proof = setting(revisionKey(id));
+    writeFileSync(path, bytes);
+    topic("again.md", text);
+    expect(refreshHints(options())).toMatchObject({ imported: 0, expired: 0, retainedFiles: 1, skipped: 2 });
+    expect(readFileSync(path)).toEqual(bytes);
+    expect(setting(`knowledge.hint.${id}`)).toBe(state); expect(setting(revisionKey(id))).toBe(proof);
+    clock(later);
+    expect(refreshHints(options())).toMatchObject({ imported: 0, expired: 1, retainedFiles: 1 });
+    expect(expireHints(options())).toEqual({ expired: 0, retainedFiles: 1 });
+    expect(readFileSync(path)).toEqual(bytes);
+  });
+  it("keeps edited metadata when the hint is forgotten or confirmed", () => {
+    const { id, path, edited } = generated();
+    topic("other.md", "Builds are disposable because sources are canonical."); refreshHints(options());
+    const other = readHints(options()).entries.find(item => item.entry.mex.id !== id)!.entry.mex.id;
+    const otherPath = join(home, "projects", projectIdentity(repo).id, "hints", `${other}.md`);
+    const otherEntry = parseEntry(readFileSync(otherPath, "utf8"));
+    const otherEdited = serializeEntry({ ...otherEntry, mex: { ...otherEntry.mex, scope: ["src/**"] } });
+    writeFileSync(path, edited); writeFileSync(otherPath, otherEdited);
+    expect(forgetHint(id, "No longer applicable.", options()).id).toBe(id);
+    expect(confirmHint(other, { text: "Build output can be recreated from source." }, options()).level).toBe("personal");
+    expect(readFileSync(path, "utf8")).toBe(edited); expect(readFileSync(otherPath, "utf8")).toBe(otherEdited);
+    expect(expireHints(options())).toEqual({ expired: 0, retainedFiles: 1 });
+    expect(readFileSync(path, "utf8")).toBe(edited);
+  });
+  it("keeps a directory at the hint path and still imports other hints", () => {
+    const { path } = generated();
+    rmSync(path); mkdirSync(path); writeFileSync(join(path, "mine.txt"), "mine");
+    topic("other.md", "Builds are disposable because sources are canonical.");
+    expect(refreshHints(options())).toMatchObject({ imported: 1, retainedFiles: 1 });
+    clock(later);
+    expect(expireHints(options())).toEqual({ expired: 2, retainedFiles: 1 });
+    expect(readFileSync(join(path, "mine.txt"), "utf8")).toBe("mine");
+  });
+  it("keeps a file changed between the ownership check and replacement", () => {
+    const { source, id, path, edited } = generated();
+    const state = setting(`knowledge.hint.${id}`);
+    rmSync(source); topic("moved.md", text);
+    const replace = files.replaceEntryFile;
+    const spy = vi.spyOn(files, "replaceEntryFile").mockImplementation((...args) => { writeFileSync(path, edited); return replace(...args); });
+    try { expect(refreshHints(options())).toMatchObject({ imported: 0, retainedFiles: 1 }); }
+    finally { spy.mockRestore(); }
+    expect(readFileSync(path, "utf8")).toBe(edited); expect(setting(`knowledge.hint.${id}`)).toBe(state);
+  });
+  it("does not claim a file that has no observation record, even with identical bytes", () => {
+    const { id, path, original } = generated();
+    drop(`knowledge.hint.${id}`); drop(revisionKey(id));
+    expect(refreshHints(options())).toMatchObject({ imported: 0, retainedFiles: 1 });
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(setting(`knowledge.hint.${id}`)).toBeUndefined(); expect(setting(revisionKey(id))).toBeUndefined();
+  });
+  it("does not trust a revision recorded for another id or an unreadable record", () => {
+    const { id, path, original } = generated();
+    const proof = JSON.parse(setting(revisionKey(id))!);
+    for (const value of [JSON.stringify({ ...proof, id: "mx_another1" }), "{broken"]) {
+      withWriter((writer, projectId) => { writer.db.prepare("UPDATE settings SET value=? WHERE scope=? AND key=?").run(value, projectId, revisionKey(id)); });
+      expect(refreshHints(options())).toMatchObject({ imported: 0, retainedFiles: 1 });
+      expect(setting(revisionKey(id))).toBe(value);
+    }
+    clock(later);
+    expect(expireHints(options())).toEqual({ expired: 1, retainedFiles: 1 });
+    expect(readFileSync(path, "utf8")).toBe(original);
+  });
+  it("adopts an unchanged older hint on refresh, after which it expires normally", () => {
+    const { id, path, original } = generated();
+    const proof = setting(revisionKey(id)), state = setting(`knowledge.hint.${id}`);
+    drop(revisionKey(id));
+    expect(readHints(options()).entries).toHaveLength(1);
+    expect(refreshHints(options())).toMatchObject({ imported: 1, retainedFiles: 0 });
+    expect(readFileSync(path, "utf8")).toBe(original);
+    expect(setting(revisionKey(id))).toBe(proof); expect(setting(`knowledge.hint.${id}`)).toBe(state);
+    clock(later);
+    expect(expireHints(options())).toEqual({ expired: 1, retainedFiles: 0 });
+    expect(existsSync(path)).toBe(false);
+  });
+  it("keeps an older hint's file when no refresh proved it", () => {
+    const { id, path, original, edited } = generated();
+    drop(revisionKey(id));
+    writeFileSync(path, edited);
+    expect(refreshHints(options())).toMatchObject({ imported: 0, retainedFiles: 1 });
+    expect(readFileSync(path, "utf8")).toBe(edited); expect(setting(revisionKey(id))).toBeUndefined();
+    writeFileSync(path, original);
+    clock(later);
+    expect(expireHints(options())).toEqual({ expired: 1, retainedFiles: 1 });
+    expect(readFileSync(path, "utf8")).toBe(original);
   });
 });
