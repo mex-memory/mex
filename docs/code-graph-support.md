@@ -57,8 +57,9 @@ shipped adapters. MEX discovers files using its
 | **Supported** | JSX | `.jsx` | [Declaration tests](../native/engine/langs/ecmascript/tests/declarations.rs) cover JSX callback declarations. The [v5 build test](../native/engine/engine/tests/job.rs) follows a CommonJS import to its call site in JSX. |
 | **Supported** | Python | `.py` | [Staging tests](../native/engine/engine/tests/stage.rs) cover declarations and their ranges. [Resolver tests](../native/engine/langs/python/tests/resolve.rs) cover imports, inheritance and calls with receiver evidence. |
 | **Supported** | Rust | `.rs` | [Resolver tests](../native/engine/langs/rust/tests/resolve.rs) cover associated calls, module roots and named re-exports. |
+| **Supported** | Ruby | `.rb` | [`sample.rb`](../src/graph/__tests__/fixtures/sample.rb) and [`extractor-ruby.test.ts`](../src/graph/__tests__/extractor-ruby.test.ts) cover modules, classes, instance and singleton methods, constants, superclass inheritance, mixins, construction, `require`/`require_relative`, and calls. Parsed with Prism (`@ruby/prism`), not a tree-sitter grammar — see [Vendored Grammars](extractors.md#vendored-grammars). |
 | **Partial** | C# | `.cs` | The [v5 language test](../src/graph/__tests__/languages-storage.test.ts) covers publication and overlays for a class with methods. The [Rust resolver](../native/engine/langs/csharp/src/resolve.rs) uses lexical declarations, namespaces and `using` directives. Calls through `base` or unproven receivers can remain unresolved. |
-| **Unsupported** | Go, Ruby and other languages | Other extensions | MEX skips files outside the registered extensions. |
+| **Unsupported** | Go and other languages | Other extensions | MEX skips files outside the registered extensions. |
 
 The engine also supports contributor-defined basic adapters. They provide
 an outline of functions, classes and imports, with simple call hints.
