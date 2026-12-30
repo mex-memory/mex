@@ -13,6 +13,15 @@ import { isUnsupportedInference } from "./unsupported.js";
 
 export interface CorpusItem { level: "personal" | "team"; entry: KnowledgeEntry; }
 
+/** The exact file text each personal item was read from, kept off the item so no caller or serialized output sees it. */
+const readContent = new WeakMap<CorpusItem, string>();
+/** What a personal write must still find under the lock. Raw text, so a CRLF file matches itself. */
+function expectedContent(item: CorpusItem | undefined): string {
+  const content = item && readContent.get(item);
+  if (content === undefined) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before changing it.");
+  return content;
+}
+
 /** Every current entry of the project, personal (active or proposed) and team, without hints. */
 export function aidCorpus(options: KnowledgeOptions): { projectId: string; items: CorpusItem[] } {
   const project = knowledgeProject(options);
@@ -35,7 +44,11 @@ export function aidCorpus(options: KnowledgeOptions): { projectId: string; items
       if (content === undefined) continue;
       if ((bytes += Buffer.byteLength(content)) > KNOWLEDGE_LIMITS.scanBytes) throw new KnowledgeError("STORE_LIMIT", "Personal notes exceed the byte scan limit.");
       const entry = parseEntry(content);
-      if (entry.mex.id === id && entry.mex.status !== "retired") items.push({ level: "personal", entry });
+      if (entry.mex.id === id && entry.mex.status !== "retired") {
+        const item: CorpusItem = { level: "personal", entry };
+        readContent.set(item, content);
+        items.push(item);
+      }
     }
   }
   const seen = new Set(items.map(i => i.entry.mex.id));
@@ -77,12 +90,17 @@ export type AidChangeResult =
   | { level: "personal"; entry: KnowledgeEntry; verdict?: AidVerdict; changed: boolean }
   | { level: "team"; preview?: TeamPreview; entry: KnowledgeEntry; verdict?: AidVerdict; changed: boolean };
 
-/** `mex alias` and `mex ask`: a hand-written aid passes the same filter as a written one. */
-export function changeAid(change: AidChange, options: KnowledgeOptions, apply?: { expect: string }, rank: AidRanker = nativeAidRanker): AidChangeResult {
+/**
+ * `mex alias` and `mex ask`: a hand-written aid passes the same filter as a written one.
+ * `apply` names a reviewed team change; with `previewOnly` a team entry still only previews.
+ */
+export function changeAid(change: AidChange, options: KnowledgeOptions, apply?: { expect: string; previewOnly?: boolean }, rank: AidRanker = nativeAidRanker): AidChangeResult {
   if (!EntryIdSchema.safeParse(change.id).success) throw new KnowledgeError("INVALID_ID", "Expected a stable entry id such as mx_7f3k2a.");
   const { items } = aidCorpus(options);
   const item = items.find(i => i.entry.mex.id === change.id);
   if (!item) throw new KnowledgeError("NOT_FOUND", "No current entry has that id in this project.");
+  // A personal note can shadow the previewed team id. Refuse before any verdict or write.
+  if (apply !== undefined && item.level !== "team") throw new KnowledgeError("STALE_PREVIEW", `${change.id} is not a team entry that can take a reviewed change; --apply and --expect changed nothing. Read the entry again.`);
   const current = item.entry;
   const field = change.kind === "alias" ? "aliases" : "asks";
   const list = [...(current.mex[field] ?? [])];
@@ -103,9 +121,9 @@ export function changeAid(change: AidChange, options: KnowledgeOptions, apply?: 
     next = [...list, text];
   }
   const changed = withAids(current, field === "aliases" ? next : current.mex.aliases ?? [], field === "asks" ? next : current.mex.asks ?? []);
-  if (item.level === "personal") return { level: "personal", entry: replacePersonalFields(change.id, () => changed, options).entry, verdict, changed: true };
+  if (item.level === "personal") return { level: "personal", entry: replacePersonalFields(change.id, () => changed, options, expectedContent(item)).entry, verdict, changed: true };
   const preview = prepareTeamWrite(changed, options);
-  if (!apply) return { level: "team", preview, entry: changed, verdict, changed: false };
+  if (!apply || apply.previewOnly) return { level: "team", preview, entry: changed, verdict, changed: false };
   return { level: "team", entry: applyTeamWrite(preview, apply.expect, options).entry, verdict, changed: true };
 }
 
@@ -129,6 +147,7 @@ export function refreshAids(options: KnowledgeOptions, rank: AidRanker = nativeA
   finally { reader?.close(); }
   if (last === digest) return out;
   const level = new Map(items.map(i => [i.entry.mex.id, i.level]));
+  const byId = new Map(items.map(i => [i.entry.mex.id, i]));
   const verdicts: AidVerdict[] = [];
   for (const { entry, result, changed } of refilterCorpus(corpus, rank)) {
     out.checked++;
@@ -140,7 +159,7 @@ export function refreshAids(options: KnowledgeOptions, rank: AidRanker = nativeA
     if (!changed) continue;
     if (team) { out.review.push(entry.mex.id); continue; }
     if (isUnsupportedInference(entry)) continue;
-    replacePersonalFields(entry.mex.id, current => withAids(current, result.aliases, result.asks), options);
+    replacePersonalFields(entry.mex.id, current => withAids(current, result.aliases, result.asks), options, expectedContent(byId.get(entry.mex.id)));
     out.changed.push(entry.mex.id);
   }
   recordAidVerdicts(options, verdicts, "filter", digest);

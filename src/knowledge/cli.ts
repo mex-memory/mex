@@ -221,6 +221,7 @@ export function buildKnowledgeCommands(): Command[] {
         try { current = expand(id, options); }
         catch (error) {
           if (!(error instanceof KnowledgeError) || error.code !== "NOT_FOUND") throw error;
+          refuseTeamApply(id, opts);
           const { confirmHint } = await import("./hints.js");
           const saved = confirmHint(id, input, options);
           await queueRuleFiles(saved.entry);
@@ -244,6 +245,7 @@ export function buildKnowledgeCommands(): Command[] {
           else console.log(`Updated team entry ${id}${native.length ? `\nRule files updated in the same change: ${native.join(", ")}` : ""}`);
           return;
         }
+        refuseTeamApply(id, opts);
         const saved = edit(id, input, options);
         await queueRuleFiles(saved.entry);
         if (opts.json) console.log(JSON.stringify({ ok: true, ...saved }));
@@ -274,6 +276,8 @@ export function buildKnowledgeCommands(): Command[] {
           const agent = isAgentCaller();
           const parsed = parseWrongReason(agent ? given ?? "" : reason, knowledgeProject(options).root, agent);
           if (agent) {
+            // An agent's report never applies a reviewed team change, whatever the target.
+            if (teamApplyRequested(opts)) throw new KnowledgeError("STALE_PREVIEW", "--apply and --expect only apply a reviewed team change from a person's shell; nothing was reported.");
             const job = await reportWrong(id, parsed, options);
             if (opts.json) console.log(JSON.stringify({ ok: true, id, status: "proposed", reason: parsed.reason, kind: parsed.kind, job }));
             else console.log("MEX will re-check this rule; nothing was retired.");
@@ -287,6 +291,7 @@ export function buildKnowledgeCommands(): Command[] {
         try { current = expand(id, options); }
         catch (error) {
           if (!(error instanceof KnowledgeError) || !["SECRET_FOUND", "NOT_FOUND"].includes(error.code)) throw error;
+          refuseTeamApply(id, opts);
           if (error.code === "NOT_FOUND") {
             const { forgetHint } = await import("./hints.js");
             const marker = forgetHint(id, reason, options, new Date(), action);
@@ -313,6 +318,7 @@ export function buildKnowledgeCommands(): Command[] {
           else console.log(`Retired team entry ${id}: ${saved.entry.mex.retired!.reason}${native.length ? `\nRule files updated in the same change: ${native.join(", ")}` : ""}`);
           return;
         }
+        refuseTeamApply(id, opts);
         const marker = (action === "wrong" ? wrong : forget)(id, reason, { projectPath: process.cwd() });
         if (action === "wrong") await recordWrong(id, Boolean(opts.allAlong), options);
         await queueRuleFiles();
@@ -386,7 +392,9 @@ export function buildKnowledgeCommands(): Command[] {
       const { changeAid } = await import("./aid-store.js");
       const options = { projectPath: process.cwd() };
       if (opts.apply && !opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the team change, then pass --apply --expect <revision>.");
-      const result = changeAid({ id, kind, op: action, text }, options, opts.apply ? { expect: opts.expect } : undefined);
+      // A lone --expect still names a team change: a team entry previews, anything else is refused.
+      const result = changeAid({ id, kind, op: action, text }, options,
+        opts.apply ? { expect: opts.expect } : teamApplyRequested(opts) ? { expect: opts.expect, previewOnly: true } : undefined);
       if (result.verdict && !result.verdict.kept) {
         if (opts.json) console.log(JSON.stringify({ ok: true, kept: false, verdict: result.verdict }));
         else console.log(`Not kept: ${result.verdict.reason}.`);
@@ -450,6 +458,19 @@ export function buildKnowledgeCommands(): Command[] {
       }
     }));
   return [adviceReport, sessionWhat, ...sessionSwitches, save, search, full, change, ...retire, ...aids, entries, decisions, hints, rules, brief, buildReviewCommand()];
+}
+
+/** Either flag, even an empty --expect, asks for a reviewed team change. */
+function teamApplyRequested(opts: { apply?: boolean; expect?: string }): boolean {
+  return Boolean(opts.apply) || opts.expect !== undefined;
+}
+
+/**
+ * --apply and --expect belong to team entries. A personal note, suggestion or
+ * hint that now answers to the previewed id must never take that change.
+ */
+function refuseTeamApply(id: string, opts: { apply?: boolean; expect?: string }): void {
+  if (teamApplyRequested(opts)) throw new KnowledgeError("STALE_PREVIEW", `${id} is not a team entry that can take a reviewed change; --apply and --expect changed nothing. Read the entry again.`);
 }
 
 /** Shared rule files change in the same working-tree change as the team entry. */

@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { openRecordReadOnly } from "../../record/index.js";
 import { knowledgeProject } from "../context.js";
-import { serializeEntry, type KnowledgeEntry } from "../entry.js";
+import { parseEntry, serializeEntry, type KnowledgeEntry } from "../entry.js";
 import { producerEntryId } from "../producers.js";
 import { note } from "../store.js";
-import { changeAid, refreshAids } from "../aid-store.js";
+import { changeAid, refreshAids, type AidChange } from "../aid-store.js";
+import { entry } from "./fixtures.js";
 import { expand } from "../store.js";
 import { applyEnrich, planEnrich, runEnrich } from "../enrich.js";
 import { isUnsupportedInference } from "../unsupported.js";
@@ -104,6 +105,79 @@ describe("mex alias and mex ask on a personal note", () => {
     const removed = changeAid({ id, kind: "alias", op: "remove", text: "Webhook Storm" }, options(), undefined, byFirstWord);
     expect(removed.entry.mex.aliases).toBeUndefined();
     expect(() => changeAid({ id, kind: "alias", op: "remove", text: "missing" }, options(), undefined, byFirstWord)).toThrow(/no such alias/u);
+  });
+});
+
+describe("applying a reviewed team alias or ask", () => {
+  const id = "mx_team001", text = "Webhook retries back off, because providers rate-limit.";
+  const stale = expect.objectContaining({ code: "STALE_PREVIEW" });
+  const verdicts = () => {
+    const reader = openRecordReadOnly(options())!;
+    try { return reader.all<{ text: string; kept: number }>("SELECT text,kept FROM aid_verdicts ORDER BY text"); }
+    finally { reader.close(); }
+  };
+  function writeTeam(value: KnowledgeEntry): string {
+    const path = join(repo, ".mex", "learned", `${value.mex.id}.md`);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, serializeEntry(value));
+    return path;
+  }
+  function previewed(change: AidChange): string {
+    const result = changeAid(change, options(), undefined, byFirstWord);
+    if (result.level !== "team" || !result.preview) throw new Error("expected a team preview");
+    expect(result.changed).toBe(false);
+    return result.preview.revision;
+  }
+
+  it.each([["alias", "aliases", "webhook storm", "webhook burst"], ["ask", "asks", "webhook retries keep failing?", "webhook calls are slow?"]] as const)(
+    "refuses a previewed %s change before any verdict once a personal note shadows the team id", (kind, field, kept, added) => {
+      note({ text: "Deploys run from the release branch, because main is protected." }, options());
+      const aids: Partial<KnowledgeEntry["mex"]> = kind === "alias" ? { aliases: [kept] } : { asks: [kept] };
+      const teamPath = writeTeam(entry(id, aids, text));
+      const add: AidChange = { id, kind, op: "add", text: added }, remove: AidChange = { id, kind, op: "remove", text: kept };
+      const addRevision = previewed(add), removeRevision = previewed(remove);
+      const personalPath = writePersonal(entry(id, aids, "Webhook payloads are logged locally, because debugging needs them."));
+      const before = { personal: readFileSync(personalPath), team: readFileSync(teamPath), verdicts: verdicts() };
+      expect(before.verdicts).toEqual([{ text: added, kept: 1 }]);
+      let ranked = 0;
+      const counting: AidRanker = (entries, queries) => { ranked++; return byFirstWord(entries, queries); };
+      const attempts: Array<[AidChange, string]> = [
+        [add, addRevision], [remove, removeRevision], [add, "stale"], [remove, ""],
+        [{ id, kind, op: "add", text: "deploys keep failing" }, addRevision],
+        [{ id, kind, op: "add", text: kept }, addRevision],
+        [{ id, kind, op: "remove", text: "missing" }, removeRevision],
+      ];
+      for (const [change, revision] of attempts) {
+        expect(() => changeAid(change, options(), { expect: revision }, counting)).toThrow(stale);
+        expect(() => changeAid(change, options(), { expect: revision, previewOnly: true }, counting)).toThrow(stale);
+      }
+      expect(ranked).toBe(0);
+      expect(verdicts()).toEqual(before.verdicts);
+      expect(readFileSync(personalPath)).toEqual(before.personal);
+      expect(readFileSync(teamPath)).toEqual(before.team);
+
+      // Controls: the plain personal change, then the same preview on the team entry.
+      expect(changeAid(add, options(), undefined, byFirstWord)).toMatchObject({ level: "personal", changed: true });
+      expect(parseEntry(readFileSync(personalPath, "utf8")).mex[field]).toEqual([kept, added]);
+      rmSync(personalPath);
+      expect(changeAid(add, options(), { expect: addRevision, previewOnly: true }, byFirstWord)).toMatchObject({ level: "team", changed: false, preview: { revision: addRevision } });
+      expect(() => changeAid(add, options(), { expect: removeRevision }, byFirstWord)).toThrow(stale);
+      expect(readFileSync(teamPath)).toEqual(before.team);
+      expect(changeAid(add, options(), { expect: addRevision }, byFirstWord)).toMatchObject({ level: "team", changed: true });
+      expect(parseEntry(readFileSync(teamPath, "utf8")).mex[field]).toEqual([kept, added]);
+      expect(changeAid(remove, options(), { expect: previewed(remove) }, byFirstWord)).toMatchObject({ level: "team", changed: true });
+      expect(parseEntry(readFileSync(teamPath, "utf8")).mex[field]).toEqual([added]);
+    });
+
+  it("refuses a reviewed change on a proposed personal entry and records no verdict", () => {
+    const proposed = note({ text: "Dates use date-fns.", kind: "decision", commit: { sha: "a".repeat(40) } }, options()).entry.mex.id;
+    const path = join(home, "projects", knowledgeProject(options()).projectId, "notes", `${proposed}.md`), before = readFileSync(path);
+    const change: AidChange = { id: proposed, kind: "alias", op: "add", text: "dates helper" };
+    expect(() => changeAid(change, options(), { expect: "a".repeat(64) }, byFirstWord)).toThrow(stale);
+    expect(verdicts()).toEqual([]);
+    expect(readFileSync(path)).toEqual(before);
+    expect(changeAid(change, options(), undefined, byFirstWord)).toMatchObject({ level: "personal", changed: true });
+    expect(verdicts()).toEqual([{ text: "dates helper", kept: 1 }]);
   });
 });
 
@@ -207,6 +281,49 @@ describe("rerunning the filter when the corpus changes", () => {
     expect(expand(id, options()).entry.mex.aliases).toEqual(["webhook storm"]);
     expect(expand(followId, options()).entry.mex.aliases).toEqual(["release storm"]);
     expect(expand(historyId, options()).entry.mex.aliases).toEqual(["generated api"]);
+  });
+});
+
+describe("concurrent edits of a personal note's aids", () => {
+  const id = "mx_race001", text = "Webhook retries back off, because providers rate-limit.";
+  const stale = expect.objectContaining({ code: "STALE_ENTRY" });
+  const add: AidChange = { id, kind: "alias", op: "add", text: "webhook storm" };
+  const edited = (list: string[]) => serializeEntry(entry(id, { aliases: list }, text));
+  const aliases = (path: string) => parseEntry(readFileSync(path, "utf8")).mex.aliases;
+  /** Another writer saves `content` while the filter ranks: after the snapshot, before the lock. */
+  const racing = (path: string, content: string): AidRanker => (entries, queries) => {
+    writeFileSync(path, content);
+    return byFirstWord(entries, queries);
+  };
+  const crlf = (path: string) => writeFileSync(path, readFileSync(path, "utf8").replace(/\n/gu, "\r\n"));
+  beforeEach(() => { note({ text: "Release builds run nightly, because the registry rate-limits." }, options()); });
+
+  it("refuses to add an alias over one written meanwhile and keeps the other edit", () => {
+    const path = writePersonal(entry(id, {}, text));
+    const other = edited(["webhook burst"]);
+    expect(() => changeAid(add, options(), undefined, racing(path, other))).toThrow(stale);
+    expect(readFileSync(path, "utf8")).toBe(other);
+    expect(aliases(path)).toEqual(["webhook burst"]);
+  });
+
+  it("refuses to drop an alias on refresh over one written meanwhile and keeps the other edit", () => {
+    const path = writePersonal(entry(id, { aliases: ["release storm"] }, text));
+    const other = edited(["release storm", "webhook burst"]);
+    expect(() => refreshAids(options(), racing(path, other))).toThrow(stale);
+    expect(readFileSync(path, "utf8")).toBe(other);
+    expect(refreshAids(options(), byFirstWord)).toEqual({ checked: 1, changed: [id], review: [] });
+    expect(aliases(path)).toEqual(["webhook burst"]);
+  });
+
+  it("still changes and refreshes a note stored with CRLF line endings", () => {
+    const path = writePersonal(entry(id, { aliases: ["release storm"] }, text));
+    crlf(path);
+    expect(readFileSync(path, "utf8")).toContain("\r\n");
+    expect(changeAid(add, options(), undefined, byFirstWord)).toMatchObject({ level: "personal", changed: true });
+    expect(aliases(path)).toEqual(["release storm", "webhook storm"]);
+    crlf(path);
+    expect(refreshAids(options(), byFirstWord)).toEqual({ checked: 1, changed: [id], review: [] });
+    expect(aliases(path)).toEqual(["webhook storm"]);
   });
 });
 
