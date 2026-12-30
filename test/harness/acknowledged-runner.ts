@@ -1,5 +1,5 @@
 import type { Suite, Task, VitestRunner } from "@vitest/runner";
-import { VitestTestRunner } from "vitest/runners";
+import { TestRunner as VitestTestRunner } from "vitest";
 
 /** Drain actual controller acknowledgements before more synchronous fixture work. */
 export default class AcknowledgedRunner extends VitestTestRunner {

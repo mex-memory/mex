@@ -23,6 +23,7 @@ All notable changes to this project will be documented in this file.
 - Raised the direct `cross-spawn` dependency floor to `^7.1.2`.
 - Raised the direct `@hono/node-server` dependency to `^2.1.3` and `glob` to `^14.0.6`.
 - Migrated to Zod `^4.6.7` (4.6.7 or a newer v4 release). Stored timestamps without seconds, or with compact offsets such as `+0530` where offsets are allowed, are still accepted, as are partial counts that list only some kinds.
+- Migrated the contributor test toolchain to Vitest `^4.1.12` and jsdom `^27.4.0`. `npm run test:joined` still runs joined fixtures with the standalone `vite-node` `3.2.4` command.
 
 ### Fixed
 
