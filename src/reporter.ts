@@ -202,9 +202,9 @@ function remediationFor(code: DriftIssue["code"]): string | null {
     case "GROUNDING_NO_BASELINE":
       return "Only structural change is seen. Re-record the link with `mex sync --deep` (or `mex graph ground`) to store its body hash.";
     case "KNOWLEDGE_NOT_ADOPTED":
-      return "Run `mex wiki migrate` to add it to the Wiki; `--dry-run` shows the plan first.";
+      return "Run `mex upgrade` to preview the import of legacy notes.";
     case "KNOWLEDGE_UNTYPED":
-      return "Declare the file's type with a root `type` key in its frontmatter (for example `type: component`), then run `mex wiki migrate`.";
+      return "Declare the file's type with a root `type` key in its frontmatter (for example `type: component`), then run `mex upgrade`.";
     default:
       return null;
   }

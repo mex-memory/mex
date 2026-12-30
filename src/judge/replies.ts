@@ -5,7 +5,7 @@ import type { ModelResult } from "../model-runner/index.js";
 import { JUDGE_LIMITS, hash, readSource, type Candidate, type Evidence } from "./evidence.js";
 
 const CheckRequest = z.object({ kind: z.enum(["key", "command", "section", "source", "value", "symbol", "pattern", "relation"]),
-  role: z.enum(["complete", "supporting"]), target: z.record(z.unknown()) }).strict();
+  role: z.enum(["complete", "supporting"]), target: z.record(z.string(), z.unknown()) }).strict();
 const Answer = z.discriminatedUnion("result", [
   z.object({ id: z.string(), result: z.literal("still-true") }).strict(),
   z.object({ id: z.string(), result: z.literal("cannot-tell") }).strict(),

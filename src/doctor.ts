@@ -104,7 +104,7 @@ export async function runDoctor(config: MexConfig): Promise<void> {
     } else if (graphNeedsAttention) {
       console.log("  Review the graph diagnostics before using graph-grounded results.");
     }
-    if (!heartbeat.ok) console.log("  Run `mex heartbeat` to see stale context or memory cleanup details.");
+    if (!heartbeat.ok) console.log("  Review stale scaffold files and memory cleanup. Run `mex sync --deep` if those notes no longer match the code.");
     if (agentAttention.length) console.log(`  Run \`mex install\` for ${agentAttention.map(agent => agent.name).join(", ")}.`);
   }
 

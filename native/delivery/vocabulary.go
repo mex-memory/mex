@@ -282,6 +282,9 @@ type VocabularyHit struct {
 func VocabularyStudy(ev contract.Event, env Environment, list []*entries.Entry) []VocabularyHit {
 	snap := &entries.Snapshot{}
 	for _, e := range list {
+		if e == nil || e.Unsupported() {
+			continue
+		}
 		snap.Items = append(snap.Items, entries.Item{Entry: e})
 	}
 	var indexes fileIndexCache

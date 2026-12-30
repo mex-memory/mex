@@ -26,34 +26,86 @@ const readHead: HeadReader = checkout => {
 };
 
 /** Bumped when the entries made from the same facts change, so the next run proposes them again. */
-export const ENTRIES_VERSION = 2;
+export const ENTRIES_VERSION = 3;
 /** Project setting: `{head, version, complete}` of the last time code facts were proposed as entries. */
 export const ENTRIES_KEY = "code-facts.entries";
 
 export interface EntriesProposed { head?: string; version?: number; complete?: boolean; }
-export function readEntriesProposed(writer: RecordWriter, projectId: string): EntriesProposed | undefined {
+type SettingsReader = { setting(scope: string, key: string): string | undefined };
+export function readEntriesProposed(writer: SettingsReader, projectId: string): EntriesProposed | undefined {
   try {
     const value = JSON.parse(writer.setting(projectId, ENTRIES_KEY) ?? "null") as Record<string, unknown> | null;
     if (!value || typeof value !== "object") return undefined;
+    const version = typeof value.version === "number" ? value.version : undefined;
     return {
       head: typeof value.head === "string" ? value.head : undefined,
-      version: typeof value.version === "number" ? value.version : undefined,
-      complete: value.complete !== false,
+      version,
+      // Current receipts must say complete:true. Older receipts omitted the flag.
+      complete: version === ENTRIES_VERSION ? value.complete === true : value.complete !== false,
     };
   } catch { return undefined; }
 }
-/** The HEAD whose entries were proposed in full by this version, if any. */
-export function entriesProposedAt(writer: RecordWriter, projectId: string): string | undefined {
+
+/** A newer ENTRIES_VERSION receipt owns the project, at any HEAD or checkout. */
+export function newerEntriesProducer(writer: SettingsReader, projectId: string): boolean {
+  const version = readEntriesProposed(writer, projectId)?.version;
+  return typeof version === "number" && version > ENTRIES_VERSION;
+}
+const GENERATED_SIGNALS = new Set(["marker", "gitattributes", "history"]);
+
+/** A repo-relative file path the miner could have written. Empty, absolute and `..` paths are not. */
+function cachedPath(path: unknown): path is string {
+  if (typeof path !== "string" || !path) return false;
+  if (/[\\\x00-\x1f\u007f]/u.test(path) || path.startsWith("/") || /^[A-Za-z]:/u.test(path)) return false;
+  return path.split("/").every(part => part.length > 0 && part !== "." && part !== "..");
+}
+
+/** Cached `generated` rows, or undefined when the v1 file is missing, malformed, or uses an unknown signal. */
+export function cachedGenerated(facts: unknown): Array<{ path: string; signal: string }> | undefined {
+  if (!facts || typeof facts !== "object") return undefined;
+  const generated = (facts as { generated?: unknown }).generated;
+  if (!Array.isArray(generated)) return undefined;
+  const rows: Array<{ path: string; signal: string }> = [];
+  for (const item of generated) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return undefined;
+    const path = (item as { path?: unknown }).path;
+    const signal = (item as { signal?: unknown }).signal;
+    if (!cachedPath(path) || typeof signal !== "string" || !GENERATED_SIGNALS.has(signal)) return undefined;
+    rows.push({ path, signal });
+  }
+  return rows;
+}
+
+/** Old caches may still list files classified only from history co-change. */
+function cacheHasHistoryHints(facts: { generated?: unknown }): boolean {
+  return cachedGenerated(facts)?.some(item => item.signal === "history") === true;
+}
+
+/** True when this version can reuse the cached facts without reading `generated` unsafely. */
+export function cacheReady(facts: CodeFactsFile): boolean {
+  return cachedGenerated(facts) !== undefined && !cacheHasHistoryHints(facts)
+    && Array.isArray(facts.change_together) && Array.isArray(facts.layer_rules);
+}
+
+/**
+ * The HEAD whose entries this process should leave alone: proposed in full by this
+ * version. A future ENTRIES_VERSION owns the whole project and is checked separately.
+ */
+export function entriesProposedAt(writer: SettingsReader, projectId: string): string | undefined {
   const value = readEntriesProposed(writer, projectId);
-  return value?.version === ENTRIES_VERSION && value.complete ? value.head : undefined;
+  if (!value?.head || typeof value.version !== "number") return undefined;
+  if (value.version > ENTRIES_VERSION) return value.head;
+  return value.version === ENTRIES_VERSION && value.complete ? value.head : undefined;
 }
 /**
- * Entries this version has never tried to propose: none yet (facts mined before entries existed)
- * or an older ENTRIES_VERSION. A run that tried and stayed incomplete is not retried until HEAD moves.
+ * Entries this version still needs to propose: none yet (facts mined before entries existed),
+ * an older ENTRIES_VERSION, a receipt for a different HEAD, or a same-HEAD run that failed
+ * or stayed incomplete. A future ENTRIES_VERSION is left alone, even when incomplete.
  */
-function entriesOutdated(writer: RecordWriter, projectId: string): boolean {
+function entriesNeedRetry(writer: SettingsReader, projectId: string, factsHead: string): boolean {
   const value = readEntriesProposed(writer, projectId);
-  return value?.version === undefined || value.version < ENTRIES_VERSION;
+  if (typeof value?.version === "number" && value.version > ENTRIES_VERSION) return false;
+  return value?.version === undefined || value.version < ENTRIES_VERSION || value.complete !== true || value.head !== factsHead;
 }
 
 /**
@@ -70,6 +122,8 @@ export function queueStaleCodeFacts(
   const rows = writer.db.prepare("SELECT DISTINCT project_id FROM checkouts WHERE state='on' AND provisional IS NULL LIMIT ?")
     .all(MAX_PROJECTS) as Array<{ project_id: string }>;
   for (const { project_id: projectId } of rows) {
+    // A newer producer owns the project. Skip before the cache, HEAD, or a second checkout can schedule a rewrite.
+    if (newerEntriesProducer(writer, projectId)) continue;
     const facts = readFactFile<CodeFactsFile>(writer.location, projectId, "code-facts.json");
     if (!facts?.checkout || facts.skipped || !facts.head) continue;
     const built = Date.parse(facts.built_at);
@@ -77,7 +131,7 @@ export function queueStaleCodeFacts(
     const checkout = writer.db.prepare("SELECT state FROM checkouts WHERE project_id=? AND path=?").get(projectId, facts.checkout) as { state: string } | undefined;
     if (checkout?.state !== "on" || !automaticWorkEnabled(writer, projectId, now)) continue;
     const current = head(facts.checkout);
-    if (!current || (current === facts.head && !entriesOutdated(writer, projectId))) continue;
+    if (!current || (current === facts.head && !entriesNeedRetry(writer, projectId, facts.head) && cacheReady(facts))) continue;
     if (!queue(writer, { kind: "code-facts", projectId, params: { checkout: facts.checkout } }).existing) queued++;
   }
   return queued;

@@ -122,3 +122,30 @@ describe("graph-aware reporters", () => {
     expect(rendered).not.toContain("100 added, 0 modified, 0 deleted");
   });
 });
+
+describe("legacy knowledge preview", () => {
+  it("keeps the source file visible and points at upgrade without retired Wiki or Inbox commands", () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    reportConsole({
+      score: 97,
+      filesChecked: 2,
+      timestamp: "2026-08-22T00:00:00.000Z",
+      issues: [{
+        code: "KNOWLEDGE_UNTYPED",
+        severity: "warning",
+        file: ".mex/context/routing.md",
+        line: null,
+        message: "context/routing.md is not in the Wiki: no rule names this context file and its frontmatter declares no `type`, so its content and groundings stay in the source file and are not Wiki entities.",
+      }],
+    });
+
+    const rendered = output(log);
+    expect(rendered).toContain(".mex/context/routing.md");
+    expect(rendered).toContain("KNOWLEDGE_UNTYPED");
+    expect(rendered).toContain("stay in the source file");
+    expect(rendered).toContain("run `mex upgrade`");
+    expect(rendered).not.toContain("wiki for-code");
+    expect(rendered).not.toContain("mex inbox");
+    expect(rendered).not.toContain("Inbox");
+  });
+});

@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { verifyBundle } from './bundle.mjs';
 import { authorize } from './plan.mjs';
 import { npm, npmEnvironment, run } from './commands.mjs';
+import { emptyRegistry } from './registry.mjs';
 
 const notesFile = fileURLToPath(new URL('../../RELEASE_NOTES.md', import.meta.url));
 const nextReleaseHeading = /^# MEX \S/;
@@ -98,6 +99,20 @@ async function publishedDecision(directory, entry, plan, invoke, npmEnv) {
   return 'skip';
 }
 
+// npm 11 refuses `publish --dry-run` for an already published version. Only
+// pull-request rehearsals avoid that with an empty loopback registry.
+export function isPullRequestRehearsal(plan, env = process.env) {
+  return Boolean(plan.dryRun && env.GITHUB_EVENT_NAME === 'pull_request');
+}
+
+export function dryRunSummary(plan, verdict, env = process.env) {
+  const rehearsal = isPullRequestRehearsal(plan, env);
+  const note = rehearsal ? 'PR rehearsal ran npm publish --dry-run against an empty read-only loopback registry on 127.0.0.1.\n' : '';
+  const destination = rehearsal ? 'empty read-only loopback registry (PR rehearsal)' : registry;
+  return verdict + '\nDry run completed. Nothing was published to npm or GitHub.\n' + note
+    + plan.packages.map((entry) => `${entry.name}@${plan.version} -> ${destination} (tag ${plan.distTag})`).join('\n');
+}
+
 export async function publishBundle(directory, plan, evidence, { invoke = npm, verify = verifyBundle, env = process.env, log = console.log } = {}) {
   authorize(plan, evidence);
   if (!plan.dryRun && (env.GITHUB_ACTIONS !== 'true' || !['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_SHA !== plan.commit)) throw new Error('Real publishing is allowed only in the protected release workflow');
@@ -109,16 +124,22 @@ export async function publishBundle(directory, plan, evidence, { invoke = npm, v
       if (await publishedDecision(directory, entry, plan, invoke, npmEnv) === 'skip') skip.add(entry.name);
     }
   }
-  for (const entry of plan.packages) {
-    if (skip.has(entry.name)) {
-      log(`Already published: ${entry.name}@${plan.version}; skipping.`);
-      continue;
+  const loopback = isPullRequestRehearsal(plan, env) ? await emptyRegistry() : null;
+  const target = loopback ? `${loopback.origin}/` : registry;
+  try {
+    for (const entry of plan.packages) {
+      if (skip.has(entry.name)) {
+        log(`Already published: ${entry.name}@${plan.version}; skipping.`);
+        continue;
+      }
+      const args = ['publish', join(directory, entry.file), '--tag', plan.distTag, '--provenance', '--access', 'public', `--registry=${target}`, '--ignore-scripts'];
+      if (plan.dryRun) args.push('--dry-run');
+      log(loopback
+        ? `PR rehearsal: dry-running ${entry.name}@${plan.version} against empty read-only loopback registry ${target} with tag ${plan.distTag}`
+        : `${plan.dryRun ? 'Would publish' : 'Publishing'} ${entry.name}@${plan.version} to npmjs.org with tag ${plan.distTag}`);
+      log(await invoke(args, { env: npmEnv }));
     }
-    const args = ['publish', join(directory, entry.file), '--tag', plan.distTag, '--provenance', '--access', 'public', `--registry=${registry}`, '--ignore-scripts'];
-    if (plan.dryRun) args.push('--dry-run');
-    log(`${plan.dryRun ? 'Would publish' : 'Publishing'} ${entry.name}@${plan.version} to npmjs.org with tag ${plan.distTag}`);
-    log(await invoke(args, { env: npmEnv }));
-  }
+  } finally { await loopback?.close(); }
 }
 
 export function fallbackReleaseNotes(plan) {

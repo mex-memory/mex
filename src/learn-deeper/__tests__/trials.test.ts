@@ -23,6 +23,7 @@ import { enqueueJob, ownerId, registerJobKind, requeueReadyJobs, runOneBatch, ty
 import { shortHash } from "../../record/project.js";
 import { ZERO } from "../../record/usage.js";
 import type { Candidate, HarvestPlan } from "../harvest/types.js";
+import { ForgeClient } from "../forge.js";
 import { createLearnKind } from "../job.js";
 import * as gitReads from "../git.js";
 import { historySample } from "../history-sample.js";
@@ -163,6 +164,27 @@ it("updates the target and scope of a personal learned rule when its indexed sym
   } finally { registerJobKind(createJudgeKind()); f.close(); }
 }, 60_000);
 
+const ACME_METADATA_URL = "https://api.github.com/repos/acme/service";
+
+/** Resume revalidates GitHub identity and visibility. This client answers only that metadata read. */
+function acmeGithubClient() {
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url !== ACME_METADATA_URL) throw new Error(`Unexpected forge request ${url}`);
+    expect(init?.method ?? "GET").toBe("GET");
+    expect(init?.body).toBeUndefined();
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer forge-fixture-token");
+    return Response.json({ full_name: "acme/service", private: false });
+  });
+  return {
+    fetch,
+    client: async (plan: { origin: ConstructorParameters<typeof ForgeClient>[0] }) => {
+      expect(plan.origin).toEqual({ host: "github.com", slug: "acme/service" });
+      return new ForgeClient(plan.origin, "forge-fixture-token", fetch, 0);
+    },
+  };
+}
+
 async function runLearning(f: Fixture, model: typeof runModel, state: ReturnType<typeof initialState>, candidates: Candidate[] = [], procedures = false,
   expectedState = "done") {
   const { writer, project, checkout, head } = f;
@@ -171,7 +193,8 @@ async function runLearning(f: Fixture, model: typeof runModel, state: ReturnType
   const plan = Plan.parse({ checkout, head, origin: repo, source: repo, visibility: "public", agent: "codex", setup: "best-only",
     since: "2026-01-01T00:00:00.000Z", until: new Date().toISOString(), preferred: [], pulls: [], docs: [],
     sessions: [], refresh: false, gaps: [], estimate: 100_000, ceiling: 150_000, harvest: sources, ...(procedures ? { procedures: true } : {}) });
-  registerJobKind(createLearnKind({ model }));
+  const github = acmeGithubClient();
+  registerJobKind(createLearnKind({ model, client: github.client }));
   const job = enqueueJob(writer, { kind: LEARN_KIND, projectId: project, params: plan }).job;
   writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({ pull: 0, doc: 0, gaps: [], v2: state }), job.id);
   if (candidates.length) {
@@ -184,6 +207,12 @@ async function runLearning(f: Fixture, model: typeof runModel, state: ReturnType
   }
   const result = writer.db.prepare("SELECT state,reason FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
   expect(result.state, String(result.reason)).toBe(expectedState);
+  expect(github.fetch).toHaveBeenCalled();
+  for (const [input, init] of github.fetch.mock.calls) {
+    expect(String(input)).toBe(ACME_METADATA_URL);
+    expect(init?.method ?? "GET").toBe("GET");
+    expect(init?.body).toBeUndefined();
+  }
   const summary = String(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id)?.summary);
   const raw = writer.setting(project, trialReceiptKey(job.id));
   return { job, summary, receipt: raw ? JSON.parse(raw) : undefined };

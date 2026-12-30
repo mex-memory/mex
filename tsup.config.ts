@@ -22,7 +22,6 @@ export default defineConfig([
       cli: "src/cli-bootstrap.ts",
       "graph-candidate": "src/graph/candidate-entry.ts",
       "graph-storage": "src/graph/storage.ts",
-      "setup-graph": "src/setup/next-graph-entry.ts",
       hook: "src/hooks/shim/hook-entry.ts",
       "file-index-worker": "src/file-index/worker-entry.ts",
       "hub-worker": "src/hub/machine/worker-entry.ts",
@@ -50,7 +49,7 @@ export default defineConfig([
     noExternal: [
       "@mex/hub-contracts", "glob", "yaml", "zod", "chalk", "commander",
       "unified", "remark-parse", "remark-frontmatter", "unist-util-visit",
-      "simple-git", "cross-spawn",
+      "cross-spawn",
     ],
     esbuildOptions(options) { options.preserveSymlinks = true; },
     banner: {

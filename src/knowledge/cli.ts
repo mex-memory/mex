@@ -148,6 +148,7 @@ export function buildKnowledgeCommands(): Command[] {
           for (const item of result.entries) console.log(`${item.id} ${item.label}${item.branch && item.branch !== "default" ? ` [${item.branch === "branch" ? "not on default branch" : "default branch unverified"}]` : ""}${item.verdict === "changed" ? " [being checked: the code it names changed]" : ""}\n${item.one_line}\nmore: mex expand ${item.id}\n`);
           if (result.truncated) console.log("More notes matched; narrow the words or increase --limit.");
           if (result.stale) console.log(`${result.stale} matching ${result.stale === 1 ? "entry was" : "entries were"} left out: the code no longer matches ${result.stale === 1 ? "it" : "them"} (see mex check).`);
+          if (result.unsupported) console.log(`${result.unsupported} matching ${result.unsupported === 1 ? "entry was" : "entries were"} withheld: ${result.unsupported === 1 ? "it is an unsupported automatic code-fact" : "they are unsupported automatic code-facts"}. A person can still expand ${result.unsupported === 1 ? "it" : "them"} by id.`);
           if (result.withheld) console.log(`${result.withheld} entries withheld by storage checks.`);
           if (result.hintsPartial) console.log("Hint source checking reached its work limit; results are partial.");
         }
@@ -161,8 +162,10 @@ export function buildKnowledgeCommands(): Command[] {
     .action(async (id, opts) => {
       await run(opts.json, async () => {
         const { agentEntryVerdict, entryVerdict, expand } = await import("./store.js");
+        const { unsupportedInferenceReason } = await import("./unsupported.js");
         const options = { projectPath: process.cwd(), consumerAgent: opts.agent };
         const item = expand(id, options);
+        const unsupported = unsupportedInferenceReason(item.entry);
         const { describeLearnedRecall, formatLearnedRecall, noteLearnedRecall } = await import("./recall-learned.js");
         const learned = describeLearnedRecall(item, options);
         if (learned) {
@@ -177,15 +180,21 @@ export function buildKnowledgeCommands(): Command[] {
         const { isAgentCaller } = await import("../repo-start/caller.js");
         const agent = opts.agent || isAgentCaller();
         const verdict = (agent ? agentEntryVerdict(item, options) : undefined) ?? entryVerdict(id, options);
+        if (agent && unsupported) {
+          if (opts.json) console.log(JSON.stringify({ ok: true, id, withheld: true, verdict: "broken", message: unsupported }));
+          else console.log(unsupported);
+          return;
+        }
         if (agent && (verdict === "broken" || verdict === "changed" || (verdict === "unknown" && item.entry.mex.checks.length))) {
           const message = `MEX withheld ${id}: its checks do not confirm it. Read the current code or run mex check for details.`;
           if (opts.json) console.log(JSON.stringify({ ok: true, id, withheld: true, verdict, message }));
           else console.log(message);
           return;
         }
-        const status = verdict === "broken" ? " [withheld from agents: the code no longer matches it]"
+        const status = unsupported ? ` [${unsupported}]`
+          : verdict === "broken" ? " [withheld from agents: the code no longer matches it]"
           : verdict === "changed" ? " [being checked: the code it names changed]" : "";
-        if (opts.json) console.log(JSON.stringify({ ok: true, ...item, ...(verdict ? { verdict } : {}) }));
+        if (opts.json) console.log(JSON.stringify({ ok: true, ...item, ...(verdict ? { verdict } : {}), ...(unsupported ? { withheld: true, message: unsupported } : {}) }));
         else {
           const { serializeEntry } = await import("./entry.js");
           console.log(`${item.label}${item.entry.mex.status === "proposed" ? " [not yet accepted]" : ""}${item.level === "team" && item.branch !== "default" ? " [not verified on default branch]" : ""}${status}\n${serializeEntry(item.entry)}`);
@@ -212,6 +221,7 @@ export function buildKnowledgeCommands(): Command[] {
         try { current = expand(id, options); }
         catch (error) {
           if (!(error instanceof KnowledgeError) || error.code !== "NOT_FOUND") throw error;
+          refuseTeamApply(id, opts);
           const { confirmHint } = await import("./hints.js");
           const saved = confirmHint(id, input, options);
           await queueRuleFiles(saved.entry);
@@ -235,6 +245,7 @@ export function buildKnowledgeCommands(): Command[] {
           else console.log(`Updated team entry ${id}${native.length ? `\nRule files updated in the same change: ${native.join(", ")}` : ""}`);
           return;
         }
+        refuseTeamApply(id, opts);
         const saved = edit(id, input, options);
         await queueRuleFiles(saved.entry);
         if (opts.json) console.log(JSON.stringify({ ok: true, ...saved }));
@@ -265,6 +276,8 @@ export function buildKnowledgeCommands(): Command[] {
           const agent = isAgentCaller();
           const parsed = parseWrongReason(agent ? given ?? "" : reason, knowledgeProject(options).root, agent);
           if (agent) {
+            // An agent's report never applies a reviewed team change, whatever the target.
+            if (teamApplyRequested(opts)) throw new KnowledgeError("STALE_PREVIEW", "--apply and --expect only apply a reviewed team change from a person's shell; nothing was reported.");
             const job = await reportWrong(id, parsed, options);
             if (opts.json) console.log(JSON.stringify({ ok: true, id, status: "proposed", reason: parsed.reason, kind: parsed.kind, job }));
             else console.log("MEX will re-check this rule; nothing was retired.");
@@ -278,6 +291,7 @@ export function buildKnowledgeCommands(): Command[] {
         try { current = expand(id, options); }
         catch (error) {
           if (!(error instanceof KnowledgeError) || !["SECRET_FOUND", "NOT_FOUND"].includes(error.code)) throw error;
+          refuseTeamApply(id, opts);
           if (error.code === "NOT_FOUND") {
             const { forgetHint } = await import("./hints.js");
             const marker = forgetHint(id, reason, options, new Date(), action);
@@ -304,6 +318,7 @@ export function buildKnowledgeCommands(): Command[] {
           else console.log(`Retired team entry ${id}: ${saved.entry.mex.retired!.reason}${native.length ? `\nRule files updated in the same change: ${native.join(", ")}` : ""}`);
           return;
         }
+        refuseTeamApply(id, opts);
         const marker = (action === "wrong" ? wrong : forget)(id, reason, { projectPath: process.cwd() });
         if (action === "wrong") await recordWrong(id, Boolean(opts.allAlong), options);
         await queueRuleFiles();
@@ -377,7 +392,9 @@ export function buildKnowledgeCommands(): Command[] {
       const { changeAid } = await import("./aid-store.js");
       const options = { projectPath: process.cwd() };
       if (opts.apply && !opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the team change, then pass --apply --expect <revision>.");
-      const result = changeAid({ id, kind, op: action, text }, options, opts.apply ? { expect: opts.expect } : undefined);
+      // A lone --expect still names a team change: a team entry previews, anything else is refused.
+      const result = changeAid({ id, kind, op: action, text }, options,
+        opts.apply ? { expect: opts.expect } : teamApplyRequested(opts) ? { expect: opts.expect, previewOnly: true } : undefined);
       if (result.verdict && !result.verdict.kept) {
         if (opts.json) console.log(JSON.stringify({ ok: true, kept: false, verdict: result.verdict }));
         else console.log(`Not kept: ${result.verdict.reason}.`);
@@ -441,6 +458,19 @@ export function buildKnowledgeCommands(): Command[] {
       }
     }));
   return [adviceReport, sessionWhat, ...sessionSwitches, save, search, full, change, ...retire, ...aids, entries, decisions, hints, rules, brief, buildReviewCommand()];
+}
+
+/** Either flag, even an empty --expect, asks for a reviewed team change. */
+function teamApplyRequested(opts: { apply?: boolean; expect?: string }): boolean {
+  return Boolean(opts.apply) || opts.expect !== undefined;
+}
+
+/**
+ * --apply and --expect belong to team entries. A personal note, suggestion or
+ * hint that now answers to the previewed id must never take that change.
+ */
+function refuseTeamApply(id: string, opts: { apply?: boolean; expect?: string }): void {
+  if (teamApplyRequested(opts)) throw new KnowledgeError("STALE_PREVIEW", `${id} is not a team entry that can take a reviewed change; --apply and --expect changed nothing. Read the entry again.`);
 }
 
 /** Shared rule files change in the same working-tree change as the team entry. */

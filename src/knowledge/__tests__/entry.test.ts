@@ -132,3 +132,22 @@ describe("retrieval aids and commit anchors", () => {
     expect(bad({ commit: { sha: "abc" } })).toThrow(/commit/u);
   });
 });
+describe("source URL bytes", () => {
+  const source = (url: string) => ({ kind: "source", role: "supporting", files: {}, target: { url }, saw: { hash: digest } });
+  it("keeps the original HTTP URL and applies the 2048 limit to that string", () => {
+    const url = "https://example.test/docs";
+    expect(CheckSchema.parse(source(url)).target).toEqual({ url });
+    expect(CheckSchema.parse(source("https://example.test")).target).toEqual({ url: "https://example.test" });
+    const prefix = "https://example.test/";
+    const original = prefix + "é".repeat(2048 - prefix.length);
+    expect(original).toHaveLength(2048);
+    expect(Buffer.byteLength(original)).toBeGreaterThan(original.length);
+    expect(new URL(original).href.length).toBeGreaterThan(2048);
+    expect(CheckSchema.parse(source(original)).target).toEqual({ url: original });
+    expect(CheckSchema.safeParse(source(original + "a")).success).toBe(false);
+    expect(CheckSchema.parse(source("https://example.test/docs ")).target).toEqual({ url: "https://example.test/docs " });
+    expect(CheckSchema.safeParse(source(" https://example.test/docs")).success).toBe(false);
+    expect(CheckSchema.safeParse(source("ftp://example.test/docs")).success).toBe(false);
+    expect(CheckSchema.safeParse(source("https://")).success).toBe(false);
+  });
+});

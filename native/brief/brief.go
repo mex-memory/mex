@@ -382,6 +382,9 @@ func Build(opts Options) (result Result, buildErr error) {
 				return
 			}
 			e, err := entries.Parse(data)
+			if err == nil && e.Unsupported() {
+				return
+			}
 			if err == nil && e.Status == "proposed" {
 				// Delivered only once in force; the "not yet accepted" lane is separate.
 				if usable := entries.Usable(e, inForce); usable != nil {

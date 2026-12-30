@@ -26,6 +26,7 @@ import { teamClaims } from "./team.js";
 import { isRecentDecision } from "./recent-decision.js";
 import { isMirrorRule } from "./folder-mirror.js";
 import { isPackageNotice } from "./package-notice.js";
+import { isUnsupportedInference } from "./unsupported.js";
 
 export type { Accepted, AcceptedEntry, Conflict, Dropped, DropReason, GateContext, GateResult, Observation, ObserveChecks, Proposal, ProposedCheck, Sweep } from "./gate-types.js";
 
@@ -604,7 +605,7 @@ function activeClaims(project: KnowledgeProject, notes: Map<string, KnowledgeEnt
     ...[...notes.values()].filter(isActive).map(entry => activeEntry(entry, "personal")),
     ...team.entries.map(entry => activeEntry(entry, "team")),
     ...hints.entries.map(entry => activeEntry(entry, "hint")),
-  ].filter(({ entry }) => !project.retired.has(entry.mex.id));
+  ].filter(({ entry }) => !project.retired.has(entry.mex.id) && !isUnsupportedInference(entry));
 }
 
 function saveBatch(proposals: Proposal[], context: GateContext, special?: { entry: KnowledgeEntry; mode: "note" | "review" },
@@ -618,7 +619,11 @@ function saveBatch(proposals: Proposal[], context: GateContext, special?: { entr
   let ruleLines: Set<string> | undefined;
   const rules = () => ruleLines ??= ruleClaims(tree);
   const passes = journalPasses(proposals, project);
-  const pending = Array.from(proposals, p => preflight(p, tree, date, () => refs ??= references(tree), special, observedRuns(p, passes)));
+  const pending = Array.from(proposals, p => {
+    const item = preflight(p, tree, date, () => refs ??= references(tree), special, observedRuns(p, passes));
+    return !("status" in item) && isUnsupportedInference(item.entry)
+      ? drop("forgotten", "This automatic code-fact is not a supported inference.") : item;
+  });
   if (pending.every(item => "status" in item) && !context.sweep && !context.validate && !context.onAccepted) return pending as Dropped[];
 
   const writer = openRecord({ ...context, create: true });
@@ -694,6 +699,7 @@ function saveBatch(proposals: Proposal[], context: GateContext, special?: { entr
       const { id, source } = p.entry.mex, owner = source.producer!;
       const old = notes.get(id), raw = files.get(id);
       if (retired(id) || forgotten.has(claimHash(p.entry.text))) return drop("forgotten");
+      if (old && isUnsupportedInference(old)) return drop("forgotten");
       if (owner === "learn-deeper" && (refusedIds.has(id) || refusedClaims.has(claimHash(p.entry.text))
           || refusedClaims.has(claimHash(p.entry.mex.one_line)) || old?.mex.status === "retired"
             && !(old.mex.retired?.by === sweepBy(owner) &&
@@ -708,6 +714,7 @@ function saveBatch(proposals: Proposal[], context: GateContext, special?: { entr
       if (old && (!raw || !owns(writer, projectId, old, raw, owner))) return drop("duplicate-entry", "That entry was edited outside this producer.");
       if (p.replaces) {
         const replaced = notes.get(p.replaces), replacementRaw = files.get(p.replaces);
+        if (replaced && isUnsupportedInference(replaced)) return drop("forgotten");
         if (!replaced || !isActive(replaced) || retired(p.replaces) || !replacementRaw || !owns(writer, projectId, replaced, replacementRaw, owner)) {
           const previous = old && publication(writer, projectId, id);
           if (!previous || previous.replaces !== p.replaces) return drop("invalid", "The replacement target is no longer an active entry owned by this producer.");
@@ -805,7 +812,9 @@ function saveBatch(proposals: Proposal[], context: GateContext, special?: { entr
       const replaced = p.replaces && notes.get(p.replaces);
       // A replacement is not a forget: no tombstone, so the claim stays available. Retired by
       // the producer rather than its sweep, the old id is never revived.
-      if (replaced && isActive(replaced) && !retired(replaced.mex.id)) retire(replaced, "Superseded by a newer entry.", `mex ${source.producer}`, false);
+      if (replaced && isActive(replaced) && !retired(replaced.mex.id) && !isUnsupportedInference(replaced)) {
+        retire(replaced, "Superseded by a newer entry.", `mex ${source.producer}`, false);
+      }
       if (approval) for (const other of approval.item.conflicts) {
         if (other.level !== "personal") continue;
         const old = notes.get(other.id)!;
@@ -836,7 +845,8 @@ function saveBatch(proposals: Proposal[], context: GateContext, special?: { entr
       });
       if (!unnamed) for (const [id, entry] of notes) {
         const raw = files.get(id)!;
-        if (!wanted.has(id) && !retired(id) && isActive(entry) && owns(writer, projectId, entry, raw, sweep.producer) && (!sweep.includes || sweep.includes(entry))) {
+        if (!wanted.has(id) && !retired(id) && isActive(entry) && !isUnsupportedInference(entry)
+          && owns(writer, projectId, entry, raw, sweep.producer) && (!sweep.includes || sweep.includes(entry))) {
           retire(entry, sweep.tombstone?.reason ?? sweep.reason?.(entry) ?? (sweep.producer === "setup-recipe" ? "This command is no longer in the setup recipes." : "This entry is no longer produced."),
             sweep.tombstone?.by ?? sweepBy(sweep.producer), sweep.tombstone !== undefined);
           sweep.onRetired?.(writer, id, raw, files.get(id)!);

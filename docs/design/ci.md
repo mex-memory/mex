@@ -14,7 +14,6 @@ advisory or path-filtered workflows.
 | `gates.yml` | Six release gates and three-OS `release-gates` verdict | Called by Release. Manual dispatch |
 | `release.yml` | Decisions, 13 packages, six-target registry smoke, dry/real publication | `v0.9.0*` tags, dry release-path PRs and manual runs on `main` |
 | `promote.yml` | Preview, promote npm tags and mark the GitHub release Latest, or restore the root `latest` tag. The standard release path already publishes to `latest`. Promotion remains for a later tag move or a rollback | Manual runs |
-| `setup-agent-smoke.yml` | Setup with controlled fake agents | Manual |
 
 Docs-only PRs run two small jobs: change detection (which also lints any changed
 workflow) and the aggregate. Only
@@ -82,7 +81,10 @@ packages, run `npm publish --dry-run` in order, then print the GitHub release
 command. No credentials or environment approval are needed. A rehearsal also
 looks up every package name with an anonymous request. A missing name, or a
 lookup that does not succeed, is a warning in the summary. The rehearsal
-continues.
+continues. Only PR rehearsals run `npm publish --dry-run` against a temporary,
+empty, read-only loopback registry, because npm 11.6.1 refuses a dry run for an
+already published version. Manual rehearsals and the package-name lookup still
+use the public npm registry.
 
 The final profile requires six gates, including compiler call graph and overlay
 replay. A strict Windows timing failure can still block a real release. Pull

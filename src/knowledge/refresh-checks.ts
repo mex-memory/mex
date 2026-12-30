@@ -40,6 +40,12 @@ export async function refreshKnowledgeChecks(
   writer: RecordWriter, project: string, checkout: string, signal?: AbortSignal, mode: "force" | "incremental" = "force",
 ): Promise<void> {
   try {
+    if (!signal?.aborted && automaticCheckoutEnabled(writer, project, checkout) && realPath(checkout) === checkout) {
+      const { retireUnsupportedInferences } = await import("./retire-unsupported.js");
+      retireUnsupportedInferences(writer, project, checkout, signal);
+    }
+  } catch { /* A later refresh retries retirement of unsupported inferences. */ }
+  try {
     const { nativeRequest } = await import("../judge/native.js");
     if (signal?.aborted || !automaticCheckoutEnabled(writer, project, checkout) || realPath(checkout) !== checkout) return;
     await nativeRequest({

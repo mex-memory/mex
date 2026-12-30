@@ -101,6 +101,38 @@ describe("legacy conversion candidates", () => {
     expect(source.parsed.entities[0].entity.groundsTo[0].bodyHash).toBe("historical-body");
   });
 
+  it("keeps ownerless root groundings on the source document when only section entities are present", () => {
+    const first = "mx_01ARZ3NDEKTSV4RRFFQ69G5FAW";
+    const second = "mx_01ARZ3NDEKTSV4RRFFQ69G5FAX";
+    const text = "---\nname: risks\ngrounds_to:\n  - node: function:12345678abcdefab\n    fingerprint: mh:2:0123456789abcdef\n    bodyHash: historical-body\n---\n# Risks\n\n"
+      + `<!-- mex:entity\nid: ${first}\ntype: risk\nstatus: promoted\nrevision: 1\n-->\n## One\nKeep writes explicit.\n\n`
+      + `<!-- mex:entity\nid: ${second}\ntype: risk\nstatus: promoted\nrevision: 1\n-->\n## Two\nKeep reads bounded.\n`;
+    const source = document(text, "context", ".mex/context/risks.md");
+    expect(source.parsed.entities.map(item => item.metadataKind)).toEqual(["comment", "comment"]);
+    expect(source.parsed.entities.every(item => item.entity.groundsTo.length === 0)).toBe(true);
+    expect(source.parsed.legacy.groundsTo).toEqual([{ node: "function:12345678abcdefab", fingerprint: "mh:2:0123456789abcdef", bodyHash: "historical-body" }]);
+    const result = convertLegacy(snapshot(source), TODAY);
+    expect(result.issues).toEqual([]);
+    expect(result.candidates.map(item => item.entry.mex.id)).toEqual([first.toLowerCase(), second.toLowerCase()]);
+    expect(result.candidates.every(item => item.entry.mex.checks.every(check => check.kind !== "legacy-grounding"))).toBe(true);
+    expect(source.text).toBe(text);
+    expect(source.parsed.legacy.groundsTo[0]).toMatchObject({ bodyHash: "historical-body" });
+  });
+
+  it("still imports a file-level grounding and a root grounding on a document with no entities", () => {
+    const owned = convertLegacy(snapshot(document(wiki("  grounds_to:\n    - node: function:12345678abcdefab\n      fingerprint: mh:2:0123456789abcdef\n"))), TODAY);
+    expect(owned.candidates[0].entry.mex.checks.filter(check => check.kind === "legacy-grounding")).toEqual([
+      { kind: "legacy-grounding", role: "supporting", target: { node: "function:12345678abcdefab" }, saw: { fingerprint: "mh:2:0123456789abcdef" }, files: {} },
+    ]);
+    const rootOnly = document("---\ngrounds_to:\n  - node: function:12345678abcdefab\n    fingerprint: mh:2:0123456789abcdef\n---\n# Cache rule\nThe cache is disposable because Markdown owns the knowledge.\n", "context", ".mex/context/cache.md");
+    expect(rootOnly.parsed.entities).toEqual([]);
+    const imported = convertLegacy(snapshot(rootOnly), TODAY);
+    expect(imported.issues).toEqual([]);
+    expect(imported.candidates[0].entry.mex.checks.filter(check => check.kind === "legacy-grounding")).toEqual([
+      { kind: "legacy-grounding", role: "supporting", target: { node: "function:12345678abcdefab" }, saw: { fingerprint: "mh:2:0123456789abcdef" }, files: {} },
+    ]);
+  });
+
   it("keeps an entry whose 0.8 fingerprint is longer than a line, in its compact lossless form", () => {
     // A real 0.8 `mh:` fingerprint: hex of JSON, the minhash values and the neighbour ids.
     const value = { minhash: Array.from({ length: K }, (_, i) => 4_000_000_000 - i * 7919), neighbors: Array.from({ length: 12 }, (_, i) => `function:${String(i).padStart(32, "a")}`), tokenCount: 420 };
@@ -271,6 +303,17 @@ describe("legacy conversion candidates", () => {
     ["a fence", "```bash\nmex heartbeat\n```"],
     ["help form", "See `mex help heartbeat`."],
     ["a retired subcommand", "Run `mex setup next` after install."],
+    ["an interposed setup option", "Run `mex setup --terminal next` after install."],
+    ["a local bin launcher", "Run `./node_modules/.bin/mex wiki query old`."],
+    ["a windows launcher", "Run `mex.cmd wiki query old`."],
+    ["an equals port prefix", "Run `mex --port=3000 wiki query old`."],
+    ["a quoted equals port prefix", "Run `mex --port='3000' wiki query old`."],
+    ["a double-quoted equals port prefix", "Run `mex --port=\"3000\" wiki query old`."],
+    ["a quoted graph root wiki option", "Start with `mex graph --root='src dir' scope login --wiki`."],
+    ["a double-quoted graph root wiki option", "Start with `mex graph --root=\"src dir\" scope login --wiki`."],
+    ["a quoted windows path launcher", "Run `'C:\\Program Files\\nodejs\\mex.cmd' wiki query old`."],
+    ["a double-quoted windows path launcher", "Run `\"C:\\Program Files\\nodejs\\mex.cmd\" wiki query old`."],
+    ["a quoted wiki command", "Run `mex 'wiki' query old`."],
     ["a wrapped command", "Run mex\nheartbeat now."],
     ["a zero-width space", "Run mex\u200b heartbeat now."],
   ])("withholds a retired command written as %s", (_label, instruction) => {
@@ -295,7 +338,9 @@ describe("legacy conversion candidates", () => {
 
   it("leaves valid commands, whole-word lookalikes and unmodified 0.8 workflow templates alone", () => {
     const valid = "# Project\n\n## Checks\nUse `mex doctor` and `mex graph status`.\n\n## Names\nThe heartbeats table is unrelated.\n"
-      + "## Lookalikes\nSee mex heartbeat_check, ./mex status.md, mex status.md and mex heartbeat-worker.\n";
+      + "## Lookalikes\nSee mex heartbeat_check, ./mex status.md, mex status.md and mex heartbeat-worker.\n"
+      + "## Live setup\nRun `mex setup --terminal` in this folder.\n"
+      + "## Live scope\nStart with `mex graph scope \"check --wiki flag\"`.\n";
     const kept = convertLegacy(snapshot(document(valid, "instructions", ".mex/AGENTS.md")), TODAY);
     expect(kept.issues).toEqual([]);
     expect(kept.candidates.every(item => item.entry.mex.status === "active")).toBe(true);
@@ -309,6 +354,19 @@ describe("legacy conversion candidates", () => {
     const converted = convertLegacy(snapshot(document(template, "instructions", ".mex/AGENTS.md")), TODAY);
     expect(converted.issues.filter(issue => issue.code === "RETIRED_COMMAND")).toEqual([]);
     expect(converted.candidates.map(item => item.entry.mex.one_line.split(":")[0]).sort()).toEqual(["Commands", "What This Is"]);
+  });
+
+  it("leaves quoted live launchers, quoted live options and quoted --wiki task text active", () => {
+    const valid = "# Project\n\n## Checks\nUse `mex --port='3000' doctor` and `\"C:\\Program Files\\nodejs\\mex.cmd\" doctor`.\n\n"
+      + "## Lookalikes\nSee mex 'status.md' and mex \"status.md\".\n"
+      + "## Live scope\nStart with `mex graph --root='src dir' scope \"check --wiki flag\"`.\n"
+      + "## Quoted task\nStart with `mex graph scope 'use --wiki later'`.\n";
+    const kept = convertLegacy(snapshot(document(valid, "instructions", ".mex/AGENTS.md")), TODAY);
+    expect(kept.issues).toEqual([]);
+    expect(kept.candidates.every(item => item.entry.mex.status === "active")).toBe(true);
+    expect(kept.candidates.map(item => item.entry.text).join("\n")).toContain("`mex --port='3000' doctor`");
+    expect(kept.candidates.map(item => item.entry.text).join("\n")).toContain("check --wiki flag");
+    expect(kept.candidates.map(item => item.entry.text).join("\n")).toContain("mex 'status.md'");
   });
 
   it("quarantines a pattern procedure as a whole and keeps every original step", () => {

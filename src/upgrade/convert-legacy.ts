@@ -223,8 +223,6 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
       for (const item of converted.review) if (!(document.kind === "instructions" && workflowSection(item.heading))) issue({ code: "ENTRY_NEEDS_REVIEW", path: document.path });
       continue;
     }
-    const unassigned = document.parsed.legacy.groundsTo.length > 0
-      && !document.parsed.entities.some(item => item.metadataKind === "frontmatter");
     const checksFor = documentChecks(document);
     for (const { entity } of document.parsed.entities) {
       if (limited) break;
@@ -235,10 +233,12 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
         const archived = entity.status === "archived" || entity.status === "deprecated";
         const status = archived ? "retired" : "active";
         const originalDate = entity.provenance?.createdAt?.slice(0, 10);
+        // Root grounds_to with only section entities stay on the source document
+        // as unattributed evidence. Assigning them to every section would guess.
         add({ mex: {
           id: entity.id.toLowerCase(), kind: KINDS[entity.type] ?? "fact", scope: ["**"],
           source: { type: "docs", ref: document.path }, evidence: "docs",
-          one_line: oneLine(body, entity.summary), checks: [...checksFor(entity.location.headingStart), ...legacyChecks([...entity.groundsTo, ...(unassigned ? document.parsed.legacy.groundsTo : [])])],
+          one_line: oneLine(body, entity.summary), checks: [...checksFor(entity.location.headingStart), ...legacyChecks(entity.groundsTo)],
           status, created: originalDate ?? created,
           ...(status === "retired" ? { retired: { reason: `Imported legacy status: ${entity.status}`, by: "mex upgrade", at: created } } : {}),
         }, text: body }, source);

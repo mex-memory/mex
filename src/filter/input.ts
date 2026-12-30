@@ -1,6 +1,7 @@
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { offsetDateTime } from "../offset-datetime.js";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import { shortHash } from "../record/project.js";
@@ -8,6 +9,7 @@ import { containedDirectory, readBoundedTextFile, readEntryFile, personalReadGua
 import { parseEntry, type KnowledgeEntry } from "../knowledge/entry.js";
 import { repoFile } from "../knowledge/references.js";
 import { assertNoSecrets } from "../knowledge/gates.js";
+import { isUnsupportedInference } from "../knowledge/unsupported.js";
 import { hash } from "../judge/evidence.js";
 import { replyContexts } from "./transcript.js";
 import { sessionWorkEnabled } from "../judge/session.js";
@@ -23,8 +25,8 @@ export interface FilterInput { messages: Message[]; notes: NoteInput[]; files: A
 export interface ScanWindow { after: number; carry?: number[]; deferred?: number[]; through?: number; more?: boolean; }
 interface Journal { id: number; session_id: string; ts: string; text: string; marks: string; last_seen_at: string; paused: number; agent: string; }
 const Metadata = z.object({ version: z.literal(1), project_id: z.string(), checkout: z.string(), agent: z.string(),
-  session_id: z.string(), seen_at: z.string().datetime({ offset: true }), finished: z.boolean(), transcript: z.string().max(4096),
-  branch: z.string().min(1).max(1024).optional(), head: z.string().regex(/^[a-f0-9]{40,64}$/u).optional(), position_at: z.string().datetime({ offset: true }).optional() }).strict();
+  session_id: z.string(), seen_at: offsetDateTime, finished: z.boolean(), transcript: z.string().max(4096),
+  branch: z.string().min(1).max(1024).optional(), head: z.string().regex(/^[a-f0-9]{40,64}$/u).optional(), position_at: offsetDateTime.optional() }).strict();
 export const ackKey = (session: string) => `filter.session.${shortHash(session)}`;
 export function acknowledged(writer: RecordWriter, project: string, session: string): number {
   const n = Number(writer.setting(project, ackKey(session)) ?? 0);
@@ -47,10 +49,21 @@ export function filterSession(writer: Pick<RecordWriter, "location">, project: s
   const parsed = Metadata.safeParse(value);
   return parsed.success && parsed.data.project_id === project && parsed.data.checkout === checkout && parsed.data.session_id === session ? parsed.data : undefined;
 }
+/** Personal copy first, then the tracked team file. Identity is the stored entry, never the id alone. */
+function readDeliveredEntry(personal: string | undefined, checkout: string, id: string): KnowledgeEntry | undefined {
+  if (!/^mx_[a-z0-9]{6,64}$/u.test(id)) return undefined;
+  if (personal) {
+    const raw = readEntryFile(join(personal, `${id}.md`));
+    if (raw) return parseEntry(raw);
+  }
+  const file = repoFile(checkout, `.mex/learned/${id}.md`);
+  const raw = file && readEntryFile(file);
+  return raw ? parseEntry(raw) : undefined;
+}
 export function timestampNs(value: string): bigint | undefined {
   const milliseconds = Date.parse(value);
   if (!Number.isFinite(milliseconds)) return undefined;
-  const fraction = (value.match(/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/u)?.[1] ?? "").padEnd(9, "0").slice(3, 9);
+  const fraction = (value.match(/\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/u)?.[1] ?? "").padEnd(9, "0").slice(3, 9);
   return BigInt(milliseconds) * 1_000_000n + BigInt(fraction || "0");
 }
 function heartbeat(writer: RecordWriter, agent: string, session: string): bigint | undefined {
@@ -159,17 +172,13 @@ export function filterInput(writer: RecordWriter, project: string, params: Filte
     }
     // Replies are transient context only and can never satisfy quote validation.
     for (const [session, transcript] of transcripts) replyContexts(transcript.path, transcript.agent, messages.filter(m => m.session === session));
-    const known = new Map<string, string>();
-    const personal = containedDirectory(writer.location.home, ["projects", project, "notes"]);
+    const known = new Map<string, string | null>();
     // A delivered id is retained even when its original text is no longer available.
-    if (personal) for (const id of delivered) if (/^mx_[a-z0-9]{6,64}$/u.test(id)) {
-      const raw = readEntryFile(join(personal, `${id}.md`));
-      if (raw) known.set(id, parseEntry(raw).text);
-    }
-    for (const id of delivered) if (!known.has(id) && /^mx_[a-z0-9]{6,64}$/u.test(id)) {
-      const file = repoFile(params.checkout, `.mex/learned/${id}.md`);
-      const raw = file && readEntryFile(file);
-      if (raw) known.set(id, parseEntry(raw).text);
+    // Unsupported inferences, including retired copies, keep the id and withhold the text.
+    const personal = containedDirectory(writer.location.home, ["projects", project, "notes"]);
+    for (const id of delivered) {
+      const entry = readDeliveredEntry(personal, params.checkout, id);
+      if (entry) known.set(id, isUnsupportedInference(entry) ? null : entry.text);
     }
     let deliveredBytes = 0;
     const input = { messages, notes, files: contextFiles(params.checkout, messages, notes),

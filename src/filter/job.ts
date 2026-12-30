@@ -23,7 +23,7 @@ import { statementDate } from "../knowledge/labels.js";
 import { publishNext, publicationReady, PUBLICATION_WAIT, type PublicationDependencies } from "./publication.js";
 
 const CheckRequest = z.object({ kind: z.enum(["key", "command", "section", "source", "value", "symbol", "pattern", "relation"]),
-  role: z.enum(["complete", "supporting"]), target: z.record(z.unknown()) }).strict();
+  role: z.enum(["complete", "supporting"]), target: z.record(z.string(), z.unknown()) }).strict();
 const Item = z.object({ source_id: z.string().max(128), quote: z.string().min(1).max(8192).refine(s => s.trim().length > 0),
   label: z.enum(["task", "next-session", "lasting", "unsure"]), kind: z.enum(ENTRY_KINDS),
   scope: z.array(z.string().min(1).max(512)).min(1).max(32), text: z.string().min(1).max(8192),

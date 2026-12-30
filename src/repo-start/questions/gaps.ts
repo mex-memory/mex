@@ -17,6 +17,7 @@ import type { EntryCheck } from "../../knowledge/entry.js";
 import type { RuleScan } from "../../knowledge/rule-files.js";
 import { primaryTestRecipe, recipeChecks, type RecipesFile } from "../recipes/index.js";
 import type { CodeFactsFile } from "../history/job.js";
+import { cachedGenerated } from "../history/freshness.js";
 import { preciseName } from "../history/entries.js";
 import { HAND_EDITS_FINE, type GapType } from "./answers.js";
 
@@ -219,7 +220,9 @@ function layerExceptions(input: GapInput): Gap[] {
 function handEdited(input: GapInput): Gap[] {
   const { facts } = input;
   if (!facts?.hand_edited?.length) return [];
-  const markers = new Set(facts.generated.filter(item => item.signal === "marker").map(item => item.path));
+  const rows = cachedGenerated(facts);
+  if (!rows) return [];
+  const markers = new Set(rows.filter(item => item.signal === "marker").map(item => item.path));
   return facts.hand_edited.filter(item => markers.has(item.path)).map(item => {
     const question = `${code(item.path)} has a generated header, but ${plural(item.commits, "commit")} changed only that file. Should changes go through its generator?`;
     return {

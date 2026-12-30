@@ -14,6 +14,7 @@ import type { GroundingGraph } from "../../wiki/grounding/adapter.js";
 import { resolveGrounding } from "../../wiki/grounding/resolve.js";
 import { groundingVerdict, type NamedVerdict } from "../../wiki/grounding/verdict.js";
 import { parseWikiMarkdown } from "../../wiki/markdown/codec.js";
+import { groundingAnchorOwner } from "../../wiki/grounding/document-reader.js";
 import type { GroundingResolution } from "../../wiki/model/grounding.js";
 
 interface GroundingReconcilerCapabilities {
@@ -150,41 +151,52 @@ export function makeGroundingChecker(
       cached: capabilities.getGroundedSource?.(scaffoldFile, nodeId) ?? null,
     });
 
+    // Parse entity bodies only when a diagnostic is actually emitted. Valid
+    // inline links skip ownership; later findings reuse the same per-document
+    // list for {id, title} and occurrence ownership.
+    let ownerAt: ((start: number) => { id: string; title: string } | null) | undefined;
+    const ownerOf = (anchor: { start: number }): LinkEntity | undefined => {
+      ownerAt ??= groundingAnchorOwner(content);
+      const owner = ownerAt(anchor.start);
+      if (owner === null) return undefined;
+      return { id: owner.id, title: owner.title, fact: "" };
+    };
+
     for (const anchor of findMexAnchors(content)) {
       if (sourceDrift) {
         const resolution = sourceDrift.resolve(anchor.nodeId);
         if (resolution.kind === "unverified") {
-          issues.push(issue("GROUNDING_UNVERIFIED", "warning", source,
-            `Inline anchor cannot be verified ${resolution.until ?? "until `mex graph refresh`"}: ${anchor.nodeId} (${resolution.reason})`));
+          issues.push(withEntity(issue("GROUNDING_UNVERIFIED", "warning", source,
+            `Inline anchor cannot be verified ${resolution.until ?? "until `mex graph refresh`"}: ${anchor.nodeId} (${resolution.reason})`), ownerOf(anchor)));
         }
         continue;
       }
       if (graph.getNode(anchor.nodeId)) continue;
       const baseline = anchorBaseline(anchor.nodeId);
       if (baseline === "conflict") {
-        issues.push(issue("GROUNDING_AMBIGUOUS", "warning", source,
-          `Inline anchor has conflicting committed fingerprints in other scaffold files: ${anchor.nodeId}`));
+        issues.push(withEntity(issue("GROUNDING_AMBIGUOUS", "warning", source,
+          `Inline anchor has conflicting committed fingerprints in other scaffold files: ${anchor.nodeId}`), ownerOf(anchor)));
         continue;
       }
       if (!baseline) {
-        issues.push(issue("GROUNDING_GONE", "warning", source,
-          `Inline anchor points to an unavailable node: ${anchor.nodeId}`));
+        issues.push(withEntity(issue("GROUNDING_GONE", "warning", source,
+          `Inline anchor points to an unavailable node: ${anchor.nodeId}`), ownerOf(anchor)));
         continue;
       }
       const { resolution, evidence } = decide(anchor.nodeId, baseline.fingerprint, baseline.bodyHash);
       if (resolution.kind === "MOVED") {
         if (evidence === "neighbors") {
-          issues.push(issue("GROUNDING_MOVED_BY_NEIGHBORS", "info", source,
-            movedByNeighborsMessage(anchor.nodeId, resolution.nodeId, true)));
+          issues.push(withEntity(issue("GROUNDING_MOVED_BY_NEIGHBORS", "info", source,
+            movedByNeighborsMessage(anchor.nodeId, resolution.nodeId, true)), ownerOf(anchor)));
         }
-        issues.push(issue("GROUNDING_DRIFT", "warning", source,
-          `Inline anchor should move: ${anchor.nodeId}; candidate: ${resolution.nodeId}`));
+        issues.push(withEntity(issue("GROUNDING_DRIFT", "warning", source,
+          `Inline anchor should move: ${anchor.nodeId}; candidate: ${resolution.nodeId}`), ownerOf(anchor)));
       } else if (resolution.kind === "AMBIGUOUS") {
-        issues.push(issue("GROUNDING_AMBIGUOUS", "warning", source,
-          `Inline anchor may have moved: ${anchor.nodeId}; candidate: ${resolution.candidate}`));
+        issues.push(withEntity(issue("GROUNDING_AMBIGUOUS", "warning", source,
+          `Inline anchor may have moved: ${anchor.nodeId}; candidate: ${resolution.candidate}`), ownerOf(anchor)));
       } else {
-        issues.push(issue("GROUNDING_GONE", "warning", source,
-          `Inline anchor points to a deleted node: ${anchor.nodeId}`));
+        issues.push(withEntity(issue("GROUNDING_GONE", "warning", source,
+          `Inline anchor points to a deleted node: ${anchor.nodeId}`), ownerOf(anchor)));
       }
     }
     return issues;

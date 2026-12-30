@@ -41,9 +41,11 @@ func InForce(home, project string) map[string]bool {
 
 // Usable is the delivery rule for an entry's status: active, or proposed and
 // now in force. Anything else is never delivered as accepted knowledge.
+// Old automatic code-facts are withheld even when their status is active,
+// including snapshots a caller built without Load.
 func Usable(e *Entry, inForce map[string]bool) *Entry {
 	switch {
-	case e == nil:
+	case e == nil || e.Unsupported():
 		return nil
 	case e.Status == "active":
 		return e

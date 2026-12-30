@@ -15,6 +15,7 @@ import { reportHoldKey } from "../../knowledge/upkeep.js";
 import { entry } from "../../knowledge/__tests__/fixtures.js";
 import type { NativeReport } from "../../knowledge/check.js";
 import { createJudgeKind, judgeCandidates, readJudgement, type JudgeDependencies } from "../job.js";
+import { JudgementSchema } from "../result.js";
 import { entryFiles, hash, nextBatch, position, uncommittedRules, type Candidate } from "../evidence.js";
 import { realPath, shortHash } from "../../record/project.js";
 
@@ -717,4 +718,12 @@ describe("one-hop source evidence", () => {
     symlinkSync(join(base, "outside.ts"), join(root, "src/helper.ts"));
     await finish(queue()); expect(calls).toHaveLength(0);
   });
+});
+
+it("keeps a no-seconds UTC judgement time and rejects an offset", () => {
+  const at = JudgementSchema.shape.at;
+  expect(at.parse("2026-12-01T08:30Z")).toBe("2026-12-01T08:30Z");
+  expect(at.parse("2026-12-01T08:30:00.000Z")).toBe("2026-12-01T08:30:00.000Z");
+  expect(at.safeParse("2026-12-01T08:30:00+00:00").success).toBe(false);
+  expect(at.safeParse("2026-12-01T08:30").success).toBe(false);
 });

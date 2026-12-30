@@ -136,7 +136,7 @@ export function makePlan(value: CorpusData, repo: string, candidateCommit: strin
   return { ...plan, approval_hash: fingerprint(plan) };
 }
 export type Plan = ReturnType<typeof makePlan>;
-const ProposedCheck = z.object({ kind: z.enum(["key", "value", "source", "symbol", "pattern"]), role: z.enum(["complete", "supporting"]), target: z.record(z.unknown()) }).strict();
+const ProposedCheck = z.object({ kind: z.enum(["key", "value", "source", "symbol", "pattern"]), role: z.enum(["complete", "supporting"]), target: z.record(z.string(), z.unknown()) }).strict();
 const Proposals = z.object({ results: z.array(z.object({ id: z.string(), checks: z.array(ProposedCheck).min(1).max(4) }).strict()).min(1).max(5) }).strict();
 export function proposalSchema(batch:CheckedCorpus["claims"]) {
   const string={type:"string",minLength:1,maxLength:2048};

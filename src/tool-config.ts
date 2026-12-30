@@ -21,6 +21,15 @@ export const MEX_ANCHOR_START = "<!-- mex-anchor:start -->";
 export const MEX_ANCHOR_END = "<!-- mex-anchor:end -->";
 
 /**
+ * Delimiters of the agent-skills policy block older installs left in
+ * `CLAUDE.md` / `AGENTS.md`. Defined here so the sync checker can strip the
+ * block before comparing copies, and so upgrade cleanup can rewrite it,
+ * without either caller depending on the retired instruction installer.
+ */
+export const MEX_INSTRUCTIONS_START = "<!-- mex-agent:skills:start -->";
+export const MEX_INSTRUCTIONS_END = "<!-- mex-agent:skills:end -->";
+
+/**
  * Delimiters of the short block MEX keeps in a managed instruction file while
  * setup is unfinished (it says how to continue) and removes when setup completes.
  */
@@ -37,10 +46,10 @@ export interface AnchorFile {
 }
 
 /**
- * `CLAUDE.md` and `AGENTS.md` are owned by the agent-skills installer, which
- * maintains its own managed block in them. They are listed because the orphan
- * checker must still see them -- a scaffold is not orphaned when `CLAUDE.md`
- * points at it, whoever wrote that pointer.
+ * `CLAUDE.md` and `AGENTS.md` may carry a managed skills block from an older
+ * install. They are listed because the orphan checker must still see them --
+ * a scaffold is not orphaned when `CLAUDE.md` points at it, whoever wrote
+ * that pointer.
  */
 export const ANCHOR_FILES: readonly AnchorFile[] = [
   { path: "CLAUDE.md", format: "markdown", displayName: "Claude Code" },

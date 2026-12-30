@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isoTimestampSchema } from "./iso-timestamp.js";
 import { HUB_LIMITS } from "./limits.js";
 export * from "./contact.js";
 
@@ -10,7 +11,7 @@ export const SetupInstallationSchema = z.object({
 }).strict();
 export type SetupInstallation = z.infer<typeof SetupInstallationSchema>;
 
-const isoTimestamp = z.string().datetime({ offset: true });
+const isoTimestamp = isoTimestampSchema(true);
 const boundedReason = z.string().min(1).max(512);
 const aiTool = z.enum(["claude", "cursor", "windsurf", "copilot", "opencode", "codex"]);
 
@@ -108,20 +109,20 @@ export const SetupCommitFileSchema = z.object({
 }).strict();
 
 export const SetupCommitDiffRequestSchema = z.object({
-  revision: z.string().uuid(),
+  revision: z.guid(),
   path: setupCommitPath,
 }).strict();
 
 /** One reviewed file's diff, served from the exact snapshot its revision names. */
 export const SetupCommitDiffSchema = z.object({
-  revision: z.string().uuid(),
+  revision: z.guid(),
   path: setupCommitPath,
   diff: z.string().max(SETUP_COMMIT_MAX_FILE_DIFF_CHARACTERS),
   truncated: z.boolean(),
 }).strict();
 
 export const SetupCommitPreviewSchema = z.object({
-  revision: z.string().uuid(),
+  revision: z.guid(),
   expiresAt: isoTimestamp,
   branch: z.string().min(1).max(1_024).nullable(),
   head: gitObjectId.nullable(),
@@ -142,7 +143,7 @@ export const SetupCommitPreviewSchema = z.object({
 });
 
 export const SetupCommitRequestSchema = z.object({
-  revision: z.string().uuid(),
+  revision: z.guid(),
   message: z.string().trim().min(1).max(2_000).refine((value) => !value.includes("\0"), "Commit message cannot contain NUL."),
 }).strict();
 
@@ -214,7 +215,7 @@ export const SetupTranscriptEntrySchema = z.object({
 }).strict();
 
 export const SetupTranscriptBatchSchema = z.object({
-  runId: z.string().uuid(),
+  runId: z.guid(),
   entries: z.array(SetupTranscriptEntrySchema).max(SETUP_TRANSCRIPT_BATCH_ENTRIES),
   cursor: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   firstId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
@@ -234,7 +235,7 @@ export const SetupRunSchema = z.object({
   populationCompleted: z.boolean(),
   populationActivity: SetupPopulationActivitySchema.optional(),
   populationCoverage: SetupPopulationCoverageSchema.optional(),
-  transcriptId: z.string().uuid().optional(),
+  transcriptId: z.guid().optional(),
   commitCommands: z.array(z.string().min(1).max(512)).max(16),
   anchorNotes: z.array(z.string().min(1).max(1_024)).max(16),
   message: z.string().min(1).max(2_048),

@@ -1,27 +1,9 @@
 /**
  * Shared application-layer contracts for the local human-team memory program.
  *
- * These types intentionally describe references, revisions, failures, and file
- * changes without encoding the teammate-owned Wiki entity or operation schema.
+ * These types intentionally describe references, revisions, and failures
+ * without encoding the teammate-owned Wiki entity or operation schema.
  */
-
-export const TEAM_ARTIFACT_SCHEMA_VERSION = 1 as const;
-
-export const GROUNDING_HEALTH = [
-  "fresh",
-  "changed",
-  "missing",
-  "ambiguous",
-  "unverified",
-] as const;
-
-export const JOB_STATES = [
-  "queued",
-  "running",
-  "succeeded",
-  "failed",
-  "interrupted",
-] as const;
 
 export const MEX_ERROR_CODES = [
   "NOT_FOUND",
@@ -51,13 +33,6 @@ export type EntityId = string;
 export type JsonPrimitive = string | number | boolean | null;
 export type JsonValue = JsonPrimitive | readonly JsonValue[] | { readonly [key: string]: JsonValue };
 
-export interface EntityVersion {
-  /** Canonical entity revision from the Wiki model. */
-  semanticRevision: number;
-  /** SHA-256 of the exact containing canonical file bytes. */
-  contentHash: Revision;
-}
-
 export interface EntityRef {
   id: EntityId;
   kind: string;
@@ -76,34 +51,12 @@ export type CodeRef =
       fingerprint?: string;
     };
 
-export type ActorRef =
-  | {
-      kind: "member";
-      memberId: string;
-      displayName?: string;
-    }
-  | {
-      kind: "git";
-      name: string | null;
-      email: string | null;
-    }
-  | {
-      kind: "unknown";
-    };
-
 export interface RepoState {
   branch: string | null;
   head: string | null;
   dirty: boolean;
   observedAt: IsoTimestamp;
 }
-
-export type GroundingHealth = (typeof GROUNDING_HEALTH)[number];
-
-/** Entity-specific durable state. It must never be inferred from grounding. */
-export type LifecycleState<TState extends string = string> = TState;
-
-export type JobState = (typeof JOB_STATES)[number];
 
 export type DiagnosticSeverity = "error" | "warning" | "info";
 
@@ -165,83 +118,11 @@ export interface Page<T> {
   nextCursor: string | null;
 }
 
-export type RevisionTarget =
-  | {
-      kind: "entity";
-      id: EntityId;
-    }
-  | {
-      kind: "artifact";
-      path: RepoRelativePath;
-    }
-  | {
-      kind: "local";
-      namespace: "inbox-draft" | "relay-draft" | "cursor" | "job" | "member-selection";
-      id: string;
-    };
-
-export interface RevisionExpectation {
-  target: RevisionTarget;
-  /** `null` means the target must not exist yet. */
-  revision: Revision | null;
-  /** Required when the target is an existing Wiki entity. */
-  semanticRevision?: number | null;
-}
-
-interface FileChangeBase {
-  path: RepoRelativePath;
-  /** Exact unified diff over canonical UTF-8/LF bytes. */
-  diff: string;
-}
-
-/** Exact canonical-file change with revision nullability fixed by operation kind. */
-export type FileChange =
-  | (FileChangeBase & {
-      kind: "create";
-      previousPath?: never;
-      beforeRevision: null;
-      afterRevision: Revision;
-    })
-  | (FileChangeBase & {
-      kind: "update";
-      previousPath?: never;
-      beforeRevision: Revision;
-      afterRevision: Revision;
-    })
-  | (FileChangeBase & {
-      kind: "delete";
-      previousPath?: never;
-      beforeRevision: Revision;
-      afterRevision: null;
-    })
-  | (FileChangeBase & {
-      kind: "move";
-      previousPath: RepoRelativePath;
-      beforeRevision: Revision;
-      afterRevision: Revision;
-    });
-
 export interface IndexJobResult {
   state: "succeeded";
   startedAt: IsoTimestamp;
   finishedAt: IsoTimestamp;
   diagnostics: readonly Diagnostic[];
-}
-
-export interface IndexProgress {
-  phase: string;
-  completed?: number;
-  total?: number;
-  message: string;
-}
-
-export interface OperationContext {
-  signal?: AbortSignal;
-  reportProgress?: (progress: IndexProgress) => void;
-}
-
-export function isRevision(value: string): value is Revision {
-  return /^[a-f0-9]{64}$/.test(value);
 }
 
 /** Validate canonical POSIX repository-relative paths before filesystem use. */

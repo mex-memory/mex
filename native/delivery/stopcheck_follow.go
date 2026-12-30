@@ -47,7 +47,7 @@ func followFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn, st
 	for i := range snap.Items {
 		it := &snap.Items[i]
 		e := it.Entry
-		if e == nil || it.NeedsHintGate || state.Stopped[e.ID] {
+		if e == nil || e.Unsupported() || it.NeedsHintGate || state.Stopped[e.ID] {
 			continue
 		}
 		if e.Kind != "procedure" && e.Kind != "rule" && e.Kind != "decision" {

@@ -19,29 +19,10 @@ import { setGlobalConfigKey } from "./global-config.js";
 import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js";
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
 import { runFeedback, maybeShowInvite, dismissInvite, enableInvite } from "./feedback/index.js";
-import type { MexConfig } from "./types.js";
 import type { FrontDoor } from "./hub/front-door.js";
 import { healPersonalRules, maintainLauncher } from "./cli-upkeep.js";
 import { detectCaller } from "./repo-start/caller.js";
 import type { RepoStartOptions as SetupIO, RepoStartResult } from "./repo-start/command.js";
-import { capabilitiesInvalidRequestEnvelope, readWikiExclude } from "./capabilities.js";
-import { WIKI_APPLY_HELP } from "./wiki/cli/apply-help.js";
-import {
-  buildTeamIdentityActivityCommands,
-  exitCodeForTeamEnvelope,
-  locateTeamRepositoryRoot,
-  processTeamCommandIo,
-  renderTeamEnvelope,
-  teamProblemEnvelope,
-  TeamCliUsageError,
-  type TeamCliCommandName,
-  type TeamCliMode,
-  type TeamIdentityActivityCliServiceFactory,
-} from "./team/cli/index.js";
-import {
-  buildRelayCommand,
-  type TeamRelayCliServiceFactory,
-} from "./team/relay/cli/index.js";
 
 /**
  * Load config for a CLI command and backfill scaffold identity on the way.
@@ -53,6 +34,14 @@ function loadConfig(): ReturnType<typeof findConfig> {
   const config = findConfig();
   getScaffoldIdentity(config);
   return config;
+}
+
+/**
+ * A dry run reads config without minting a scaffold identity. A missing or
+ * incomplete scaffold fails with the same message either way.
+ */
+function loadConfigFor(options: { dryRun?: boolean }): ReturnType<typeof findConfig> {
+  return options.dryRun ? findConfig() : loadConfig();
 }
 
 export function parseIntArg(raw: string): number {
@@ -113,30 +102,89 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "doctor";
 }
 
-async function reportSetupCommandError(error: unknown): Promise<void> {
-  const { SetupError } = await import("./setup/errors.js");
-  console.error(error instanceof SetupError ? error.userMessage : error instanceof Error ? error.message : String(error));
-  if (error instanceof SetupError && error.message !== error.userMessage) console.error(`Diagnostics: ${error.message}`);
-  process.exitCode = 1;
-}
-
 // ── Telemetry hooks ──
 
 const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command) => {
   const { root, discovery } = telemetryProjectLocation(command);
   return getProjectTelemetryContext(root, discovery);
 });
+/** Whether the parsed command, nested or not, was asked for a dry run. */
+function isPreview(actionCommand: Command): boolean {
+  return actionCommand.optsWithGlobals<{ dryRun?: boolean }>().dryRun === true;
+}
+
+/** A refusal that was already printed. Throwing it stops the action and the postAction hook. */
+class RefusedOptionError extends Error {}
+
+/**
+ * Commander hands the token after `--to <name>` to that option even when it is
+ * `--dry-run` or `--`, so the command would run for real. A bare `--dry-run`
+ * passes only when every one follows a `--` and survives as an operand.
+ * `--to=--dry-run` is an explicit literal and passes too.
+ */
+function ignoredDryRun(actionCommand: Command): string | undefined {
+  if (isPreview(actionCommand)) return undefined;
+  // Commander keeps the arguments given to parse() here, untyped. Callers may pass their own.
+  const argv = (program as Command & { rawArgs?: string[] }).rawArgs ?? process.argv;
+  const count = (tokens: readonly string[]) => tokens.filter(token => token === "--dry-run").length;
+  const given = count(argv);
+  if (given === 0) return undefined;
+  const index = argv.indexOf("--dry-run");
+  const separator = argv.indexOf("--");
+  if (separator !== -1 && separator < index && count(actionCommand.args) === given) return undefined;
+
+  const chain: Command[] = [];
+  for (let node: Command | null = actionCommand; node; node = node.parent) chain.unshift(node);
+  const options = chain.flatMap(node => node.options);
+  const command = ["mex", ...chain.slice(1).map(node => node.name())].join(" ");
+  // A hint only: the first value-taking option written just before a bare --dry-run.
+  const takers = argv.flatMap((token, i) => token === "--dry-run" && i > 0
+    ? options.filter(option => option.required && (option.long === argv[i - 1] || option.short === argv[i - 1])) : []);
+  const flag = takers[0]?.long ?? takers[0]?.short;
+  const cause = flag ? `--dry-run was read as the value of ${flag}` : "--dry-run was not read as a flag";
+  const outcome = options.some(option => option.long === "--dry-run")
+    ? `so \`${command}\` would run for real` : `and \`${command}\` has no --dry-run option`;
+  const fix = flag ? `Write ${flag}=--dry-run to use it as literal text.` : "Put it after -- to use it as literal text.";
+  return `Refused to run: ${cause}, ${outcome}. Nothing was changed. ${fix}`;
+}
+
+/** `mex handoff` collects every --branch and --expect, so a repeat is refused and the last one never silently wins. */
+function repeatedBranch(actionCommand: Command): string | undefined {
+  if (actionCommand !== handoffCommand) return undefined;
+  const repeated = ["branch", "expect"].find(name => (actionCommand.getOptionValue(name)?.length ?? 0) > 1);
+  return repeated && `Refused to run: --${repeated} was given more than once. Pass it once. Nothing was changed.`;
+}
+/** A handoff pinned to a previewed revision. */
+function pinnedHandoff(actionCommand: Command): boolean {
+  return actionCommand === handoffCommand && actionCommand.getOptionValue("expect") !== undefined;
+}
+
 program.hook("preAction", async (_thisCommand, actionCommand) => {
   dashboardEntry = false;
+  // A --dry-run that did not take effect, or a repeated --branch, fails closed before anything writes.
+  const refusal = ignoredDryRun(actionCommand) ?? repeatedBranch(actionCommand);
+  if (refusal) {
+    process.exitCode = 1;
+    if (actionCommand.optsWithGlobals<{ json?: boolean }>().json === true) console.log(JSON.stringify({ ok: false, error: { code: "INVALID_OPTION", message: refusal } }));
+    else console.error(refusal);
+    throw new RefusedOptionError(refusal);
+  }
+  // Every dry run skips healing, the first-run notice and telemetry before any of them can write.
+  if (isPreview(actionCommand)) return;
+  // Nothing is healed or recorded before a pinned handoff has checked its revision.
+  if (pinnedHandoff(actionCommand)) return;
   if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
-  await healPersonalRules();
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
-  if (["sync", "learn"].includes(family.name()) && family.opts().dryRun) return;
+  // Uninstall, including a later refusal, must not heal rules or write first.
+  if (family.name() !== "uninstall") await healPersonalRules();
   if (cliStarted && !isFirstRunNoticeExemptCommand(family === program ? undefined : family.name())) showFirstRunNotice();
   cliTelemetry.start(actionCommand);
 });
 program.hook("postAction", async (_thisCommand, actionCommand) => {
+  // A dry run leaves telemetry, the launcher, waiting jobs and the daily review alone.
+  if (isPreview(actionCommand)) return;
+  if (pinnedHandoff(actionCommand) && Number(process.exitCode ?? 0) !== 0) return;
   if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   await cliTelemetry.finish(process.exitCode);
   let family = actionCommand;
@@ -145,8 +193,7 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   if (family.name() === "uninstall" || family.name() === "off" || family.name() === "pause" || family.name() === "capture" || family.name() === "compact"
     || family.name() === "status" || family.name() === "doctor"
     || (family.name() === "report" && (family.opts().ledger || family.opts().holdout))
-    || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))
-    || (["install", "sync", "learn"].includes(family.name()) && family.opts().dryRun)) return;
+    || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))) return;
   // A held or paused default sync must not wake another host’s queued judge.
   // Changing a setting can make a weekly schedule due before it queues a job.
   await maintainLauncher({
@@ -380,44 +427,6 @@ program
     }
   });
 
-program
-  .command("capabilities", { hidden: true })
-  .description("Inspect installed and currently available machine capabilities")
-  .option("--json", "Emit the versioned machine-readable capability manifest")
-  .action(async (options: { json?: boolean }) => {
-    if (options.json !== true) {
-      console.error("mex capabilities requires --json.");
-      process.exitCode = 2;
-      return;
-    }
-    const { runCapabilities } = await import("./capabilities.js");
-    await runCapabilities();
-  });
-
-const teamWorkflowCliService = async () => {
-  // Team reads and previews must not backfill scaffold identity. The concrete
-  // repository port independently attests that config.json is tracked at the
-  // current HEAD before it exposes any Team surface.
-  const projectRoot = locateTeamRepositoryRoot();
-  const { createRepositoryTeamWorkflowPort } = await import(
-    "./team/workflow/repository-team-workflow-port.js"
-  );
-  return createRepositoryTeamWorkflowPort(projectRoot);
-};
-const teamIdentityActivityService: TeamIdentityActivityCliServiceFactory = teamWorkflowCliService;
-const teamRelayService: TeamRelayCliServiceFactory = teamWorkflowCliService;
-
-for (const command of buildTeamIdentityActivityCommands({
-  service: teamIdentityActivityService,
-  io: processTeamCommandIo(),
-})) {
-  program.addCommand(command, { hidden: true });
-}
-program.addCommand(buildRelayCommand({
-  service: teamRelayService,
-  io: processTeamCommandIo(),
-}), { hidden: true });
-
 // ── Setup: an alias of bare `mex` ──
 const setupCommand = program
   .command("setup")
@@ -446,19 +455,30 @@ setupCommand.addCommand(new Command("next")
   .action(() => { console.error(REMOVED_SUBCOMMANDS["setup next"]); process.exitCode = 1; }), { hidden: true });
 
 // ── Handoff ──
-program
+const handoffCommand = program
   .command("handoff [line...]")
   .description("Hand this branch to a teammate: write .mex/handoffs/<branch>.md with no AI; `mex handoff done` closes it")
-  .option("--to <name>", "Who it is for")
-  .option("--yes", "Write without asking after the preview")
-  .option("--dry-run", "Show the preview only")
-  .option("--branch <name>", "With done: the handoff's branch")
+  .option("--to <name>", "Who the new handoff is for (not accepted with done)")
+  .option("--yes", "Write without asking after the preview; --dry-run takes precedence")
+  .option("--dry-run", "Preview only and change nothing, even with done or --yes")
+  // Collected so preAction can refuse a repeat, in JSON when asked, after parsing ends.
+  .option<string[]>("--branch <name>", "Only with done: the branch whose handoff to close", (value, previous) => [...(previous ?? []), value])
+  .option<string[]>("--expect <revision>", "Write or close only if nothing changed since the --dry-run that printed this revision", (value, previous) => [...(previous ?? []), value])
   .option("--json", "Print the result as JSON")
-  .addHelpText("after", "\nThe handoff holds the branch, uncommitted file names, your last ask, the last failing\ncommand and one optional line of yours. It passes a secret scan and a check for names,\nhosts and emails the repo doesn't already contain. You commit it; MEX never pushes.\nThe next agent session on the branch gets it once. It closes when the branch merges,\nat the receiver's first commit, or with `mex handoff done`.\n")
-  .action(async (words: string[], opts: { to?: string; yes?: boolean; dryRun?: boolean; branch?: string; json?: boolean }) => {
+  .addHelpText("after", "\nThe handoff holds the branch, uncommitted file names, your last ask, the last failing\ncommand and one optional line of yours. It passes a secret scan and a check for names,\nhosts and emails the repo doesn't already contain. You commit it; MEX never pushes.\nThe next agent session on the branch gets it once. It closes when the branch merges,\nat the receiver's first commit, or with `mex handoff done`.\n"
+    + "\nA new handoff always belongs to the current branch. --branch works only with\n"
+    + "`mex handoff done`, to close another branch's handoff.\n"
+    + "--dry-run is a pure preview: it writes, replaces and removes nothing, even with\n"
+    + "`done` or --yes.\n"
+    + "To guard a later run, pass the revision --dry-run printed as --expect <revision>,\n"
+    + "with --yes when writing. MEX changes nothing if the handoff, branch or new content\n"
+    + "differs from that preview.\n"
+    + "MEX replaces or closes an existing handoff file only when that file identifies the\n"
+    + "same branch. Different branch names can map to the same file name.\n")
+  .action(async (words: string[], { branch, expect, ...opts }: { to?: string; yes?: boolean; dryRun?: boolean; branch?: string[]; expect?: string[]; json?: boolean }) => {
     try {
       const { runHandoff } = await import("./knowledge/handoff-cli.js");
-      process.exitCode = await runHandoff(words, opts);
+      process.exitCode = await runHandoff(words, { ...opts, branch: branch?.[0], expect: expect?.[0] });
     } catch (error) {
       const err = error as { code?: string; message: string };
       if (opts.json) console.log(JSON.stringify({ ok: false, error: { code: err.code ?? "HANDOFF_FAILED", message: err.message } }));
@@ -506,18 +526,11 @@ async function runLegacyCheck(opts: { json?: boolean; quiet?: boolean; fix?: boo
   const { runDriftCheckWithGraphStatus } = await import("./drift/index.js");
   const report = await runDriftCheckWithGraphStatus(config, { verbose: opts.verbose, ageChecks: false });
 
-  // An unfinished setup is said first, with the one line that continues it.
-  const { describeUnfinishedSetup } = await import("./setup/unfinished.js");
-  const unfinished = describeUnfinishedSetup(config.projectRoot);
   if (opts.json) {
-    const setup = unfinished === null ? {} : { setup: { done: unfinished.done, total: unfinished.total, finished: false, message: unfinished.line } };
-    reportJSON({ ...report, ...setup } as typeof report, { verbose: opts.verbose });
+    reportJSON(report, { verbose: opts.verbose });
   } else if (opts.quiet) {
-    if (unfinished) console.log(unfinished.line);
     reportQuiet(report);
   } else {
-    if (unfinished) console.log(`${unfinished.line}
-`);
     if (opts.verbose) reportVerbose(report);
     reportConsole(report);
   }
@@ -660,311 +673,10 @@ graphCommand
   .option("--max-output-tokens <n>", "hard output token ceiling")
   .option("--max-source-lines <n>", "per-node source line cap (with --detail source)")
   .option("--fingerprint", "attach serialized node fingerprints (grounding workflow)")
-  .option("--wiki", "also return knowledge entities grounded to the nodes in scope")
   .action(async (task: string[], options) => {
     const { runGraphScope } = await import("./graph/cli-agent.js");
-    // Composed here, not imported by the graph. With the flag off there is no
-    // provider at all, so the graph's output path is the same code it was
-    // before this option existed — which is what makes "byte-identical when
-    // off" a structural property rather than a promise.
-    const deps = options.wiki === true
-      ? await import("./wiki/cli/for-code.js").then(({ knowledgeRecordsFor }) => ({
-          knowledgeFor: (nodeIds: readonly string[]): Array<Record<string, unknown>> =>
-            knowledgeRecordsFor(nodeIds).map((record) => ({ ...record })),
-        }))
-      : {};
     const { createGraphCliWriter } = await import("./graph-cli-output.js");
-    return runGraphScope(task.join(" "), process.cwd(), { ...deps, write: createGraphCliWriter() }, options);
-  });
-
-// ── Wiki ──
-//
-// P9 owns the full wiki command surface and the JSON envelope. This one command
-// exists now because the reverse join is the phase's product claim and a
-// library function does not demonstrate it. It is a thin shell over
-// `wiki/query/for-code.ts`.
-const wikiCommand = program
-  .command("wiki", { hidden: true })
-  .description("Knowledge-graph commands over the .mex wiki");
-
-/**
- * The scaffold-shaped options every wiki command needs.
- *
- * One resolution, so ten commands cannot disagree about where the scaffold is
- * or which paths are reserved. `wiki.exclude` and `wiki.readOnly` come from
- * config (D10) rather than from flags: a reserved path is a property of the
- * project, not of the invocation.
- */
-function wikiIo(): import("./wiki/cli/commands.js").CommandIo {
-  // Advertised Wiki reads and previews are non-persisting. In particular,
-  // resolving their configuration must never backfill a missing scaffold_id.
-  const config = findConfig();
-  return {
-    write: (line: string) => console.log(line),
-    setExitCode: (code: number) => {
-      process.exitCode = code;
-    },
-    scaffoldRoot: config.scaffoldRoot,
-    projectRoot: config.projectRoot,
-    ...(config.wiki?.exclude === undefined ? {} : { exclude: config.wiki.exclude }),
-    ...(config.wiki?.readOnly === undefined ? {} : { readOnly: config.wiki.readOnly }),
-    enforceInboxSpecBoundary: true,
-  };
-}
-
-/**
- * `wikiIo()` plus the code graph, for the commands that resolve groundings
- * (#232): rebuild-index, migrate, apply, reground and regenerate-views.
- *
- * The graph is the repository graph port, the same one the dashboard hands
- * the Wiki: it opens nothing until a command asks for a snapshot, refuses one
- * that is missing, stale or incompatible, and never maintains the index. The
- * read-only commands keep `wikiIo()` and pay for none of it.
- */
-async function groundedWikiIo(): Promise<import("./wiki/cli/commands.js").CommandIo> {
-  const base = wikiIo();
-  const { createRepositoryGraphPort } = await import("./graph/application-adapter.js");
-  return { ...base, groundingBridge: createRepositoryGraphPort(base.projectRoot ?? resolve(base.scaffoldRoot, ".."), { candidateExecution: "process" }) };
-}
-
-/** The §15.1 filters, added to whichever commands they apply to. */
-function withReadFilters(command: Command): Command {
-  return command
-    .option("--type <type>", "only entities of this type")
-    .option("--topic <id-or-alias>", "only entities in this topic")
-    .option("--status <status>", "only entities in this lifecycle state")
-    .option("--health <health>", "only entities whose worst grounding health is this")
-    .option("--limit <n>", "maximum records to return; clamped, never unbounded")
-    .option("--include-archived", "include archived entities, which are excluded by default")
-    .option("--json", "emit one enveloped JSON object instead of JSONL records");
-}
-
-withReadFilters(wikiCommand.command("list").description("Entities in this scaffold, bounded")).action(
-  async (options) => {
-    const { runList } = await import("./wiki/cli/commands.js");
-    runList(wikiIo(), options);
-  },
-);
-
-wikiCommand
-  .command("show <id>")
-  .description("One entity, with its body")
-  .option("--no-body", "omit the entity body")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (id: string, options) => {
-    const { runShow } = await import("./wiki/cli/commands.js");
-    runShow(wikiIo(), id, options);
-  });
-
-withReadFilters(wikiCommand.command("query <text...>").description("Search the Wiki by words: entities with every term first, title before body, then entities matching some terms, labelled")).action(
-  async (text: string[], options) => {
-    const { runQuery } = await import("./wiki/cli/commands.js");
-    runQuery(wikiIo(), text.join(" "), options);
-  },
-);
-
-withReadFilters(wikiCommand.command("related <id>").description("The bounded neighbourhood around an entity"))
-  .option("--depth <n>", "traversal depth; clamped")
-  .option("--max-tokens <n>", "token budget for the neighbourhood")
-  .action(async (id: string, options) => {
-    const { runRelated } = await import("./wiki/cli/commands.js");
-    runRelated(wikiIo(), id, options);
-  });
-
-withReadFilters(wikiCommand.command("backlinks <id>").description("Entities that point at this one")).action(
-  async (id: string, options) => {
-    const { runBacklinks } = await import("./wiki/cli/commands.js");
-    runBacklinks(wikiIo(), id, options);
-  },
-);
-
-wikiCommand
-  .command("validate")
-  .description("Check Wiki structure (ids, relations, evidence, anchors); code links are checked by `mex check`")
-  .option("--limit <n>", "maximum diagnostics to report")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runValidate } = await import("./wiki/cli/commands.js");
-    await runValidate(wikiIo(), options);
-  });
-
-withReadFilters(wikiCommand.command("graph").description("A bounded slice of the relation graph")).action(
-  async (options) => {
-    const { runGraph } = await import("./wiki/cli/commands.js");
-    runGraph(wikiIo(), options);
-  },
-);
-
-wikiCommand
-  .command("rebuild-index")
-  .description("Rebuild the disposable index; the only command that creates it")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runRebuildIndex } = await import("./wiki/cli/commands.js");
-    await runRebuildIndex(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("regenerate-views")
-  .description("Rewrite generated sections that have drifted; --dry-run reports only")
-  .option("--dry-run", "report what has drifted and write nothing")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runRegenerateViews } = await import("./wiki/cli/commands.js");
-    await runRegenerateViews(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("migrate")
-  .description("Convert a pre-wiki scaffold; --dry-run writes nothing and mints no id")
-  .option("--dry-run", "report what would happen and write nothing")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runMigrate } = await import("./wiki/cli/commands.js");
-    await runMigrate(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("apply <operation-file>")
-  .description("Plan one operation or an all-or-nothing batch from a JSON file; writes only with --apply")
-  .option("--apply", "write the change, rather than only planning it")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--json", "emit one enveloped JSON object")
-  .addHelpText("after", WIKI_APPLY_HELP)
-  .action(async (file: string, options) => {
-    const { runApply } = await import("./wiki/cli/commands.js");
-    await runApply(await groundedWikiIo(), file, options);
-  });
-
-wikiCommand
-  .command("reground <entity-id>")
-  .description("Re-record an entity's code links after review confirms its text still holds; writes only with --apply")
-  .option("--apply", "write the re-recorded links, rather than only planning them")
-  .option("--reason <text>", "why the links are re-recorded, kept in the operation log")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (id: string, options) => {
-    const { runReground } = await import("./wiki/cli/commands.js");
-    await runReground(await groundedWikiIo(), id, options);
-  });
-
-wikiCommand
-  .command("link-sections")
-  .description("Connect existing knowledge sections to their enclosing knowledge; writes only with --apply")
-  .option("--apply", "write the planned structural relationships")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runLinkSections } = await import("./wiki/cli/commands.js");
-    await runLinkSections(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("upgrade")
-  .description("Preview an existing scaffold's review for one code-linked fact per entity; --apply starts an interactive agent")
-  .option("--apply", "start the explicit agent review, rather than preview only")
-  .option("--dry-run", "preview only, even if --apply was given")
-  .option("--after <entity-id>", "resume bounded review after an existing entity id")
-  .option("--tool <name>", "optional interactive CLI override; otherwise uses the same agent chooser as mex sync --deep")
-  .action(async (options) => {
-    const { runKnowledgeUpgrade } = await import("./sync/knowledge-upgrade.js");
-    await runKnowledgeUpgrade(loadConfig(), options);
-  });
-
-/**
- * The synthesis wiring: the code graph, and an agent launcher.
- *
- * Composed here rather than imported anywhere under `src/wiki/`, for the same
- * reason `knowledgeFor` is (handoff §39.7): a `src/graph/` to `src/wiki/`
- * import would be a genuine cycle, and injection makes "synthesis does nothing
- * without a graph" a structural property rather than a promise. Everything
- * below is lazily imported so a `mex check` pays none of it.
- */
-async function synthesisIo(): Promise<import("./wiki/cli/commands.js").CommandIo> {
-  const base = wikiIo();
-  const config = findConfig();
-
-  const [
-    { createRepositoryGraphPort },
-    { AI_TOOLS },
-    { isCliAvailable },
-    { runToolInteractive },
-  ] = await Promise.all([
-    import("./graph/application-adapter.js"),
-    import("./types.js"),
-    import("./cli-tools.js"),
-    import("./sync/index.js"),
-  ]);
-
-  return {
-    ...base,
-    repoRoot: config.projectRoot,
-    synthesisBridge: createRepositoryGraphPort(config.projectRoot, { candidateExecution: "process" }),
-    ...(config.wiki?.synthesis === undefined ? {} : { synthesisScope: config.wiki.synthesis }),
-    launchAgent: (playbook: string) => {
-      // mex's own launcher, not a second one: six tools, cross-platform
-      // detection, and the Windows shim handling that issue #85 paid for.
-      // The configured tools first, then whatever else is installed. No
-      // interactive question: an agent-facing command that stopped to ask which
-      // CLI to use would hang the run it was supposed to start.
-      const candidates = [...config.aiTools, ...(Object.keys(AI_TOOLS) as import("./types.js").AiTool[])];
-      for (const tool of candidates) {
-        const meta = AI_TOOLS[tool];
-        if (meta.cli === null || !isCliAvailable(meta.cli)) continue;
-        return runToolInteractive(tool, playbook, config.projectRoot);
-      }
-      return false;
-    },
-  };
-}
-
-wikiCommand
-  .command("build")
-  .description("Discover clusters and hand an agent the synthesis playbook")
-  .option("--cluster <name>", "restrict the run to one cluster")
-  .option("--print", "print the playbook rather than launching an agent")
-  .option("--json", "emit one enveloped JSON object; never launches an agent")
-  .action(async (options) => {
-    const { runBuild } = await import("./wiki/cli/commands.js");
-    await runBuild(await synthesisIo(), { ...options, print: options.print === true || options.json === true });
-  });
-
-wikiCommand
-  .command("prepare")
-  .description("The deterministic scope and prompt for one synthesis stage")
-  .option("--stage <stage>", "architecture_component | pattern | convention | global | relationships")
-  .option("--cluster <name>", "which cluster, for the per-cluster stages")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runPrepare } = await import("./wiki/cli/commands.js");
-    await runPrepare(await synthesisIo(), options);
-  });
-
-wikiCommand
-  .command("propose <response-file>")
-  .description("Validate an agent's synthesis response into operation plans; writes only with --apply")
-  .option("--apply", "write the changes, rather than only planning them")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--stage <stage>", "the stage this response answers, when the file does not say")
-  .option("--cluster <name>", "the cluster this response is for, when the file does not say")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (file: string, options) => {
-    const { runPropose } = await import("./wiki/cli/commands.js");
-    await runPropose(await synthesisIo(), file, options);
-  });
-
-wikiCommand
-  .command("for-code <nodeId...>")
-  .description("Knowledge entities grounded to the given code-graph node ids, with the link health `mex check` reports")
-  .option("--json", "Emit one enveloped JSON object instead of JSONL records")
-  .option("--limit <n>", "maximum entities to return")
-  .option("--include-archived", "include archived entities, which are excluded by default")
-  .action(async (nodeIds: string[], options) => {
-    const { runWikiForCode } = await import("./wiki/cli/for-code.js");
-    runWikiForCode(nodeIds, process.cwd(), {
-      json: options.json === true,
-      limit: options.limit === undefined ? undefined : Number(options.limit),
-      includeArchived: options.includeArchived === true,
-    });
+    return runGraphScope(task.join(" "), process.cwd(), { write: createGraphCliWriter() }, options);
   });
 
 graphCommand
@@ -1003,7 +715,7 @@ graphCommand
   .option("--dry-run", "Print the migration prompt without launching an agent")
   .action(async (opts) => {
     try {
-      const config = loadConfig();
+      const config = loadConfigFor(opts);
       const { runGraphGround } = await import("./graph/cli-ground.js");
       const { wikiGroundingDocumentReader } = await import("./wiki/grounding/document-reader.js");
       await runGraphGround(config, opts, { documentReader: wikiGroundingDocumentReader });
@@ -1021,7 +733,7 @@ graphCommand
   .option("--json", "Output the result as JSON")
   .action(async (opts) => {
     try {
-      const config = loadConfig();
+      const config = loadConfigFor(opts);
       const { runCompactFingerprints } = await import("./fingerprint-compaction.js");
       runCompactFingerprints(config, {
         dryRun: opts.dryRun === true,
@@ -1184,6 +896,14 @@ program
   ].join("\n"))
   .action(async (options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string; review?: boolean }) => {
     try {
+      // These options open a writer or save a setting, so a preview refuses them before any module loads.
+      // runLearnCommand checks the last two only after opening the record and requiring a registered repo.
+      // --model-setup and --no-weekly only shape a real run; the preview accepts them and writes nothing for them.
+      if (options.dryRun) {
+        if (options.review) throw new Error("Use --review without --dry-run. Reviewing learned rules can save changes; --dry-run only previews sources.");
+        if (options.raiseCeiling) throw new Error("Use --raise-ceiling by itself to approve a higher limit for the waiting job.");
+        if (options.agent !== undefined) throw new Error("Set the agent without --dry-run, or use the existing setting for a preview.");
+      }
       if (options.review) {
         const { runLearnReview } = await import("./repo-start/review-list.js");
         await runLearnReview();
@@ -1714,172 +1434,15 @@ export function runCli(): void {
     process.exitCode = 1;
   } else {
     if (runRemovedCommand(process.argv.slice(2))) return;
-    const commandArgv = process.argv.slice(2);
-    const teamJsonContext = inspectTeamJsonInvocation(commandArgv);
-    if (teamJsonContext !== null && hasMissingTeamApplyValue(commandArgv)) {
-      emitTeamJsonParseProblem(teamJsonContext);
-    } else if (isInvalidCapabilitiesJsonInvocation(commandArgv)) {
-      console.log(JSON.stringify(capabilitiesInvalidRequestEnvelope()));
-      process.exitCode = 2;
-    } else {
-      if (teamJsonContext !== null) {
-        configureTeamJsonParseErrors(program);
-      }
-      program.parseAsync().catch((err: Error) => {
-        if (teamJsonContext !== null) {
-          emitTeamJsonParseProblem(teamJsonContext);
-          return;
-        }
-        console.error(err.message);
-        process.exitCode = 1;
-      }).finally(() => cliTelemetry.finish(process.exitCode));
-    }
+    // finish() does nothing when preAction skipped cliTelemetry.start, as on a dry run or a refusal.
+    program.parseAsync().catch((err: Error) => {
+      if (!(err instanceof RefusedOptionError)) console.error(err.message);
+      process.exitCode = 1;
+    }).finally(() => cliTelemetry.finish(process.exitCode));
   }
 }
 
 if (isMainModule) runCli();
-
-interface TeamJsonInvocationContext {
-  command: TeamCliCommandName;
-  mode: TeamCliMode;
-}
-
-function inspectTeamJsonInvocation(argv: readonly string[]): TeamJsonInvocationContext | null {
-  if (!argv.includes("--json") || argv.includes("--help") || argv.includes("-h")) return null;
-  const family = argv[0];
-  if (family !== "member" && family !== "activity" && family !== "workstream" && family !== "inbox" && family !== "relay" && family !== "spec") return null;
-  const leaf = argv[1];
-  const applyRequested = argv.some((value) => value === "--apply" || value.startsWith("--apply="));
-  if (family === "member") {
-    if (leaf === "list" || leaf === "show" || leaf === "current") {
-      return { command: `member.${leaf}`, mode: "read" };
-    }
-    if (leaf === "add" || leaf === "update" || leaf === "deactivate" || leaf === "select") {
-      return {
-        command: `member.${leaf}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "member", mode: "read" };
-  }
-  if (family === "activity" && (leaf === "list" || leaf === "show")) {
-    return { command: `activity.${leaf}`, mode: "read" };
-  }
-  if (family === "activity" && leaf === "record") {
-    return { command: "activity.record", mode: applyRequested ? "apply" : "preview" };
-  }
-  if (family === "activity") return { command: "activity", mode: "read" };
-  if (family === "workstream") {
-    if (leaf === "list" || leaf === "show") {
-      return { command: `workstream.${leaf}`, mode: "read" };
-    }
-    if (leaf === "create" || leaf === "update" || leaf === "archive") {
-      return {
-        command: `workstream.${leaf}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "workstream", mode: "read" };
-  }
-  if (family === "inbox") {
-    const group = argv[1];
-    const nestedLeaf = argv[2];
-    if (group === "contract") return { command: "inbox.contract", mode: "read" };
-    if (group === "draft") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `inbox.draft.${nestedLeaf}`, mode: "read" };
-      }
-      if (nestedLeaf === "save" || nestedLeaf === "delete") {
-        return {
-          command: `inbox.draft.${nestedLeaf}`,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "inbox.draft", mode: "read" };
-    }
-    if (group === "proposal") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `inbox.proposal.${nestedLeaf}`, mode: "read" };
-      }
-      if (["approve", "reject", "withdraw", "mark-stale", "repair"].includes(nestedLeaf ?? "")) {
-        return {
-          command: `inbox.proposal.${nestedLeaf}` as TeamCliCommandName,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "inbox.proposal", mode: "read" };
-    }
-    if (group === "publish") {
-      return { command: "inbox.publish", mode: applyRequested ? "apply" : "preview" };
-    }
-    return { command: "inbox", mode: "read" };
-  }
-  if (family === "relay") {
-    const group = argv[1];
-    const nestedLeaf = argv[2];
-    if (group === "contract") return { command: "relay.contract", mode: "read" };
-    if (group === "draft") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `relay.draft.${nestedLeaf}`, mode: "read" };
-      }
-      if (nestedLeaf === "save" || nestedLeaf === "delete") {
-        return {
-          command: `relay.draft.${nestedLeaf}`,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "relay.draft", mode: "read" };
-    }
-    if (group === "list" || group === "show") {
-      return { command: `relay.${group}`, mode: "read" };
-    }
-    if (group === "publish" || group === "acknowledge" || group === "close") {
-      return {
-        command: `relay.${group}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "relay", mode: "read" };
-  }
-  if (leaf === "list" || leaf === "show") {
-    return { command: `spec.${leaf}`, mode: "read" };
-  }
-  return { command: "spec", mode: "read" };
-}
-
-function configureTeamJsonParseErrors(root: Command): void {
-  const visit = (command: Command): void => {
-    command.exitOverride();
-    command.configureOutput({ writeOut: () => {}, writeErr: () => {} });
-    for (const child of command.commands) visit(child);
-  };
-  visit(root);
-}
-
-function hasMissingTeamApplyValue(argv: readonly string[]): boolean {
-  return argv.some((value, index) => (
-    value === "--apply"
-    && (argv[index + 1] === undefined || argv[index + 1]!.startsWith("-"))
-  ));
-}
-
-function emitTeamJsonParseProblem(context: TeamJsonInvocationContext): void {
-  const envelope = teamProblemEnvelope(
-    context.command,
-    context.mode,
-    new TeamCliUsageError("The Team command arguments are invalid. Review the command help and retry."),
-  );
-  console.log(renderTeamEnvelope(envelope));
-  process.exitCode = exitCodeForTeamEnvelope(envelope);
-}
-
-function isInvalidCapabilitiesJsonInvocation(argv: readonly string[]): boolean {
-  return argv[0] === "capabilities"
-    && argv.includes("--json")
-    && !argv.includes("--help")
-    && !argv.includes("-h")
-    && (argv.length !== 2 || argv[1] !== "--json");
-}
 
 function buildCompletion(shell: string): string {
   const commands = [...PUBLIC_COMMAND_ORDER];

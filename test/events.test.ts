@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { appendEvent, runLog, readEvents, type EventEntry } from "../src/events.js";
+import { appendEvent, readEvents, type EventEntry } from "../src/events.js";
 import type { MexConfig } from "../src/types.js";
 
 let tmpDir: string;
@@ -29,8 +29,8 @@ function writeHistory(entries: Array<Partial<EventEntry> & Pick<EventEntry, "mes
 }
 
 describe("events", () => {
-  it("appends log entries as JSONL", async () => {
-    await runLog(config, "captured a decision", { kind: "decision", files: ["ROUTER.md"] });
+  it("appends log entries as JSONL", () => {
+    appendEvent(config, "captured a decision", { kind: "decision", files: ["ROUTER.md"] });
     const raw = readFileSync(join(tmpDir, ".mex/events/decisions.jsonl"), "utf-8").trim();
     const entry = JSON.parse(raw);
     expect(entry).toMatchObject({

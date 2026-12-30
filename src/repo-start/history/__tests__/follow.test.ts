@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -11,7 +11,7 @@ import { realPath } from "../../../record/project.js";
 import { writeFactFile } from "../../facts.js";
 import { proposeCodeFacts } from "../entries.js";
 import type { CodeFactsFile } from "../job.js";
-import { followUpProposals, type FollowPackage } from "../follow.js";
+import { followUpProposals, templateReviews, type FollowPackage } from "../follow.js";
 
 const FAKE = `sha256:${"ab".repeat(32)}`;
 const packages: FollowPackage[] = [
@@ -77,9 +77,12 @@ describe("pull request template follow-ups", () => {
   const template = (body: string, extra: Record<string, string> = {}) => followUpProposals(repo({
     ".github/pull_request_template.md": body, ...extra,
   }), []);
+  const review = (body: string, extra: Record<string, string> = {}) => templateReviews(repo({
+    ".github/pull_request_template.md": body, ...extra,
+  }));
 
-  it("turns a named file into a follow-up and skips a line that names none", () => {
-    const proposals = template([
+  it("keeps a named file available for review and does not turn it into an obligation", () => {
+    const body = [
       "# Pull request",
       "- [ ] Update CHANGELOG.md",
       "- [ ] I tested my change",
@@ -89,32 +92,34 @@ describe("pull request template follow-ups", () => {
       "- [ ] Update `docs/hidden.md`",
       "```",
       "- [ ] Add `db/migrate/*.down.sql`",
-    ].join("\n"));
-    expect(proposals.map(proposal => proposal.anchors?.when?.[0]?.pattern)).toEqual(["CHANGELOG.md", "db/migrate/*.down.sql"]);
-    expect(proposals[0]).toMatchObject({
-      source: { type: "docs", ref: ".github/pull_request_template.md" },
-      oneLine: "This pull request must update the changelog",
-      anchors: { scope: ["**"] },
-      checks: [{ kind: "quote", role: "complete", target: expect.objectContaining({ exact: "Update CHANGELOG.md" }) }],
-    });
-    expect(proposals[1]?.anchors?.scope).toEqual(["db/migrate/*.up.sql"]);
-    expect(proposals[1]?.oneLine).toBe("This pull request must add the down migration");
+    ].join("\n");
+    expect(template(body)).toEqual([]);
+    expect(review(body)).toEqual([{
+      path: ".github/pull_request_template.md",
+      items: ["Update CHANGELOG.md", "I tested my change", "Run `npm test`", "See `src/app.ts`", "Add `db/migrate/*.down.sql`"],
+    }]);
   });
 
-  it("requires an unconditional edit with an unambiguous changelog destination", () => {
-    const log = { "CHANGELOG.md": "# Changes\n" };
+  it("does not turn negative, conditional or vague checklist text into obligations", () => {
+    const log = { "CHANGELOG.md": "# Changes\n", "docs/guide.md": "Guide\n", "ETHOS.md": "Be kind\n", "CONTRIBUTING.md": "Read me\n" };
     for (const item of [
+      "No ETHOS.md edits",
+      "read CONTRIBUTING.md",
+      "Update the docs if the public API changed",
+      "Update N/A",
+      "Update docs and/or CHANGELOG.md",
       "Changelogs have been updated", "See the changelog guidelines", "Update the changelog if applicable",
       "Update CHANGELOG.md or apply the skip label", "Do not edit `CHANGELOG.md`", "Review CHANGELOG.md",
       "Add a changelog fragment", "Update the changelog unless this is documentation only", "See CHANGES.md",
     ]) {
       expect(template("- [ ] " + item, log), item).toEqual([]);
+      expect(review("- [ ] " + item, log)[0]?.items, item).toEqual([item]);
     }
     expect(template("- [ ] Update the changelog", { ...log, "docs/CHANGELOG.md": "" })).toEqual([]);
     expect(template("- [ ] Do not update docs/CHANGELOG.md", { "docs/CHANGELOG.md": "" })).toEqual([]);
-    expect(template("- [ ] Update CHANGELOG.md.", log)[0]?.anchors?.when?.[0]?.pattern).toBe("CHANGELOG.md");
-    expect(template("- [ ] Update `docs/CHANGELOG.md`", { ...log, "docs/CHANGELOG.md": "" })
-      .map(item => item.anchors?.when?.[0]?.pattern)).toEqual(["docs/CHANGELOG.md"]);
+    expect(template("- [ ] Update CHANGELOG.md.", log)).toEqual([]);
+    expect(template("- [ ] Update `docs/CHANGELOG.md`", { ...log, "docs/CHANGELOG.md": "" })).toEqual([]);
+    expect(review("- [ ] Update CHANGELOG.md.", log)[0]?.items).toEqual(["Update CHANGELOG.md."]);
   });
 
   it("never turns a fragment workflow into a demand to edit the generated changelog", () => {
@@ -128,47 +133,123 @@ describe("pull request template follow-ups", () => {
     expect(template("- [ ] Update CHANGELOG.md", files)).toEqual([]);
     expect(template("- [ ] Update the changelog", { "CHANGELOG.md": "", "towncrier.toml": "" })).toEqual([]);
     expect(template("- [ ] Update CHANGELOG.md", { "pyproject.toml": "[tool.towncrier]\n" })).toEqual([]);
-    expect(template("- [ ] Add `.changelog/*.md`", files)[0]?.anchors?.when?.[0]?.pattern).toBe(".changelog/*.md");
+    expect(template("- [ ] Add `.changelog/*.md`", files)).toEqual([]);
+    expect(review("- [ ] Add `.changelog/*.md`", files)[0]?.items).toEqual(["Add `.changelog/*.md`"]);
   });
 
-  it("maps changelog, docs and a down migration only when the repo has them", () => {
+  it("does not map changelog, docs or a down migration into obligations even when the repo has them", () => {
     const missing = template("- [ ] Update the changelog\n- [ ] Update the docs\n- [ ] Add the down migration\n");
     expect(missing).toEqual([]);
-    const present = followUpProposals(repo({
+    const present = repo({
       ".github/PULL_REQUEST_TEMPLATE/api.md": "- [ ] Update the changelog\n- [ ] Update the docs\n- [ ] Add the down migration\n",
       "CHANGELOG.md": "# Changes\n",
       "docs/guide.md": "Guide\n",
       "db/migrate/001.up.sql": "up\n",
       "db/migrate/001.down.sql": "down\n",
-    }), []);
-    expect(present.map(proposal => proposal.oneLine)).toEqual([
-      "This pull request must update the changelog",
-      "This pull request must update the docs",
-      "This pull request must add the down migration",
-    ]);
-    expect(present.map(proposal => proposal.anchors?.when?.[0]?.pattern)).toEqual(["CHANGELOG.md", "docs/**", "db/migrate/*.down.sql"]);
-    expect(present[2]?.anchors?.scope).toEqual(["db/migrate/*.up.sql"]);
+    });
+    expect(followUpProposals(present, [])).toEqual([]);
+    expect(templateReviews(present)).toEqual([{
+      path: ".github/PULL_REQUEST_TEMPLATE/api.md",
+      items: ["Update the changelog", "Update the docs", "Add the down migration"],
+    }]);
   });
 
-  it("reads the other template locations and ignores a vague docs line when there is no docs folder", () => {
-    const proposals = followUpProposals(repo({
+  it("reads the other template locations, including casing, and ignores hidden or malformed lines", () => {
+    const docs = repo({
       "docs/pull_request_template.md": "- [ ] Update `docs/api.md`\n- [x] I tested my change\n",
-    }), []);
+    });
+    expect(followUpProposals(docs, [])).toEqual([]);
+    expect(templateReviews(docs)).toEqual([{
+      path: "docs/pull_request_template.md",
+      items: ["Update `docs/api.md`", "I tested my change"],
+    }]);
+
+    const variants = repo({
+      "pull_request_template.md": "- [ ] Update README.md\n",
+      ".github/PULL_REQUEST_TEMPLATE.md": "- [ ] Update CONTRIBUTING.md\n",
+      "docs/Pull_Request_Template.txt": "- [ ] Update docs/guide.md\n",
+      ".github/pull_request_template/web.md": "- [ ] Update packages/web/README.md\n",
+    });
+    expect(followUpProposals(variants, [])).toEqual([]);
+    expect(templateReviews(variants).map(item => item.path).sort()).toEqual([
+      ".github/PULL_REQUEST_TEMPLATE.md",
+      ".github/pull_request_template/web.md",
+      "docs/Pull_Request_Template.txt",
+      "pull_request_template.md",
+    ]);
+
+    const hidden = review([
+      "- [ ] Update CHANGELOG.md",
+      "<!--",
+      "- [ ] Update ETHOS.md",
+      "-->",
+      "- [ ] <!-- Update docs/hidden.md --> visible",
+      "- [ malformed",
+      "- [] Update N/A",
+      "* [ ] Update docs/guide.md",
+    ].join("\n"));
+    expect(hidden[0]?.items).toEqual(["Update CHANGELOG.md", "visible", "Update docs/guide.md"]);
+    expect(template(hidden[0]!.items.map(item => `- [ ] ${item}`).join("\n"))).toEqual([]);
+  });
+
+  it("keeps a configured changeset when a template is also present", () => {
+    const tree = repo({
+      ".changeset/config.json": "{}\n",
+      "packages/api/package.json": JSON.stringify({ name: "@acme/api" }),
+      ".github/pull_request_template.md": "- [ ] No ETHOS.md edits\n- [ ] Update CHANGELOG.md\n",
+      "CHANGELOG.md": "# Changes\n",
+      "ETHOS.md": "Be kind\n",
+    });
+    const proposals = followUpProposals(tree, [{ path: "packages/api", name: "@acme/api", kind: "node" }]);
     expect(proposals).toHaveLength(1);
-    expect(proposals[0]?.anchors?.when?.[0]?.pattern).toBe("docs/api.md");
-    expect(proposals[0]?.oneLine).toBe("This pull request must update the docs");
+    expect(proposals[0]?.anchors?.scope).toEqual(["packages/api/**"]);
+    expect(proposals[0]?.anchors?.when?.[0]?.pattern).toBe(".changeset/*.md");
+    expect(templateReviews(tree)[0]?.items).toEqual(["No ETHOS.md edits", "Update CHANGELOG.md"]);
+  });
+
+  it("strips terminal controls from review-only template text and still proposes nothing", () => {
+    const body = "- [ ] Update CHANGELOG.md\x1b[31m\n- [ ] Safe\u0007 item\n";
+    expect(review(body)[0]?.items).toEqual(["Update CHANGELOG.md[31m", "Safe item"]);
+    expect(template(body)).toEqual([]);
+  });
+
+  it("keeps mixed and malformed templates for review without scanning the rest of the tree", () => {
+    const tree = repo({
+      ".github/pull_request_template.md": "- [ ] Update CHANGELOG.md\n- [ malformed\n- [] skip\n",
+      "docs/pull_request_template.md": "not a checklist\n",
+      "src/pull_request_template.md": "- [ ] Nested secret instruction\n",
+      "packages/api/.github/pull_request_template.md": "- [ ] Package secret instruction\n",
+      "README.md": "- [ ] Read me\n",
+    });
+    expect(followUpProposals(tree, [])).toEqual([]);
+    expect(templateReviews(tree)).toEqual([
+      { path: ".github/pull_request_template.md", items: ["Update CHANGELOG.md"] },
+      { path: "docs/pull_request_template.md", items: [] },
+    ]);
+  });
+
+  it.skipIf(process.platform === "win32")("does not follow a template symlink or read a file outside the checkout", () => {
+    const outside = mkdtempSync(join(tmpdir(), "mex-follow-out-"));
+    try {
+      writeFileSync(join(outside, "secret.md"), "- [ ] Outside secret instruction\n");
+      const tree = repo({ "README.md": "hi\n" });
+      mkdirSync(join(tree, ".github"));
+      symlinkSync(join(outside, "secret.md"), join(tree, ".github", "pull_request_template.md"));
+      expect(templateReviews(tree)).toEqual([]);
+      expect(followUpProposals(tree, [])).toEqual([]);
+    } finally { rmSync(outside, { recursive: true, force: true }); }
   });
 });
 
 describe("the gate keeps a follow-up", () => {
-  it("accepts the changeset and template entries", async () => {
+  it("accepts the changeset entry and does not save a template obligation", async () => {
     const tree = repo({
       ".changeset/config.json": "{}\n",
       "packages/api/package.json": JSON.stringify({ name: "@acme/api" }),
       ".github/pull_request_template.md": "- [ ] Update CHANGELOG.md\n- [ ] I tested my change\n",
     });
     const proposals = followUpProposals(tree, [{ path: "packages/api", name: "@acme/api", kind: "node" }]);
-    expect(proposals).toHaveLength(2);
+    expect(proposals).toHaveLength(1);
     const saved: KnowledgeEntry[] = [];
     const context: GateContext = {
       projectPath: tree, home: join(tree, ".mex-home"), isNetwork: () => false, now: new Date("2026-12-09T00:00:00Z"),
@@ -176,14 +257,13 @@ describe("the gate keeps a follow-up", () => {
       onAccepted: (_writer, accepted) => { saved.push(...accepted.map(item => item.entry)); },
     };
     const results = await propose(proposals, context);
-    expect(results.map(result => result.status)).toEqual(["accepted", "accepted"]);
-    expect(saved.map(entry => entry.mex.evidence)).toEqual(["mined", "mined"]);
+    expect(results.map(result => result.status)).toEqual(["accepted"]);
+    expect(saved.map(entry => entry.mex.evidence)).toEqual(["mined"]);
     expect(saved[0]?.mex.source.type).toBe("config");
-    expect(saved[1]?.mex.source.type).toBe("docs");
     expect(saved[0]?.mex.when?.[0]).toEqual({ type: "file", match: "literal", pattern: ".changeset/*.md" });
   });
 
-  it("is proposed with the other code facts, and disappears when the sources are gone", async () => {
+  it("is proposed with the other code facts, and disappears when the changeset source is gone", async () => {
     const base = realPath(mkdtempSync(join(tmpdir(), "mex-follow-job-")));
     root = base;
     const tree = join(base, "repo");
@@ -230,7 +310,7 @@ describe("the gate keeps a follow-up", () => {
       .filter(entry => entry.mex.status === "active" && entry.mex.when?.some(trigger => trigger.type === "file"))
       .map(entry => entry.mex.when?.[0]?.pattern).sort();
     await proposeCodeFacts({ checkout: tree, projectId, location, facts }, { observeChecks, now: new Date("2026-12-09T00:00:00Z") });
-    expect(await saved()).toEqual([".changeset/*.md", "CHANGELOG.md"]);
+    expect(await saved()).toEqual([".changeset/*.md"]);
     write({ ".changeset/config.json": "", ".github/pull_request_template.md": "# no checklist\n" });
     git("add", "-A");
     git("commit", "-qm", "remove the sources");

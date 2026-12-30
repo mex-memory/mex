@@ -5,10 +5,11 @@ import { describe, expect, it } from "vitest";
 import { shareRepo } from "../../knowledge/__tests__/share-fixtures.js";
 import { planInstructionRewrite, planLegacyCleanup, upgradeSetupLines } from "../cleanup-plan.js";
 import { UPGRADE_TEAM_NOTICE } from "../team-notice.js";
+import { MEX_INSTRUCTIONS_END, MEX_INSTRUCTIONS_START } from "../../tool-config.js";
 import type { LegacySnapshot } from "../legacy-reader.js";
 import { parseWikiMarkdown } from "../../wiki/markdown/contract.js";
 
-const old = "<!-- mex-agent:skills:start -->\nOld wiki query, logging and timeline instructions.\n<!-- mex-agent:skills:end -->";
+const old = `${MEX_INSTRUCTIONS_START}\nOld wiki query, logging and timeline instructions.\n${MEX_INSTRUCTIONS_END}`;
 const templates = join(dirname(fileURLToPath(import.meta.url)), "../../../templates");
 const stockSetup = readFileSync(join(templates, "SETUP.md"), "utf8");
 const stockSync = readFileSync(join(templates, "SYNC.md"), "utf8");
@@ -24,7 +25,7 @@ describe("upgrade tracked cleanup preview", () => {
     expect(plan.after?.startsWith("\uFEFF# Human rules\r\nLeave these bytes alone.\r\n")).toBe(true);
     expect(plan.after?.endsWith("\r\nFooter\r\n")).toBe(true);
     expect(plan.after).not.toMatch(/(?<!\r)\n/u);
-    expect(plan.after?.split("<!-- mex-agent:skills:start -->")[1].split("<!-- mex-agent:skills:end -->")[0].split("\r\n")).toHaveLength(10);
+    expect(plan.after?.split(MEX_INSTRUCTIONS_START)[1].split(MEX_INSTRUCTIONS_END)[0].split("\r\n")).toHaveLength(10);
     expect(plan.after).not.toContain("wiki query");
     expect(plan.after).not.toContain("mex share");
     expect(plan.after).toContain("mex note");
@@ -46,8 +47,29 @@ describe("upgrade tracked cleanup preview", () => {
   });
 
   it("requires review for incomplete or repeated real markers", () => {
-    expect(planInstructionRewrite("<!-- mex-agent:skills:start -->\nHuman remainder.\n")).toEqual({ review: true });
+    expect(planInstructionRewrite(`${MEX_INSTRUCTIONS_START}\nHuman remainder.\n`)).toEqual({ review: true });
     expect(planInstructionRewrite(`${old}\n${old}\n`)).toEqual({ review: true });
+  });
+
+  it("requires review rather than rewriting an oversized previous managed block", () => {
+    const oversized = [
+      MEX_INSTRUCTIONS_START,
+      "x".repeat(32 * 1024),
+      MEX_INSTRUCTIONS_END,
+    ].join("\n");
+    expect(planInstructionRewrite(oversized)).toEqual({ review: true });
+  });
+
+  it("replaces only the managed block and keeps exact surrounding bytes", () => {
+    const prefix = "\uFEFF# User heading\r\n\r\n";
+    const suffix = "\r\n\r\nUser footer\r\n";
+    const before = `${prefix}${old.replace(/\n/gu, "\r\n")}${suffix}`;
+    const plan = planInstructionRewrite(before);
+    expect(plan.review).toBe(false);
+    expect(plan.after?.startsWith(prefix)).toBe(true);
+    expect(plan.after?.endsWith(suffix)).toBe(true);
+    expect(plan.after).not.toContain("Old wiki query");
+    expect(plan.after).toContain("mex note");
   });
 
   it("only proposes existing obsolete files and preserves context and navigation", () => {
@@ -115,7 +137,7 @@ describe("upgrade tracked cleanup preview", () => {
     expect(upgradeSetupLines(custom.root).join("\n")).not.toMatch(/at least \d+ tracked/u);
     const marked = shareRepo();
     mkdirSync(join(marked.root, ".mex"));
-    writeFileSync(join(marked.root, ".mex/SETUP.md"), `${stockSetup}<!-- mex-agent:skills:start -->\nOld wiki instructions.\n<!-- mex-agent:skills:end -->\n`);
+    writeFileSync(join(marked.root, ".mex/SETUP.md"), `${stockSetup}${MEX_INSTRUCTIONS_START}\nOld wiki instructions.\n${MEX_INSTRUCTIONS_END}\n`);
     marked.git("add", ".mex/SETUP.md"); marked.git("commit", "-qm", "custom setup with markers");
     expect(upgradeSetupLines(marked.root).join("\n")).toContain("Upgrade prepares changes on a new branch and pushes nothing.");
     expect(upgradeSetupLines(marked.root).join("\n")).not.toMatch(/at least \d+ tracked/u);

@@ -512,6 +512,9 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 			continue
 		}
 		e := it.Entry
+		if e == nil || e.Unsupported() {
+			continue
+		}
 		if e.FolderMirror() && markedHandIn(e) && e.Status == "active" && touched &&
 			v.name == contract.ToolRead && strings.TrimSpace(readText) != "" && inScope(it, v.rel) {
 			out = append(out, candidate{item: it, moment: momentAnchor, tier: tierFolder, rel: v.rel,
@@ -938,7 +941,7 @@ func promptMoments(text string, snap *entries.Snapshot) []candidate {
 	}
 	for i := range snap.Items {
 		it := &snap.Items[i]
-		if it.NeedsHintGate || it.Entry.Learned() {
+		if it.Entry == nil || it.Entry.Unsupported() || it.NeedsHintGate || it.Entry.Learned() {
 			continue
 		}
 		switch it.Entry.Kind {

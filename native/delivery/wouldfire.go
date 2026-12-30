@@ -35,7 +35,7 @@ func WouldFire(items []*entries.Item, edits []WouldFireEdit) []WouldFireMatch {
 	snap, anchors := &entries.Snapshot{}, &entries.Snapshot{}
 	broadLearned := entries.BroadLearned(nil)
 	for _, it := range items {
-		if it == nil || it.Entry == nil || it.Entry.Status == "retired" {
+		if it == nil || it.Entry == nil || it.Entry.Status == "retired" || it.Entry.Unsupported() {
 			continue
 		}
 		item := *it

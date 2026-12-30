@@ -25,6 +25,10 @@ export interface ShareState {
   baseName?: string;
   /** Exact staged tree reviewed before a dashboard share began. */
   expectedTree?: string;
+  /** Exact staged tree pinned before any share commits; absent in older records. */
+  stagedTree?: string;
+  /** Exact commit verified to hold that tree on top of `base`; absent in older records. */
+  commit?: string;
   /** Exact approved notes, so recovery cannot silently accept later edits. */
   entryHashes?: Record<string, string>;
   /** The same approved source receipts must still accompany those entries. */

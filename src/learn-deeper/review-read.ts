@@ -40,6 +40,8 @@ const FORK_FEW = 5;
 export interface ReviewProgress {
   current?: Subject;
   access?: RepositoryAccess;
+  /** True when this fork's immediate parent is the review source. */
+  parent?: boolean;
   /** Merged or closed pull requests in the window, once listed. */
   listed?: number;
   /** Pull requests with something from people, once every one is checked. Never shrinks after that. */
@@ -56,6 +58,8 @@ export interface ReviewProgress {
 
 export interface ReviewSnapshot {
   access: RepositoryAccess;
+  /** True when this fork's immediate parent is the review source. */
+  parent?: boolean;
   items: NonNullable<HarvestDeps["reviewItems"]>;
   recentHeaders?: RecentPull[];
   /** One pull request at a time, from the record. The whole history is not kept in the process. */
@@ -84,7 +88,7 @@ type ReadClient = NonNullable<HarvestDeps["client"]>;
 
 export type ReviewResult =
   | { kind: "ready"; snapshot: ReviewSnapshot }
-  | { kind: "shared" | "login" | "private" | "offline" | "slow" | "failed" | "stopped" | "none" | "unread" | "off" | "blocked";
+  | { kind: "shared" | "login" | "private" | "offline" | "slow" | "failed" | "stopped" | "none" | "unread" | "off" | "blocked" | "changed";
     saved?: Pick<ReviewProgress, "checked" | "done"> }
   | { kind: "later"; retryAt: number };
 
@@ -147,6 +151,11 @@ export function savedReviewChange(db: DatabaseSync, project: string, key: string
 export function savedReviewCheckedAt(db: DatabaseSync, project: string): number | undefined {
   const state = decode<RunState>(db.prepare("SELECT value FROM settings WHERE scope=? AND key=?").get(project, PREFIX + "state")?.value);
   return state?.version === VERSION ? state.completeAt : undefined;
+}
+
+/** The source a saved review read actually used, when that read finished its fork check. */
+export function savedReviewAccess(db: DatabaseSync, project: string): RepositoryAccess | undefined {
+  return savedAccess(db, project);
 }
 
 /** Rows are settings under one prefix, so the existing record cleanup and backups cover them. */
@@ -355,15 +364,84 @@ function inWindow(checkpoint: Checkpoint, window: SourceWindow): ListedPull[] {
   return checkpoint.all<ListedPull>("pull.").map(([, pull]) => pull).filter(pull => pull.at >= window.since && pull.at <= window.until);
 }
 
-/** True when the parent of this fork, not the fork, holds the team's review history in the window. */
-async function parentReviews(client: ReadClient, parent: Repository, window: SourceWindow): Promise<RepositoryAccess | undefined> {
-  const found = object((await client.get(`/repos/${parent.slug}`, true))?.value);
-  if (typeof found?.private !== "boolean") return undefined;
-  const date = (at: string) => at.replace(/\.\d{3}Z$/u, "Z");
+const closedDate = (at: string) => at.replace(/\.\d{3}Z$/u, "Z");
+
+/** Closed pull requests in the window. Search counts, not review bodies. */
+export async function closedPullCount(client: Pick<ReadClient, "graphql">, slug: string, window: SourceWindow): Promise<number | undefined> {
   const data = await client.graphql(`query HarvestForkParent($q:String!){search(type:ISSUE,query:$q,first:1){issueCount}}`,
-    { q: `repo:${parent.slug} is:pr is:closed closed:${date(window.since)}..${date(window.until)}` });
+    { q: `repo:${slug} is:pr is:closed closed:${closedDate(window.since)}..${closedDate(window.until)}` });
   const count = object(data.search)?.issueCount;
-  return typeof count === "number" && count > FORK_FEW ? { source: parent, visibility: found.private ? "private" : "public" } : undefined;
+  return typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : undefined;
+}
+
+type ReviewLookup = Pick<ReadClient, "get" | "graphql">;
+type ChosenReviewAccess = { access: RepositoryAccess; parent: boolean; parentRepo?: Repository };
+
+const sameSlug = (left: string, right: string) => left.toLowerCase() === right.toLowerCase();
+const consentVisibility = (localPrivate: boolean, sourcePrivate: boolean): RepositoryAccess["visibility"] =>
+  localPrivate || sourcePrivate ? "private" : "public";
+
+/**
+ * Missing or malformed full_name is unavailable. A valid name for another slug is a moved source.
+ * Case-only differences keep the same identity. Do not follow the new slug.
+ */
+function confirmedRepository(metadata: Raw | undefined, expected: Repository): { resolved: Repository; private: boolean } {
+  const resolved = typeof metadata?.full_name === "string" ? repository("github.com", metadata.full_name) || undefined : undefined;
+  if (!metadata || !resolved) throw new SourceError("unavailable");
+  if (!sameSlug(resolved.slug, expected.slug)) throw new SourceError("moved");
+  if (typeof metadata.private !== "boolean") throw new SourceError("unavailable");
+  return { resolved, private: metadata.private };
+}
+
+/** True when the parent of this fork, not the fork, holds the team's review history in the window. */
+async function parentReviews(client: ReviewLookup, parent: Repository, window: SourceWindow): Promise<RepositoryAccess | undefined> {
+  const found = object((await client.get(`/repos/${parent.slug}`, true))?.value);
+  // A redirect that lands on a different slug is a moved source. Do not follow it, and do not fall back to the fork.
+  const confirmed = confirmedRepository(found, parent);
+  const count = await closedPullCount(client, parent.slug, window);
+  if (count === undefined) throw new SourceError("unavailable");
+  return count > FORK_FEW ? { source: parent, visibility: confirmed.private ? "private" : "public" } : undefined;
+}
+
+/**
+ * Same fork rule as the review reader: a fork with at most five closed pull requests
+ * uses its immediate parent when that parent has more than five. Nested forks do not
+ * skip to the ultimate source. Counts come from search, so quoting does not list reviews.
+ * A renamed slug is a moved source. A private local fork stays private when the parent is public.
+ */
+async function chooseReviewAccess(client: ReviewLookup, remote: Repository, metadata: Raw, window: SourceWindow): Promise<ChosenReviewAccess> {
+  const confirmed = confirmedRepository(metadata, remote);
+  const resolved = confirmed.resolved;
+  const localPrivate = confirmed.private;
+  const self: ChosenReviewAccess = {
+    access: { source: resolved, visibility: consentVisibility(localPrivate, localPrivate) }, parent: false,
+  };
+  if (metadata.fork !== true) return self;
+  const parentName = object(metadata.parent)?.full_name;
+  const parentRepo = typeof parentName === "string" ? repository("github.com", parentName) || undefined : undefined;
+  if (!parentRepo) return self;
+  const own = await closedPullCount(client, resolved.slug, window);
+  if (own === undefined) throw new SourceError("unavailable");
+  if (own > FORK_FEW) return { ...self, parentRepo };
+  const chosen = await parentReviews(client, parentRepo, window);
+  if (!chosen) return { ...self, parentRepo };
+  return {
+    access: { source: chosen.source, visibility: consentVisibility(localPrivate, chosen.visibility === "private") },
+    parent: true, parentRepo,
+  };
+}
+
+export async function selectReviewAccess(client: ReadClient, window: SourceWindow): Promise<RepositoryAccess & { parent: boolean }> {
+  const remote = client.repo;
+  const metadata = object((await client.get(`/repos/${remote.slug}`))?.value);
+  if (!metadata) throw new SourceError("unavailable");
+  const chosen = await chooseReviewAccess(client, remote, metadata, window);
+  return { ...chosen.access, parent: chosen.parent };
+}
+
+function sameAccess(left: RepositoryAccess | undefined, right: RepositoryAccess): boolean {
+  return !!left && left.source.host === right.source.host && sameSlug(left.source.slug, right.source.slug)
+    && left.visibility === right.visibility;
 }
 
 const RUN_ROWS = ["pull.", "page.", "probe.", "change.", "verified."];
@@ -405,19 +483,11 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
   const client = clientFor(forge, state.access!.source, signal, progress, now, report);
   await list(client, checkpoint, state, stop);
   const listed = inWindow(checkpoint, state.window);
-  if (state.parent && !state.forkChecked) {
-    const parent = listed.length <= FORK_FEW ? await parentReviews(client, state.parent, state.window) : undefined;
-    state.forkChecked = true;
-    if (parent) state.access = parent;
-    checkpoint.write(() => {
-      if (parent) for (const key of RUN_ROWS) checkpoint.clear(key);
-      checkpoint.set("state", state);
-    });
-    if (parent) return snapshot(forge, checkpoint, state, progress, outer, now, wanted, showCounts, report);
-  }
   const keep = wanted(state.access!.source);
   const pulls = listed.filter(pull => keep(pull.source, pull));
   progress.access = state.access;
+  progress.parent = !!(state.parent && state.access
+    && state.parent.slug.toLowerCase() === state.access.source.slug.toLowerCase());
   const counts: Pick<ReviewProgress, "listed" | "total" | "done"> = showCounts ? progress : {};
   counts.listed = pulls.length;
 
@@ -559,7 +629,8 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
   const reader = checkpoint.rowReader();
   // A pull request already judged, with no saved body, is empty. The harvest must not fetch it again.
   const known = new Set(selected.map(pull => pullKey(pull)));
-  return { access: state.access!, items: selected.map(({ source, id, at }) => ({ source, point: { id, at } })),
+  return { access: state.access!, parent: progress.parent === true,
+    items: selected.map(({ source, id, at }) => ({ source, point: { id, at } })),
     recentHeaders: newestRecentPulls(pulls.flatMap(({ source, id, at, title }) => title
       ? [{ source, point: { id, at }, title, paths: [], texts: [] }] : []), state.window.until),
     rows: { get: key => { const row = reader.get(key); return row !== undefined ? row : known.has(key) ? null : undefined; } },
@@ -589,7 +660,7 @@ function refresh(checkpoint: Checkpoint, state: RunState, window: SourceWindow):
  */
 export async function readReviews(writer: RecordWriter, project: string, remote: Repository, window: SourceWindow,
   forge: ForgeClient, progress: ReviewProgress, stop: AbortController, now = Date.now,
-  options?: { keep?: boolean; onProgress?: (progress: ReviewProgress) => void }): Promise<ReviewResult> {
+  options?: { keep?: boolean; onProgress?: (progress: ReviewProgress) => void; expected?: RepositoryAccess }): Promise<ReviewResult> {
   if (forge.anonymous) return { kind: "login" };
   const checkpoint = new Checkpoint(writer.db, project);
   if (!checkpoint.claim()) return { kind: "shared" };
@@ -621,20 +692,33 @@ export async function readReviews(writer: RecordWriter, project: string, remote:
       if (error instanceof SourceError && error.problem === "login") return { kind: "private" };
       throw error;
     }
-    const resolved = typeof repo?.full_name === "string" && repository("github.com", repo.full_name);
-    if (!resolved || typeof repo?.private !== "boolean") throw new SourceError("unavailable");
-    if (!state.access) {
-      const parent = object(repo.parent);
-      state.access = { source: resolved, visibility: repo.private ? "private" : "public" };
-      if (repo.fork === true && typeof parent?.full_name === "string") state.parent = repository("github.com", parent.full_name) || undefined;
+    if (!repo) throw new SourceError("unavailable");
+    const chosen = await chooseReviewAccess(forge, remote, repo, window);
+    // Paid work names the approved source. Recheck a cached or 5-to-6 switch before listing review text.
+    if (options?.expected && !sameAccess(chosen.access, options.expected)) return { kind: "changed" };
+    if (!sameAccess(state.access, chosen.access)) {
+      // A parent↔fork or visibility switch must list the new source from the requested window.
+      // Reusing a top-up floor would only fetch updates newer than the previous source's last read.
+      const fresh: RunState = {
+        version: VERSION, origin: slug, coveredSince: window.since, window, floor: secondBefore(window.since),
+        access: chosen.access, parent: chosen.parentRepo, forkChecked: true,
+      };
+      checkpoint.write(() => {
+        for (const key of RUN_ROWS) checkpoint.clear(key);
+        checkpoint.set("state", fresh);
+      });
+      state = fresh;
+    } else {
+      state.access = chosen.access;
+      state.parent = chosen.parentRepo;
+      state.forkChecked = true;
       checkpoint.write(() => checkpoint.set("state", state));
-    } else if (state.access.source.slug.toLowerCase() === resolved.slug.toLowerCase()) {
-      state.access.visibility = repo.private ? "private" : "public";
     }
     if (state.completeAt && now() - state.completeAt >= FRESH_MS) {
       state = refresh(checkpoint, state, window.until >= state.window.until ? window : state.window);
     }
-    progress.access = state.forkChecked || !state.parent ? state.access : undefined;
+    progress.access = state.access;
+    progress.parent = chosen.parent;
     const needsTopUp = Date.parse(window.until) - Date.parse(state.window.until) >= FRESH_MS;
     // A resumed read may still have work in the old window. Its pull requests can change during the top-up,
     // so publish counts for the current window once that work starts.
@@ -775,6 +859,7 @@ export function reviewReadNotice(result: ReviewResult): string | undefined {
     const at = new Date(result.retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     return `Deep analysis: GitHub asked MEX to slow down. The next \`mex\` after ${at} continues the read.`;
   }
+  if (result.kind === "changed") return "Deep analysis: the review source changed. Run `mex learn` to review a new quote.";
   if (result.kind === "shared") return "Deep analysis: another MEX window is reading this repo's reviews. The next `mex` uses that read.";
   if (result.kind === "stopped") return "Deep analysis stopped before the reviews were read. Run `mex learn` to try again.";
   if (result.kind === "unread") return "Deep analysis couldn't read the Git remote. Run `mex learn` to try again.";

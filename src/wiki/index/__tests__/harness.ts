@@ -1,11 +1,4 @@
-/**
- * Scratch scaffolds for the index tests.
- *
- * Every test here builds a real scaffold on disk and a real SQLite database:
- * the properties under test — atomic publish, WAL handling, a deterministic
- * walk — are properties of the filesystem, and a mocked one would assert
- * nothing about them.
- */
+/** Disposable scaffolds for the remaining discovery checks. */
 
 import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -43,19 +36,5 @@ export function createScaffold(): Scaffold {
     dispose() {
       rmSync(root, { recursive: true, force: true });
     },
-  };
-}
-
-/** The committed fixture corpus, as an absolute path. */
-export function fixtureRoot(...segments: string[]): string {
-  return resolve(__dirname, "..", "..", "..", "..", "test", "fixtures", "wiki", ...segments);
-}
-
-/** A clock that advances a fixed step per call, so two runs never coincide. */
-export function steppingClock(startMs = Date.UTC(2026, 0, 1)): () => string {
-  let current = startMs;
-  return () => {
-    current += 1000;
-    return new Date(current).toISOString();
   };
 }

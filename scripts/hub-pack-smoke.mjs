@@ -29,6 +29,26 @@ import {
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OFFICIAL_SKILLS = ["mex-statechart"];
+const RETIRED_SKILLS = ["mex-inbox", "mex-relay"];
+const CURRENT_PACKED_WORKERS = [
+  "dist/file-index-worker.js",
+  "dist/hub-worker.js",
+  "dist/knowledge-read-worker.js",
+  "dist/knowledge-write-worker.js",
+  "dist/knowledge-rules-worker.js",
+  "dist/record-backup-worker.js",
+  "dist/review-worker.js",
+];
+const CURRENT_PACKED_ASSETS = [
+  "dist/cli.js",
+  "dist/index.js",
+  "dist/background-runtime.js",
+  "dist/folders-place.js",
+  "dist/knowledge-search.js",
+  "skills/mex-statechart/SKILL.md",
+  "skills/mex-statechart/scripts/runtime.mjs",
+  ...CURRENT_PACKED_WORKERS,
+];
 const npmCli = process.env.npm_execpath;
 if (!npmCli) {
   throw new Error("The packed Hub smoke must run through npm so its CLI entry is known.");
@@ -56,6 +76,7 @@ try {
   const packResult = parsePackResult(packOutput);
   const tarball = join(work, basename(packResult.filename));
   verifyPackedSkillTrees(packResult);
+  verifyPackedRetirement(packResult);
   const project = join(work, "project");
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, "package.json"), "{\n  \"private\": true\n}\n");
@@ -95,6 +116,7 @@ try {
     throw new Error("The installed package version did not match the npm pack result.");
   }
   verifyInstalledPackageSkillTrees(installed);
+  verifyInstalledRetirement(installed);
   assert(!existsSync(join(installed, "dist", "hub-legacy")), "The packed package still ships the 0.8 Hub.");
   const declaration = readFileSync(join(installed, "dist", "index.d.ts"), "utf8");
   if (/StatechartArtifact|DiagramRepository|Hub(?:Job|Api|Session|Capabilities|Activity|Wiki)|runHubCommand|TeamRelay|RelayHandoff/.test(declaration)) {
@@ -151,10 +173,49 @@ function parsePackResult(output) {
   return result;
 }
 
-function verifyPackedSkillTrees(packResult) {
-  const packedFiles = new Set(packResult.files.map((file) => file?.path).filter((path) => (
+function packedPaths(packResult) {
+  return new Set(packResult.files.map((file) => file?.path).filter((path) => (
     typeof path === "string"
   )));
+}
+
+function verifyPackedRetirement(packResult) {
+  const packedFiles = packedPaths(packResult);
+  for (const path of packedFiles) {
+    if (path === "templates" || path.startsWith("templates/")) {
+      throw new Error("The npm pack tarball still ships templates/.");
+    }
+    if (RETIRED_SKILLS.some((skill) => path === `skills/${skill}` || path.startsWith(`skills/${skill}/`))) {
+      throw new Error(`The npm pack tarball still ships the retired ${path} skill tree.`);
+    }
+  }
+  for (const path of packedFiles) {
+    if (/(?:^|\/)[^/]*worker[^/]*\.js$/u.test(path) && !CURRENT_PACKED_WORKERS.includes(path)) {
+      throw new Error(`The npm pack tarball still ships retired worker ${path}.`);
+    }
+  }
+  for (const path of CURRENT_PACKED_ASSETS) {
+    if (!packedFiles.has(path)) {
+      throw new Error(`The npm pack tarball omitted current asset ${path}.`);
+    }
+  }
+}
+
+function verifyInstalledRetirement(installed) {
+  assert(!existsSync(join(installed, "templates")), "The installed package still ships templates/.");
+  for (const skill of RETIRED_SKILLS) {
+    assert(!existsSync(join(installed, "skills", skill)), `The installed package still ships the retired ${skill} skill tree.`);
+  }
+  for (const path of CURRENT_PACKED_ASSETS) {
+    const absolute = join(installed, path);
+    assert(existsSync(absolute), `The installed package omitted ${path}.`);
+    const asset = lstatSync(absolute);
+    assert(asset.isFile() && asset.size > 0, `The installed ${path} is not a nonempty regular file.`);
+  }
+}
+
+function verifyPackedSkillTrees(packResult) {
+  const packedFiles = packedPaths(packResult);
   for (const skill of OFFICIAL_SKILLS) {
     const source = join(root, "skills", skill);
     const sourceFiles = collectTreeFiles(source);

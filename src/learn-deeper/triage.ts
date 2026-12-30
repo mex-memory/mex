@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { utcDateTime } from "../offset-datetime.js";
 import { hasSecret } from "../knowledge/gates.js";
 import { trivialDiscussion } from "./harvest/forge.js";
 import type { Candidate } from "./harvest/types.js";
@@ -50,7 +51,7 @@ export const Observation = z.object({
   source: z.object({ id: z.string().max(360), link: z.string().max(2048), hash: Hash,
     node: z.string().regex(/^[A-Za-z0-9_+/=-]{1,200}$/u).optional(), reviewers: z.array(Hash).max(64).optional() }).strict(),
   pull: z.number().int().positive().optional(),
-  at: z.string().datetime(),
+  at: utcDateTime,
   sourceKind: z.enum(sourceKinds),
   writeVerified: z.literal(true).optional(),
   ...observationFields,

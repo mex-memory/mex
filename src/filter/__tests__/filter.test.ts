@@ -13,7 +13,9 @@ import { hash } from "../../judge/evidence.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { REFERENCE_BATCH } from "../../model-runner/budget-prices.js";
 import { serializeEntry, type KnowledgeEntry } from "../../knowledge/entry.js";
+import { producerEntryId } from "../../knowledge/producers.js";
 import { note } from "../../knowledge/store.js";
+import { isUnsupportedInference } from "../../knowledge/unsupported.js";
 import { createFilterKind, readFilterBatch, type FilterDependencies } from "../job.js";
 import { acknowledgeTyped, filterInput, type FilterInput, type FilterParams } from "../input.js";
 import { filterPending, queuePendingFilters } from "../pending.js";
@@ -171,6 +173,81 @@ describe("filter batches and provenance", () => {
     expect(Array.from(value.messages[0]!.text)).toHaveLength(1200);
     expect(value.messages[0]).toMatchObject({ marks: "pasted,scripted", delivered: ["mx_given00"] });
     expect(value.delivered_notes).toEqual([{ id: "mx_given00", text: null }]);
+  });
+  it("withholds unsupported delivered texts, including retired copies, and still advances the cursor", async () => {
+    const template = ".github/pull_request_template.md", generated = "out/api.ts";
+    const followId = producerEntryId("code-facts", `follow\n${template}\nCHANGELOG.md`);
+    const historyId = producerEntryId("code-facts", `generated\nhistory\n${generated}`);
+    const retiredId = producerEntryId("code-facts", `follow\n${template}\nREADME.md`);
+    const changesetId = producerEntryId("code-facts", "follow\nchangeset");
+    const docsId = producerEntryId("code-facts", "follow\nCONTRIBUTING.md\nCHANGELOG.md");
+    const followText = "LEGACY_TEMPLATE_FOLLOW_TEXT update CHANGELOG.md from the pull request template.";
+    const historyText = "LEGACY_HISTORY_PITFALL_TEXT out/api.ts is generated from history.";
+    const retiredText = "LEGACY_RETIRED_FOLLOW_TEXT update README.md from the pull request template.";
+    const changesetText = "Changes under the packages need a changeset.";
+    const docsText = "CONTRIBUTING.md asks for a changelog update.";
+    const personText = "Keep the changelog with every user-facing change.";
+    const notes = join(home, "projects", project, "notes"); mkdirSync(notes, { recursive: true });
+    const writeNote = (entry: KnowledgeEntry) => {
+      const path = join(notes, `${entry.mex.id}.md`), raw = serializeEntry(entry);
+      writeFileSync(path, raw); return { path, raw };
+    };
+    const follow: KnowledgeEntry = { text: followText, mex: { id: followId, kind: "procedure", scope: ["**"], evidence: "mined",
+      source: { type: "docs", ref: template, producer: "code-facts" }, one_line: followText, checks: [], status: "active", created: "2026-06-01",
+      when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }] } };
+    const history: KnowledgeEntry = { text: historyText, mex: { id: historyId, kind: "pitfall", scope: [generated], evidence: "mined",
+      source: { type: "mined", ref: generated, producer: "code-facts" }, one_line: historyText, checks: [], status: "active", created: "2026-06-01" } };
+    const retired: KnowledgeEntry = { text: retiredText, mex: { id: retiredId, kind: "procedure", scope: ["**"], evidence: "mined",
+      source: { type: "docs", ref: template, producer: "code-facts" }, one_line: retiredText, checks: [], status: "retired", created: "2026-06-01",
+      when: [{ type: "file", match: "literal", pattern: "README.md" }],
+      retired: { reason: "Unsupported automatic code-fact (v1).", by: "mex knowledge retire-unsupported.v1", at: "2026-12-30" } } };
+    const changeset: KnowledgeEntry = { text: changesetText, mex: { id: changesetId, kind: "procedure", scope: ["packages/**"], evidence: "mined",
+      source: { type: "config", ref: ".changeset/config.json", producer: "code-facts" }, one_line: changesetText, checks: [], status: "active", created: "2026-06-01",
+      when: [{ type: "file", match: "literal", pattern: ".changeset/*.md" }] } };
+    const docs: KnowledgeEntry = { text: docsText, mex: { id: docsId, kind: "procedure", scope: ["**"], evidence: "docs",
+      source: { type: "docs", ref: "CONTRIBUTING.md", producer: "code-facts" }, one_line: docsText, checks: [], status: "active", created: "2026-06-01",
+      when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }] } };
+    const person: KnowledgeEntry = { text: personText, mex: { id: "mx_keepchangelog1", kind: "rule", scope: ["**"], evidence: "person",
+      source: { type: "person", ref: "mex note 2026-11-16", quote: personText }, one_line: personText, checks: [], status: "active", created: "2026-06-01" } };
+    expect([followId, historyId, retiredId, changesetId, docsId].every(id => /^mx_fact[a-f0-9]{32}$/u.test(id))).toBe(true);
+    expect(isUnsupportedInference(follow)).toBe(true); expect(isUnsupportedInference(history)).toBe(true); expect(isUnsupportedInference(retired)).toBe(true);
+    expect(isUnsupportedInference(changeset)).toBe(false); expect(isUnsupportedInference(docs)).toBe(false); expect(isUnsupportedInference(person)).toBe(false);
+    mkdirSync(join(root, ".mex", "learned"), { recursive: true });
+    const historyPath = join(root, ".mex", "learned", `${historyId}.md`), historyRaw = serializeEntry(history);
+    writeFileSync(historyPath, historyRaw);
+    const stored = [follow, retired, changeset, docs, person].map(writeNote).concat([{ path: historyPath, raw: historyRaw }]);
+    const rowId = add("s", "Tests use vitest because the project chose it.");
+    hooks.prepare("INSERT INTO epochs(session_id,epoch,started_at) VALUES('s',0,?)").run(old);
+    for (const [i, id] of [followId, historyId, retiredId, changesetId, docsId, person.mex.id].entries()) {
+      hooks.prepare("INSERT INTO deliveries(id,session_id,epoch,ts,moment,entry_id,form,tokens,action) VALUES(?,?,0,?,'start',?,'full',20,'given')")
+        .run(`d${i}`, "s", old, id);
+    }
+    const value = filterInput(writer, project, params(), true, now)!;
+    expect(value.delivered_notes).toEqual([
+      { id: changesetId, text: changesetText }, { id: docsId, text: docsText }, { id: followId, text: null },
+      { id: historyId, text: null }, { id: person.mex.id, text: personText }, { id: retiredId, text: null },
+    ].sort((a, b) => a.id.localeCompare(b.id)));
+    const job = await run(queue());
+    expect(calls.length).toBeGreaterThan(0);
+    const jobInput = inputOf(calls[0]!);
+    expect(jobInput.messages.map(message => message.text)).toEqual(["Tests use vitest because the project chose it."]);
+    expect(jobInput.notes.map(note => note.id)).toEqual([person.mex.id]);
+    expect(job.results).toBe(jobInput.messages.length + jobInput.notes.length);
+    expect(job.results).toBe(2);
+    expect(batches()[0].candidates).toHaveLength(2);
+    expect(batches()[0].candidates.map((candidate: { source_id: string }) => candidate.source_id).sort()).toEqual([jobInput.messages[0]!.id, person.mex.id].sort());
+    expect(calls).toHaveLength(1);
+    for (const call of calls) {
+      expect(call.prompt).not.toContain(followText); expect(call.prompt).not.toContain(historyText); expect(call.prompt).not.toContain(retiredText);
+      expect(call.prompt).toContain(changesetText); expect(call.prompt).toContain(docsText); expect(call.prompt).toContain(personText);
+    }
+    const delivered = jobInput.delivered_notes;
+    expect(delivered.map(note => note.id)).toEqual([...new Set(delivered.map(note => note.id))]);
+    expect(delivered).toEqual(value.delivered_notes);
+    expect(delivered.filter(note => [followId, historyId, retiredId].includes(note.id)).every(note => note.text === null)).toBe(true);
+    expect(writer.setting(project, "journal.consumed")).toBe(String(rowId));
+    expect((await run(row(job.id).id)).state).toBe("done");
+    for (const file of stored) expect(readFileSync(file.path, "utf8")).toBe(file.raw);
   });
   it.each(["fabricated quote", "another session's words"])("rejects %s without acknowledging text", async quote => {
     add("s", "actual user words"); add("other", "another session's words");

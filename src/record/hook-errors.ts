@@ -1,18 +1,19 @@
 import { join } from "node:path";
 import { z } from "zod";
 import { readBoundedTextFile } from "../knowledge/files.js";
+import { offsetDateTime } from "../offset-datetime.js";
 
 const kind = z.enum(["panic", "parse", "delivery", "busy"]);
-const timestamp = z.string().datetime({ offset: true }).refine(at => Number.isFinite(Date.parse(at)));
+const timestamp = offsetDateTime.refine(at => Number.isFinite(Date.parse(at)));
 const code = z.string().min(1).max(32);
 const count = z.number().int().nonnegative().safe();
 const hookErrorsFile = z.object({
   version: z.literal(1),
-  counts: z.record(kind, count),
+  counts: z.partialRecord(kind, count),
   codes: z.record(code, count).optional(),
   code_since: z.record(code, timestamp).optional(),
   first: timestamp,
-  last_three: z.record(z.enum(["claude-code", "codex"]), z.record(code, z.array(timestamp).max(3))).optional(),
+  last_three: z.partialRecord(z.enum(["claude-code", "codex"]), z.record(code, z.array(timestamp).max(3))).optional(),
   recent: z.array(z.object({
     at: timestamp,
     agent: z.string(),

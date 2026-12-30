@@ -51,11 +51,23 @@ export function readEntryFile(path: string): string | undefined {
   return readEntry(path)?.content;
 }
 
+function revisionOfBytes(found: { content: string; bytes: Uint8Array }) {
+  return { content: found.content, size: found.bytes.length, revision: createHash("sha256").update(found.bytes).digest("hex") };
+}
+
 /** A revision is tied to the original bytes, including a UTF-8 BOM or CRLF. */
 export function readEntryRevision(path: string, maxBytes = KNOWLEDGE_LIMITS.entryBytes as number) {
   const found = readEntry(path, maxBytes);
-  return found && { content: found.content, size: found.bytes.length, revision: createHash("sha256").update(found.bytes).digest("hex") };
+  return found && revisionOfBytes(found);
 }
+
+/** Publication recovery reads notes while a pending swap is outstanding. */
+export function readStoreRevision(path: string, maxBytes = KNOWLEDGE_LIMITS.entryBytes as number) {
+  const found = readBoundedText(path, maxBytes);
+  return found && revisionOfBytes(found);
+}
+
+const revisionOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 function readEntry(path: string, maxBytes = KNOWLEDGE_LIMITS.entryBytes as number) {
   const check = personalReadGuard(dirname(path));
@@ -92,14 +104,19 @@ function readBoundedText(path: string, maxBytes: number): { content: string; byt
       throw new KnowledgeError("STORE_CHANGED", "A note changed while it was read; retry the command.");
     }
     const exact = bytes.subarray(0, length);
-    try { return { content: new TextDecoder("utf-8", { fatal: true }).decode(exact), bytes: exact }; }
-    catch { throw new KnowledgeError("INVALID_ENTRY", "Entry is not valid UTF-8."); }
+    try {
+      // Keep decoding fatal, and drop only a leading UTF-8 BOM from the text.
+      let content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(exact);
+      if (content.startsWith("\uFEFF")) content = content.slice(1);
+      return { content, bytes: exact };
+    } catch { throw new KnowledgeError("INVALID_ENTRY", "Entry is not valid UTF-8."); }
   } finally { closeSync(fd); }
 }
 /** Publish complete bytes without ever replacing an existing stable entry id. */
 export function createEntryFile(directory: string, id: string, content: string): void {
   personalReadGuard(directory)();
   if (!EntryIdSchema.safeParse(id).success) throw new KnowledgeError("INVALID_ID", "Invalid entry id.");
+  // Content is stored as UTF-8, including a leading BOM when the caller restored one.
   if (Buffer.byteLength(content, "utf8") > KNOWLEDGE_LIMITS.entryBytes) throw new KnowledgeError("ENTRY_TOO_LARGE", "Entry exceeds the file size limit.");
   const temporary = join(directory, `.entry-${randomBytes(12).toString("hex")}.tmp`);
   let fd: number | undefined;
@@ -159,11 +176,15 @@ export function replaceEntryFile(directory: string, id: string, expected: string
     if (currentDirectory.dev !== originalDirectory.dev || currentDirectory.ino !== originalDirectory.ino || realPath(directory) !== absolutePath(directory)) {
       throw new KnowledgeError("STORE_CHANGED", "The entry directory changed; retry the command.");
     }
-    if (expectedRevision !== undefined && readEntryRevision(target)?.revision !== expectedRevision) {
+    const current = readEntryRevision(target);
+    if (expectedRevision !== undefined && current?.revision !== expectedRevision) {
       throw new KnowledgeError("REVISION_CONFLICT", "The entry changed since it was opened.");
     }
-    if (expectedRevision === undefined && readEntryFile(target) !== expected) {
-      throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before editing.");
+    if (expectedRevision === undefined) {
+      const expectedBytes = Buffer.from(expected, "utf8");
+      if (!current || current.size !== expectedBytes.length || current.revision !== revisionOf(expectedBytes)) {
+        throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before editing.");
+      }
     }
     renameSync(temporary, target);
   } finally {

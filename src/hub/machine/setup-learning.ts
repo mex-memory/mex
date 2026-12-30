@@ -4,9 +4,9 @@ import {
 } from "@mex/hub-contracts/machine";
 import { randomBytes } from "node:crypto";
 import { SourceError } from "../../learn-deeper/forge.js";
-import { origin, revision } from "../../learn-deeper/git.js";
+import { checkoutRef, readRemote } from "../../learn-deeper/git.js";
 import { LEARN_KIND, type LearningPlan } from "../../learn-deeper/plan.js";
-import { deepAgentStatus, prepareLearningQuote } from "../../learn-deeper/quote.js";
+import { deepAgentStatus, prepareLearningQuote, STALE_LEARNING } from "../../learn-deeper/quote.js";
 import { dismissLearning, learningDismissed, queueLearning, saveLearningAgent } from "../../learn-deeper/queue.js";
 import { ensureBackground } from "../../record/background.js";
 import { openHooksReadOnly, openRecordReadOnly, type RecordReader, type RecordWriter } from "../../record/index.js";
@@ -42,7 +42,7 @@ function readWriter(writer: RecordWriter): OfferReader {
 }
 
 function staleQuote() {
-  return new HubRequestError(409, "REVISION_CONFLICT", "Deep analysis details changed", "Review the sources and account before starting.");
+  return new HubRequestError(409, "REVISION_CONFLICT", "Deep analysis details changed", STALE_LEARNING);
 }
 
 function planRevision({ harvest, ...plan }: LearningPlan) {
@@ -99,10 +99,13 @@ export class SetupLearning {
           if (status.reason) return { state: "unavailable", reason: status.reason, retry: true };
           const current = await prepareLearningQuote(reader, { root, projectId: repoId, location: this.location, agent, env: this.env, now: this.now });
           if (current.state !== "offered") return current;
-          const { plan, sources } = current;
+          const { plan, sources, consent } = current;
           const quote = {
             revision: randomBytes(32).toString("hex"), agent: status.name,
             privateRepo: plan.visibility === "private", sources,
+            checkout: consent.checkout, head: consent.head, branch: consent.branch, detached: consent.detached,
+            remote: consent.remote, source: consent.source, since: consent.since, until: consent.until,
+            refresh: consent.refresh, partial: consent.partial, limits: consent.limits, cost: consent.cost,
           } satisfies MachineSetupQuote;
           for (const [key, approval] of this.#approvals) if (approval.expires <= this.now()) this.#approvals.delete(key);
           this.#approvals.set(quote.revision, { repoId, session, expires: this.now() + QUOTE_TTL_MS, offerRevision, plan });
@@ -133,8 +136,13 @@ export class SetupLearning {
         const current = await prepareLearningQuote(reader, { root, projectId: repoId, location: this.location, agent: plan.agent as "claude-code" | "codex",
           env: this.env, now: this.now, window: { since: plan.since, until: plan.until } });
         if (current.state !== "offered" || planRevision(current.plan) !== planRevision(plan)) throw staleQuote();
-        const [head, remote] = await Promise.all([revision(root), origin(root)]);
-        if (head !== plan.head || remote?.host !== plan.origin.host || remote.slug !== plan.origin.slug) throw staleQuote();
+        const [checkedOut, remote] = await Promise.all([checkoutRef(root), readRemote(root)]);
+        if (!checkedOut || checkedOut.head !== plan.head || !remote.ok || remote.ambiguous
+          || remote.repo?.host !== plan.origin.host || remote.repo.slug !== plan.origin.slug
+          || (plan.remoteName && remote.name !== plan.remoteName)
+          || (plan.branch && checkedOut.branch !== plan.branch)
+          || (plan.detached && !checkedOut.detached)
+          || current.plan.source.host !== plan.source.host || current.plan.source.slug !== plan.source.slug) throw staleQuote();
       }));
       const writer = await waitForRecordWriter(this.location);
       let step: MachineSetupStep;

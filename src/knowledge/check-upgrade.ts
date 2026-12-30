@@ -9,11 +9,13 @@
  *
  * Personal entries only: team entries live in git, and a rewrite there is a
  * change a person commits. And only entries a person wrote, or older ones no
- * producer owns (0.8 groundings): every other producer wrote its checks
- * through the gate and re-derives them itself (code facts re-count weekly,
- * learn deeper re-checks its sources), so a rewrite here would fight it. A
- * check the graph can't place is left as it is. No model, no network;
- * running it again finds nothing more to do.
+ * producer owns: every other producer wrote its checks through the gate and
+ * re-derives them itself (code facts re-count weekly, learn deeper re-checks
+ * its sources), so a rewrite here would fight it. Converted 0.8 source
+ * documents keep their import-only legacy-grounding checks until a person
+ * reviews them; a graph rebuild must not renew those hashes just because the
+ * node or file still exists. A check the graph can't place is left as it is.
+ * No model, no network; running it again finds nothing more to do.
  */
 import { spawnSync } from "node:child_process";
 import { readdirSync } from "node:fs";
@@ -58,9 +60,17 @@ function definitionsIn(store: GraphStore, file: string): Map<string, number> {
   return counts;
 }
 
+/** Converted 0.8 source documents: original groundings stay unknown until review. */
+function importedSourceDocument(entry: KnowledgeEntry): boolean {
+  return entry.mex.evidence === "docs"
+    && (entry.mex.source.type === "docs" || entry.mex.source.type === "rule-file");
+}
+
 /** The symbol checks one stored check can become, from what the graph holds. */
 function targetsFor(store: GraphStore, entry: KnowledgeEntry, check: EntryCheck): Array<{ file: string; symbol: string }> {
   if (check.kind === "legacy-grounding") {
+    // Node existence is not a review. Imported hashes stay as they were written.
+    if (importedSourceDocument(entry)) return [];
     const node = store.getNodesByIds([check.target.node]).get(check.target.node);
     if (!node || !DEFINITIONS.has(node.kind) || (check.target.file && check.target.file !== node.filePath)) return [];
     // Only a name the file defines once can be found again by name.

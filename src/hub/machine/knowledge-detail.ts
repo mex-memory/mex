@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import type { MachineKnowledgeDetailSchema } from "@mex/hub-contracts/machine";
 import { z } from "zod";
+import { offsetDateTime } from "../../offset-datetime.js";
 import { ENTRY_KINDS, parseEntry, type EntryCheck, type KnowledgeEntry } from "../../knowledge/entry.js";
 import { containedDirectory, readEntryRevision } from "../../knowledge/files.js";
 import { assertNoSecrets, hasSecret, stripHidden } from "../../knowledge/gates.js";
@@ -18,7 +19,7 @@ import { knowledgePageUsage, noUse, useKey } from "./knowledge-usage.js";
 import { boundedSetting, checkCoverage, exactCheck, checkoutCollation, currentKnowledgeVerdict, knowledgeEditedAt, knowledgeStatus, readStore } from "./read.js";
 
 const git = promisify(execFile);
-const dateTime = z.string().datetime({ offset: true });
+const dateTime = offsetDateTime;
 const day = z.string().date();
 export type KnowledgeDetail = z.infer<typeof MachineKnowledgeDetailSchema>;
 export type ItemIdentity = ReturnType<typeof parseKnowledgeKey>;

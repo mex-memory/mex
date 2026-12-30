@@ -5,7 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MachineReviewQueueSchema, type MachineReviewCard } from "@mex/hub-contracts/machine";
 import { getFixture } from "./fixtures";
-import { chooseRepo } from "./frame.test-helper";
+import { accessible, chooseRepo, labelled } from "./frame.test-helper";
 import { MachineHub } from "./MachineHub";
 
 const normal = "Run the type checker before opening a pull request";
@@ -146,11 +146,11 @@ describe("Review fixtures", () => {
 
     await movedTo(migration);
     expect(screen.getByText("Proposal used; 2 notes retired")).toBeVisible();
-    await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
-    expect(await screen.findByRole("region", { name: conflict })).toHaveTextContent("Personal");
-    await user.click(within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: "Items" }));
-    await user.click(await screen.findByRole("link", { name: /Forgotten/ }));
-    const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
+    await user.click(accessible(screen.getByText("Open in Knowledge"), "link", "Open in Knowledge"));
+    expect(await waitFor(() => labelled("region", conflict))).toHaveTextContent("Personal");
+    await user.click(within(labelled("navigation", "Knowledge")).getByRole("link", { name: "Items" }));
+    await user.click(await waitFor(() => accessible(screen.getByText(/Forgotten/, { selector: "a" }), "link", /Forgotten/)));
+    const table = await waitFor(() => labelled("table", "Forgotten or dropped items"));
     expect(table).toHaveTextContent("Start checkout from a saved cart snapshot");
     expect(table).toHaveTextContent("Use the checkout seed when testing the guest cart");
   });
@@ -243,14 +243,14 @@ describe("Review fixtures", () => {
 
   it("links Home's Review count to the matching repo scope", async () => {
     const user = renderAt("/?fixture=home");
-    const all = await screen.findByRole("link", { name: /See all \d+ in Review/ });
+    const all = accessible(await screen.findByText(/See all \d+ in Review/, { selector: "a" }), "link", /See all \d+ in Review/);
     await user.click(all);
     expect(await screen.findByRole("heading", { name: "Review", level: 2 })).toBeVisible();
     expect(window.location.pathname).toBe("/knowledge/review");
 
     await chooseRepo(user, "Storefront");
-    await user.click(screen.getByRole("link", { name: "Home" }));
-    const scoped = await screen.findByRole("link", { name: /See all \d+ in Review/ });
+    await user.click(within(labelled("navigation", "Primary")).getByRole("link", { name: "Home" }));
+    const scoped = accessible(await screen.findByText(/See all \d+ in Review/, { selector: "a" }), "link", /See all \d+ in Review/);
     expect(scoped).toHaveAttribute("href", "/repos/storefront/knowledge/review?fixture=home");
     await user.click(scoped);
     expect(window.location.pathname).toBe("/repos/storefront/knowledge/review");

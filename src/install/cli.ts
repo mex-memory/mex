@@ -1,5 +1,6 @@
 import { additionalUninstallPaths, installAgents, installationChanges, previewRemovableDirectories, uninstallAgents, type InstallResult } from "./index.js";
 import { recordLocation } from "../record/location.js";
+import { assertPurgeLocation } from "./purge-home.js";
 
 function summary(result: InstallResult) {
   return { agents: result.agents, changes: result.changes.map(change => ({ path: change.path, kind: change.kind,
@@ -27,6 +28,7 @@ export async function runInstall(options: { dryRun?: boolean; json?: boolean } =
 }
 
 export async function runUninstall(options: { dryRun?: boolean; json?: boolean; purge?: boolean } = {}): Promise<void> {
+  if (options.purge) assertPurgeLocation();
   const changes = installationChanges();
   const paths = [...new Set([...changes.map(change => change.path), ...additionalUninstallPaths()])];
   const preview = previewRemovableDirectories();

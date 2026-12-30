@@ -3,9 +3,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getFixture } from "./fixtures";
-import { chooseRepo } from "./frame.test-helper";
+import { accessible, chooseRepo, labelled } from "./frame.test-helper";
 import { MachineHub } from "./MachineHub";
 import type { KnowledgeDetail } from "./types";
 
@@ -27,6 +27,11 @@ const row = (claim: string) => list().getByRole("link", { name: new RegExp(`^${c
 const detail = (claim: string) => within(screen.getByRole("region", { name: claim }));
 const card = (name: string) => within(screen.getByRole("region", { name }));
 
+const textLink = (text: string) => accessible(screen.getByText(text), "link", text);
+const rowLink = (claim: string) => accessible(within(labelled("table", "Items")).getByText(claim), "link", new RegExp(`^${claim}`));
+const findHeading = (name: string) => waitFor(() =>
+  within(labelled("region", name)).getByRole("heading", { level: 2, name }));
+
 async function openItem(user: ReturnType<typeof userEvent.setup>, claim: string) {
   await screen.findByRole("table", { name: "Items" });
   await user.click(row(claim));
@@ -34,76 +39,84 @@ async function openItem(user: ReturnType<typeof userEvent.setup>, claim: string)
 }
 
 describe("Knowledge landing", () => {
-  it("opens by kind with the status summary and the three most recently used rules", async () => {
-    renderFixture(landingPath);
-    expect(await screen.findByRole("radio", { name: "By kind" })).toBeChecked();
-    expect(screen.getAllByRole("heading", { level: 2 }).map(({ textContent }) => textContent)).toEqual([
-      "Rules", "Decisions", "Recipes", "Pitfalls", "Procedures", "Facts", "Hints from your agent",
-    ]);
-    expect(card("Knowledge status totals").getByText("40")).toBeVisible();
-    expect(card("Rules").getByRole("img", { name: "12 up to date, 2 code changed, 2 not checked" })).toBeVisible();
-    expect(card("Rules").getByRole("list")).toBeVisible();
-    const links = within(card("Rules").getByRole("list")).getAllByRole("link");
-    expect(links).toHaveLength(3);
-    expect(links[0]).toHaveAccessibleName(personal + " Storefront");
-    expect(links[1]).toHaveAccessibleName("Use the shared spacing scale in new components Design kit");
-    expect(links[2]).toHaveAccessibleName(/^Check links when moving a page Docs/);
-    expect(card("Hints from your agent").queryByText(/six months/)).toBeNull();
-    expect(screen.queryByRole("table", { name: "Items" })).toBeNull();
-    expect(screen.queryByRole("combobox", { name: "Kind" })).toBeNull();
-  });
+  describe("default view", () => {
+    let user: ReturnType<typeof userEvent.setup>;
+    let totals: HTMLElement;
 
-  it("sees all rules in a filtered list and returns to the landing", async () => {
-    const user = renderFixture(landingPath);
-    await screen.findByRole("heading", { name: "Rules" });
-    await user.click(card("Rules").getByRole("link", { name: "See all 16 in Rules" }));
-    expect(params().get("kind")).toBe("rule");
-    expect(list().getAllByRole("link")).toHaveLength(16);
-    expect(row(personal)).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Rules", level: 2 })).toBeVisible();
+    beforeEach(async () => {
+      user = renderFixture(landingPath);
+      totals = await waitFor(() => labelled("region", "Knowledge status totals"));
+    });
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Who" }), "team");
-    await user.click(screen.getByRole("link", { name: "All kinds and areas" }));
-    expect(window.location.pathname + window.location.search).toBe(landingPath);
-    expect(screen.getByRole("radio", { name: "By kind" })).toBeChecked();
-  });
+    it("opens by kind with the status summary and the three most recently used rules", async () => {
+      expect(await screen.findByRole("radio", { name: "By kind" })).toBeChecked();
+      expect(screen.getAllByRole("heading", { level: 2 }).map(({ textContent }) => textContent)).toEqual([
+        "Rules", "Decisions", "Recipes", "Pitfalls", "Procedures", "Facts", "Hints from your agent",
+      ]);
+      expect(within(totals).getByText("40")).toBeVisible();
+      expect(card("Rules").getByRole("img", { name: "12 up to date, 2 code changed, 2 not checked" })).toBeVisible();
+      expect(card("Rules").getByRole("list")).toBeVisible();
+      const links = within(card("Rules").getByRole("list")).getAllByRole("link");
+      expect(links).toHaveLength(3);
+      expect(links[0]).toHaveAccessibleName(personal + " Storefront");
+      expect(links[1]).toHaveAccessibleName("Use the shared spacing scale in new components Design kit");
+      expect(links[2]).toHaveAccessibleName(/^Check links when moving a page Docs/);
+      expect(card("Hints from your agent").queryByText(/six months/)).toBeNull();
+      expect(screen.queryByRole("table", { name: "Items" })).toBeNull();
+      expect(screen.queryByRole("combobox", { name: "Kind" })).toBeNull();
+    });
 
-  it("opens the full list and selects a note directly from a kind card", async () => {
-    const user = renderFixture(landingPath);
-    await user.click(await screen.findByRole("link", { name: "View all items" }));
-    expect(params().get("view")).toBe("list");
-    expect(screen.getByText("Showing 20 of 40")).toBeVisible();
-    await user.click(screen.getByRole("link", { name: "All kinds and areas" }));
+    it("sees all rules in a filtered list and returns to the landing", async () => {
+      await screen.findByRole("heading", { name: "Rules" });
+      await user.click(card("Rules").getByRole("link", { name: "See all 16 in Rules" }));
+      expect(params().get("kind")).toBe("rule");
+      expect(list().getAllByRole("link")).toHaveLength(16);
+      expect(row(personal)).toBeVisible();
+      expect(screen.getByRole("heading", { name: "Rules", level: 2 })).toBeVisible();
 
-    await user.click(card("Rules").getByRole("link", { name: personal + " Storefront" }));
-    expect(await screen.findByRole("heading", { level: 2, name: personal })).toHaveFocus();
-    expect(detail(personal).getByRole("list", { name: "Item details" })).toHaveTextContent("Storefront");
-    expect(params().get("kind")).toBe("rule");
-    expect(row(personal)).toHaveAttribute("aria-current", "page");
-    await user.click(screen.getByRole("link", { name: "Close item" }));
-    expect(row(personal)).toHaveFocus();
-  });
+      await user.selectOptions(screen.getByRole("combobox", { name: "Who" }), "team");
+      await user.click(screen.getByRole("link", { name: "All kinds and areas" }));
+      expect(window.location.pathname + window.location.search).toBe(landingPath);
+      expect(screen.getByRole("radio", { name: "By kind" })).toBeChecked();
+    });
 
-  it("groups multi-pattern notes under each area and filters to the area and repo", async () => {
-    const user = renderFixture(landingPath);
-    const group = within(await screen.findByRole("radiogroup", { name: "Group knowledge by" }));
-    await user.click(group.getByText("By area"));
-    expect(params().get("view")).toBe("area");
-    expect(group.getByRole("radio", { name: "By area" })).toBeChecked();
-    expect(screen.getAllByRole("heading", { level: 2 }).slice(0, 4).map(({ textContent }) => textContent)).toEqual([
-      "Whole repo", "Storefront · apps/api", "Design kit · packages/ui", "Storefront · apps/web",
-    ]);
-    expect(card("Storefront · apps/api").getByRole("link", { name: team + " Rule" })).toBeVisible();
-    expect(card("Storefront · packages/money").getByRole("link", { name: team + " Rule" })).toBeVisible();
-    expect(screen.getByText(/Most items apply to the whole repo/)).toBeVisible();
+    it("opens the full list and selects a note directly from a kind card", async () => {
+      await user.click(within(totals).getByRole("link", { name: "View all items" }));
+      expect(params().get("view")).toBe("list");
+      expect(screen.getByText("Showing 20 of 40")).toBeVisible();
+      await user.click(textLink("All kinds and areas"));
 
-    await user.click(card("Storefront · apps/api").getByRole("link", { name: /^See all / }));
-    expect(params().get("area")).toBe("apps/api/**");
-    expect(params().get("repo")).toBe("storefront");
-    expect(screen.getByRole("combobox", { name: "Area" })).toHaveValue("apps/api/**");
-    expect(list().getAllByRole("link")).toHaveLength(4);
-    expect(row(team)).toBeVisible();
-    expect(list().queryByRole("link", { name: new RegExp(`^${changedCart}`) })).toBeNull();
+      await user.click(within(labelled("region", "Rules")).getByRole("link", { name: personal + " Storefront" }));
+      expect(await findHeading(personal)).toHaveFocus();
+      const panel = within(labelled("region", personal));
+      expect(panel.getByRole("list", { name: "Item details" })).toHaveTextContent("Storefront");
+      expect(params().get("kind")).toBe("rule");
+      const link = rowLink(personal);
+      expect(link).toHaveAttribute("aria-current", "page");
+      await user.click(panel.getByRole("link", { name: "Close item" }));
+      expect(link).toHaveFocus();
+    });
+
+    it("groups multi-pattern notes under each area and filters to the area and repo", async () => {
+      const group = within(await screen.findByRole("radiogroup", { name: "Group knowledge by" }));
+      await user.click(group.getByText("By area"));
+      expect(params().get("view")).toBe("area");
+      expect(group.getByRole("radio", { name: "By area" })).toBeChecked();
+      expect(screen.getAllByRole("heading", { level: 2 }).slice(0, 4).map(({ textContent }) => textContent)).toEqual([
+        "Whole repo", "Storefront · apps/api", "Design kit · packages/ui", "Storefront · apps/web",
+      ]);
+      expect(card("Storefront · apps/api").getByRole("link", { name: team + " Rule" })).toBeVisible();
+      expect(card("Storefront · packages/money").getByRole("link", { name: team + " Rule" })).toBeVisible();
+      expect(screen.getByText(/Most items apply to the whole repo/)).toBeVisible();
+
+      await user.click(card("Storefront · apps/api").getByRole("link", { name: /^See all / }));
+      expect(params().get("area")).toBe("apps/api/**");
+      expect(params().get("repo")).toBe("storefront");
+      expect(screen.getByRole("combobox", { name: "Area" })).toHaveValue("apps/api/**");
+      expect(list().getAllByRole("link")).toHaveLength(4);
+      expect(row(team)).toBeVisible();
+      expect(list().queryByRole("link", { name: new RegExp(`^${changedCart}`) })).toBeNull();
+    });
   });
 
   it("keeps the area view in a repo and matches an exact path", async () => {
@@ -222,17 +235,17 @@ describe("Knowledge fixtures", () => {
   it("appends the next fixture page and lets a keyboard user open and close a row from it", async () => {
     const user = renderFixture();
     expect(await screen.findByText("Showing 20 of 40")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Load more" }));
+    await user.click(within(labelled("region", "Knowledge items")).getByRole("button", { name: "Load more" }));
     expect(screen.getByText("Showing 40 of 40")).toBeVisible();
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
-    const link = row("Check the generated navigation in a local preview");
+    const link = rowLink("Check the generated navigation in a local preview");
     link.focus();
     await user.keyboard("{Enter}");
-    const heading = await screen.findByRole("heading", { level: 2, name: "Check the generated navigation in a local preview" });
+    const heading = await findHeading("Check the generated navigation in a local preview");
     expect(heading).toHaveFocus();
     expect(link).toHaveAttribute("aria-current", "page");
     expect(decodeURIComponent(window.location.pathname)).toBe("/knowledge/items/docs-site:hint:mx_previewhint");
-    await user.click(screen.getByRole("link", { name: "Close item" }));
+    await user.click(labelled("link", "Close item"));
     expect(link).toHaveFocus();
   });
 

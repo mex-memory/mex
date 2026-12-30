@@ -1,5 +1,6 @@
 import type { MachineUninstallResult } from "@mex/hub-contracts/machine";
-import { uninstallAgents } from "../../install/index.js";
+import { assertCompatibleInstallData, uninstallAgents } from "../../install/index.js";
+import { assertPurgeLocation } from "../../install/purge-home.js";
 import { requestJob } from "../../record/jobs.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { waitForRecordWriter } from "../../record/writer-wait.js";
@@ -56,6 +57,8 @@ export async function runBrowserUninstall(location: LocationOptions, options: Br
   if (options.purge && options.typed?.trim().toLowerCase() !== "delete") {
     throw new HubRequestError(400, "INVALID_VALUE", "Type delete to confirm", "Deleting all mex data can’t be undone, so type the word delete first.");
   }
+  if (options.purge) assertPurgeLocation(location);
+  assertCompatibleInstallData(location);
   const sleep = options.sleep ?? ((ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms)));
   const record = recordLocation({ ...location, create: false });
   const data = await retainedData(record, new AbortController().signal);

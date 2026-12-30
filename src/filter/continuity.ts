@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { offsetDateTime } from "../offset-datetime.js";
 import type { RecordReader, RecordWriter } from "../record/index.js";
 import { shortHash } from "../record/project.js";
 import { assertNoSecrets, stripHidden } from "../knowledge/gates.js";
@@ -8,7 +9,7 @@ import type { FilterCandidate } from "./job.js";
 import { filterSession, timestampNs } from "./input.js";
 
 export const CONTINUITY_TTL = 14 * 86400000;
-const Item = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/u), session: z.string().min(1).max(512), at: z.string().datetime({ offset: true }),
+const Item = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/u), session: z.string().min(1).max(512), at: offsetDateTime,
   head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u), text: z.string().min(1).max(240) }).strict();
 export const ContinuityItems = z.object({ version: z.literal(1), checkout: z.string().max(4096), branch: z.string().min(1).max(1024), items: z.array(Item).max(3) }).strict();
 export const continuityKey = (checkout: string, branch: string) => `learning.continuity.${shortHash(checkout + "\0" + branch)}`;

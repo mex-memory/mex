@@ -15,7 +15,7 @@ import { noteProbe } from "./what.js";
 const ReasonKind = z.enum(["contradicted", "rejected-by-ci", "not-applicable", "other"]);
 const StoredReasonKind = z.enum([...ReasonKind.options, "outdated", "wrong-scope", "noisy"]);
 const Report = z.object({ version: z.literal(1), type: z.literal("agent-report"), reason: z.string().min(1).max(400), kind: ReasonKind,
-  entry_hash: z.string().regex(/^sha256:[a-f0-9]{64}$/u), invocation: z.string().uuid(), file: z.string().max(360).optional() }).strict();
+  entry_hash: z.string().regex(/^sha256:[a-f0-9]{64}$/u), invocation: z.string().guid(), file: z.string().max(360).optional() }).strict();
 type Reason = Pick<z.infer<typeof Report>, "kind" | "reason" | "file">;
 const StoredReport = Report.extend({ kind: StoredReasonKind });
 type StoredReason = Pick<z.infer<typeof StoredReport>, "kind" | "reason" | "file">;

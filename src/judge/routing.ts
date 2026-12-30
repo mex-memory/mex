@@ -1,6 +1,7 @@
 import { dirname, join } from "node:path";
 import { runGit } from "../git-run.js";
 import { z } from "zod";
+import { utcDateTime } from "../offset-datetime.js";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { EntryIdSchema, KnowledgeError, isLearnedEntry, serializeEntry, parseEntry, type EntryCheck, type KnowledgeEntry } from "../knowledge/entry.js";
 import { stageReview, reviewQuiet } from "../review/state.js";
@@ -33,7 +34,7 @@ const FixSchema = z.object({
   renew: z.array(z.number().int().min(0).max(31)).max(32).optional(),
   relink: z.literal(true).optional(),
   state: z.enum(["pending", "preview", "applied", "review", "discarded"]),
-  previewAt: z.string().datetime().optional(), previewRevision: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+  previewAt: utcDateTime.optional(), previewRevision: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
 }).strict().refine(fix => fix.item.id === fix.judgement.id && hash(fix.before) === fix.judgement.entry_hash, "Fix identity changed");
 type Fix = z.infer<typeof FixSchema>;
 const keyFor = (result: Judgement) => `judge.fix.${shortHash(`${result.checkout}\0${result.id}\0${result.inputs_hash}`)}`;

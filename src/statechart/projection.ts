@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { z } from "zod";
 import type { StatechartArtifact } from "@mex/hub-contracts/statechart";
-const ProjectionSchema = z.object({ states: z.array(z.object({ state: z.string(), values: z.record(z.union([z.string(), z.number(), z.boolean()])) }).strict()).min(1).max(100_000), actions: z.record(z.union([z.string(), z.array(z.string()).min(1).max(200)])).refine(v => Object.keys(v).length <= 200) }).strict();
+const ProjectionSchema = z.object({ states: z.array(z.object({ state: z.string(), values: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])) }).strict()).min(1).max(100_000), actions: z.record(z.string(), z.union([z.string(), z.array(z.string()).min(1).max(200)])).refine(v => Object.keys(v).length <= 200) }).strict();
 type Vars = Record<string, unknown>;
 type RawTrace = { invariant: string; steps: { action: string | null; vars: Vars }[] };
 interface ParsedGraph { nodes: Map<string, { id: string; vars: Vars; init: boolean }>; edges: { from: string; to: string; action: string }[]; loops: { from: string; to: string; action: string }[] }

@@ -176,6 +176,12 @@ describe("the first screen", () => {
 
   it("formats measured time", () => {
     expect(formatSeconds(80)).toBe("0.1 s");
+    expect(formatSeconds(9_940)).toBe("9.9 s");
+    expect(formatSeconds(9_990)).toBe("10.0 s");
+    expect(formatSeconds(9_999)).toBe("10.0 s");
+    expect(formatSeconds(10_000)).toBe("10 s");
+    expect(formatSeconds(10_400)).toBe("10 s");
+    expect(formatSeconds(10_500)).toBe("11 s");
     expect(formatSeconds(12_600)).toBe("13 s");
     expect(wrap("short", undefined, 2)).toEqual(["short"]);
   });

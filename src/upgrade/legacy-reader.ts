@@ -12,6 +12,7 @@ import YAML from "yaml";
 import { lstatSync } from "node:fs";
 import { join } from "node:path";
 import { matchesAnyGlob } from "../wiki/index/discover.js";
+import { isTeamOwnedReadOnlyPath } from "../wiki/model/team-owned-paths.js";
 import { LegacyFiles, LegacyReadError, LEGACY_LIMITS, type LegacySource } from "./legacy-files.js";
 
 export interface LegacyDiagnostic {
@@ -49,11 +50,24 @@ export interface LegacySnapshot {
   diagnostics: LegacyDiagnostic[];
 }
 
-const RESERVED = new Set(["team", "workstreams", "inbox", "relays", "playbooks"]);
 const SKIP = new Set(["local", "eval-results", "diagrams", "learned", "node_modules", ".git"]);
 const ROOT_INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md"];
 /** The mark MEX 0.9 puts in every file it writes from its entries (knowledge/rule-files.ts). */
 const GENERATED_MARK = "<!-- mex:generated";
+
+/** First-component skip, ignoring case so `.mex/Local` stays unread. */
+function skipScaffoldRoot(name: string): boolean {
+  return SKIP.has(name.toLowerCase());
+}
+
+/**
+ * Team-owned roots, including mixed-case spellings. Directory entries need the
+ * trailing slash because the shared classifier matches `team/` prefixes.
+ * Stored paths keep the original listing bytes.
+ */
+function reservedScaffoldPath(path: string): boolean {
+  return isTeamOwnedReadOnlyPath(path) || isTeamOwnedReadOnlyPath(`${path}/`);
+}
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -162,13 +176,13 @@ export function readLegacyScaffold(projectRoot: string, options: LegacyReadOptio
       for (const entry of entries ?? []) {
         const path = entry.path.slice(".mex/".length);
         const parts = path.split("/");
-        if (SKIP.has(parts[0]) || parts.includes("node_modules") || parts.includes(".git") || parts.includes(".mex")) continue;
+        if (skipScaffoldRoot(parts[0]) || parts.includes("node_modules") || parts.includes(".git") || parts.includes(".mex")) continue;
         if (options.ignored?.(entry.path)) continue;
         // A nested repository or worktree (its own .git) holds another
         // checkout's scaffold, never this one's.
         if (entry.directory && lstatSync(join(files.root, ...entry.path.split("/"), ".git"), { throwIfNoEntry: false })) continue;
         if (entry.unsafe) { report("LEGACY_UNSAFE_PATH", entry.path); continue; }
-        const retained = RESERVED.has(parts[0]) || path.startsWith("events/activity/");
+        const retained = reservedScaffoldPath(path);
         const excluded = !retained && exclude.some(pattern => matchesAnyGlob(path, [pattern])
           || (entry.directory && pattern.endsWith("/**") && matchesAnyGlob(path, [pattern.slice(0, -3)])));
         if (excluded) { snapshot.excluded.push(entry.path); continue; }

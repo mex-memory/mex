@@ -357,7 +357,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     try { writer.close(); } catch { /* closing */ }
     // An uninstall with "delete all data" from a page this process served: delete it now the record is closed.
     if (uninstalled) {
-      try { if ((await import("../install/purge-home.js")).purgeIfAsked({ home: recordHome, directory })) return "home-missing"; }
+      try { if (await (await import("../install/purge-home.js")).purgeIfAsked({ home: recordHome, directory })) return "home-missing"; }
       catch (error) { log(`purge: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`); }
     }
     return reason;

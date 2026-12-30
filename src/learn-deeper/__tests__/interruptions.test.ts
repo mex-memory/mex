@@ -295,7 +295,8 @@ it("resumes a crashed code fill from its last committed group", async () => {
     const candidates = rawRows(writer, job).filter(row => String(row.key).startsWith(prefix + "cand."))
       .flatMap(row => JSON.parse(String(row.value)) as harvest.Candidate[]);
     expect(candidates.filter(candidate => candidate.weights.familiar)).toHaveLength(2);
-    expect(fetches).toEqual([]);
+    // Resume revalidates repository visibility even when stored review work is reused; this is the metadata read, not a review body, search or comment fetch.
+    expect(fetches).toEqual(["/repos/example/memory"]);
     expect(model).not.toHaveBeenCalled();
   } finally { writer.close(); }
 }, 60_000);

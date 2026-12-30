@@ -104,6 +104,17 @@ describe("finding gaps", () => {
     expect(findGaps({ root, facts: facts({ generated: [{ path: "x.ts", signal: "history" }], hand_edited: [{ path: "x.ts", commits: 3 }] }) })).toEqual([]);
   });
 
+  it("asks nothing about hand edits when the cached generated list is malformed or uses a future signal", () => {
+    const edited = { hand_edited: [{ path: "src/gen.ts", commits: 3 }] };
+    expect(findGaps({ root, facts: { ...facts(edited), generated: null as never } })).toEqual([]);
+    expect(findGaps({ root, facts: { ...facts(edited), generated: [{ path: "src/gen.ts" }] as never } })).toEqual([]);
+    expect(findGaps({ root, facts: { ...facts(edited), generated: [{ path: "", signal: "marker" }] } })).toEqual([]);
+    expect(findGaps({ root, facts: { ...facts(edited), generated: [{ path: "src/gen.ts", signal: "codegen" as never }] } })).toEqual([]);
+    const kept = findGaps({ root, facts: facts({ generated: [{ path: "src/gen.ts", signal: "marker" }], ...edited }) });
+    expect(kept.map(gap => gap.type)).toEqual(["hand-edited"]);
+    expect(kept[0]!.evidencePaths).toEqual(["src/gen.ts"]);
+  });
+
   it("asks at most five, rule lines first", () => {
     const many = facts({ generated: Array.from({ length: 8 }, (_, i) => ({ path: `g${i}.ts`, signal: "marker" as const })), hand_edited: Array.from({ length: 8 }, (_, i) => ({ path: `g${i}.ts`, commits: 2 })) });
     const gaps = findGaps({ root, facts: many, scan: conflictScan("`pnpm test`", "`npm test`") });
