@@ -36,8 +36,10 @@ afterAll(() => rmSync(template, { recursive: true, force: true }));
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mex-handoff-")); repo = join(root, "Repo"); home = join(root, "user", ".mex");
   cpSync(template, repo, { recursive: true }); mkdirSync(home, { recursive: true });
+  // runHandoff takes no home; MEX_HOME is the base above .mex, so this resolves to `home`.
+  vi.stubEnv("MEX_HOME", join(root, "user"));
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 
 /** A handoff in the v1 shape `mex handoff` has always written. */
 function v1(branch = BRANCH, note = "start with the tax rounding"): string {
