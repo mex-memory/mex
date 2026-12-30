@@ -1,5 +1,5 @@
 import { gitDiscoveryCeilingReached } from "./repository-discovery.js";
-import { existsSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, writeFileSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { resolve, dirname, isAbsolute, basename } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { MexConfig, AiTool, StalenessThresholds, WatchConfig, HeartbeatConfig, ScaffoldIdentity, WikiConfig, WikiSynthesisConfig } from "./types.js";
@@ -350,23 +350,65 @@ function loadPersistedConfig(scaffoldRoot: string): MexPersistedConfig | null {
   }
 }
 
+function isMissingFile(error: unknown): boolean {
+  return (error as NodeJS.ErrnoException | null | undefined)?.code === "ENOENT";
+}
+
+function refuseConfigMerge(configPath: string, reason: string, cause?: unknown): Error {
+  return new Error(`Refusing to overwrite ${configPath}: ${reason}.`, { cause });
+}
+
+/**
+ * Read the config object a merge starts from. Only a genuinely absent
+ * config.json (ENOENT) starts empty. An unreadable file, invalid UTF-8,
+ * malformed JSON, or a non-object value throws so its bytes are kept.
+ */
+function readConfigForMerge(configPath: string): Record<string, unknown> {
+  let bytes: Buffer;
+  try {
+    bytes = readFileSync(configPath);
+  } catch (error) {
+    if (!isMissingFile(error)) throw refuseConfigMerge(configPath, "it cannot be read", error);
+    // A dangling symlink also reads as ENOENT, although the entry exists.
+    try {
+      lstatSync(configPath);
+    } catch (statError) {
+      if (isMissingFile(statError)) return {};
+      throw refuseConfigMerge(configPath, "it cannot be read", statError);
+    }
+    throw refuseConfigMerge(configPath, "it cannot be read", error);
+  }
+
+  let raw: unknown;
+  try {
+    // Keep a leading BOM so this rejects the same input loadPersistedConfig ignores.
+    raw = JSON.parse(new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes));
+  } catch (error) {
+    throw refuseConfigMerge(configPath, "it is not valid UTF-8 JSON", error);
+  }
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw refuseConfigMerge(configPath, "it does not contain a JSON object");
+  }
+  return raw as Record<string, unknown>;
+}
+
 /**
  * Read config.json, shallow-merge `patch` into it, and write it back. Preserves
  * any keys not named in the patch, so identity writes never clobber unrelated
- * keys already stored in config.json.
+ * keys already stored in config.json. Throws without writing when an existing
+ * config.json cannot be read as a JSON object. `resolvePatch` may replace the
+ * patch based on that same read, or return null to skip the write.
  */
-function mergeIntoConfig(scaffoldRoot: string, patch: Record<string, unknown>): void {
+function mergeIntoConfig(
+  scaffoldRoot: string,
+  patch: Record<string, unknown>,
+  resolvePatch?: (existing: Record<string, unknown>) => Record<string, unknown> | null,
+): void {
   const configPath = resolve(scaffoldRoot, CONFIG_FILE);
-  let existing: Record<string, unknown> = {};
-  if (existsSync(configPath)) {
-    try {
-      const raw = JSON.parse(readFileSync(configPath, "utf-8"));
-      if (typeof raw === "object" && raw !== null && !Array.isArray(raw)) {
-        existing = raw as Record<string, unknown>;
-      }
-    } catch { /* start fresh */ }
-  }
-  Object.assign(existing, patch);
+  const existing = readConfigForMerge(configPath);
+  const changes = resolvePatch ? resolvePatch(existing) : patch;
+  if (!changes) return;
+  Object.assign(existing, changes);
   const configDirectory = dirname(configPath);
   mkdirSync(configDirectory, { recursive: true });
   const stagedPath = resolve(configDirectory, `.config.json.mex-stage-${randomUUID()}`);
@@ -387,6 +429,20 @@ export function saveScaffoldIdentity(scaffoldRoot: string, identity: ScaffoldIde
   });
 }
 
+function completeScaffoldIdentity(existing: ScaffoldIdentity | undefined, projectRoot: string): ScaffoldIdentity {
+  // A complete identity needs both an id and a name. If a prior write or a
+  // hand-edited config left scaffold_name empty, keep the existing id and
+  // backfill only the missing name — never regenerate the id.
+  if (existing && existing.scaffold_name) return existing;
+
+  return {
+    scaffold_id: existing?.scaffold_id ?? randomUUID(),
+    scaffold_name: basename(projectRoot),
+    origin: existing?.origin ?? null,
+    upstream: existing?.upstream ?? null,
+  };
+}
+
 /**
  * Return the scaffold's identity, minting and persisting one if it does not yet
  * exist. Reads config.json fresh so it is idempotent regardless of what the
@@ -394,23 +450,26 @@ export function saveScaffoldIdentity(scaffoldRoot: string, identity: ScaffoldIde
  *
  * The persist is best-effort: a write failure (read-only FS, perms) is
  * swallowed and the in-memory identity is returned, so this can never break or
- * change the exit code of a command.
+ * change the exit code of a command. When config.json cannot be read as a JSON
+ * object, an in-memory identity is returned and nothing is saved.
  */
 export function ensureScaffoldIdentity(scaffoldRoot: string, projectRoot: string): ScaffoldIdentity {
-  const existing = loadScaffoldIdentity(loadPersistedConfig(scaffoldRoot));
-  // A complete identity needs both an id and a name. If a prior write or a
-  // hand-edited config left scaffold_name empty, keep the existing id and
-  // backfill only the missing name — never regenerate the id.
+  let existing: ScaffoldIdentity | undefined;
+  try {
+    existing = loadScaffoldIdentity(readConfigForMerge(resolve(scaffoldRoot, CONFIG_FILE)));
+  } catch {
+    return completeScaffoldIdentity(undefined, projectRoot);
+  }
   if (existing && existing.scaffold_name) return existing;
 
-  const identity: ScaffoldIdentity = {
-    scaffold_id: existing?.scaffold_id ?? randomUUID(),
-    scaffold_name: basename(projectRoot),
-    origin: existing?.origin ?? null,
-    upstream: existing?.upstream ?? null,
-  };
+  let identity = completeScaffoldIdentity(existing, projectRoot);
   try {
-    saveScaffoldIdentity(scaffoldRoot, identity);
+    mergeIntoConfig(scaffoldRoot, { ...identity }, (current) => {
+      // Keep any identity another writer saved since the first read.
+      const latest = loadScaffoldIdentity(current);
+      if (latest) identity = completeScaffoldIdentity(latest, projectRoot);
+      return latest && latest.scaffold_name ? null : { ...identity };
+    });
   } catch { /* best-effort: never break a command on a telemetry-id write */ }
   return identity;
 }

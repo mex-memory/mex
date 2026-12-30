@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import {
   existsSync,
   lstatSync,
@@ -12,7 +12,24 @@ import {
 } from "node:fs";
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
-import { findConfig, ensureScaffoldIdentity, getScaffoldIdentity } from "../src/config.js";
+import { findConfig, ensureScaffoldIdentity, getScaffoldIdentity, saveScaffoldIdentity } from "../src/config.js";
+
+// Simulates a read failure on an otherwise replaceable config.json. Inactive unless a test sets it.
+// With `once` set, only the next read fails.
+const readFailure = vi.hoisted(() => ({ path: "", code: "", once: false }));
+vi.mock("node:fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("node:fs")>();
+  return {
+    ...actual,
+    readFileSync: ((path: Parameters<typeof actual.readFileSync>[0], opts?: Parameters<typeof actual.readFileSync>[1]) => {
+      if (readFailure.path && String(path) === readFailure.path) {
+        if (readFailure.once) readFailure.path = "";
+        throw Object.assign(new Error(`${readFailure.code}: simulated read failure`), { code: readFailure.code });
+      }
+      return actual.readFileSync(path, opts as never);
+    }) as typeof actual.readFileSync,
+  };
+});
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -23,6 +40,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  readFailure.path = "";
+  readFailure.code = "";
+  readFailure.once = false;
   rmSync(tmpDir, { recursive: true, force: true });
 });
 
@@ -395,5 +415,139 @@ describe("identity writes — atomic config publish", () => {
     expect(raw.aiTools).toEqual(["claude"]);
     expect(raw.scaffold_id).toBe(id.scaffold_id);
     expect(readdirSync(mexPath).filter((name) => name.includes("mex-stage"))).toEqual([]);
+  });
+});
+
+describe("identity writes — existing config is never clobbered", () => {
+  const identity = { scaffold_id: "saved-id", scaffold_name: "demo", origin: null, upstream: null };
+  let mexPath: string;
+  let configPath: string;
+
+  beforeEach(() => {
+    mexPath = join(tmpDir, ".mex");
+    mkdirSync(mexPath);
+    configPath = join(mexPath, "config.json");
+  });
+
+  const withInvalidUtf8 = (prefix: string) =>
+    Buffer.concat([Buffer.from(prefix), Buffer.from([0xff, 0xfe]), Buffer.from('"}\n')]);
+
+  const refused: Array<[string, Buffer]> = [
+    ["malformed JSON", Buffer.from('{ "aiTools": ["claude"],\r\n')],
+    ["trailing content", Buffer.from('{"aiTools":["claude"]}\ntrailing')],
+    ["an empty file", Buffer.alloc(0)],
+    ["whitespace only", Buffer.from(" \n")],
+    ["a UTF-8 BOM", Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from('{"scaffold_id":"keep-this-id"}')])],
+    ["invalid UTF-8 inside a JSON string", withInvalidUtf8('{"note":"')],
+    ["invalid UTF-8 beside a partial identity", withInvalidUtf8('{"scaffold_id":"keep-this-id","note":"')],
+    ["a JSON array", Buffer.from('["claude"]\n')],
+    ["JSON null", Buffer.from("null\n")],
+    ["a JSON string", Buffer.from('"claude"\n')],
+    ["a JSON number", Buffer.from("42\n")],
+    ["a JSON boolean", Buffer.from("false\n")],
+  ];
+
+  it.each(refused)("refuses to merge into %s and keeps its bytes", (_label, bytes) => {
+    writeFileSync(configPath, bytes);
+
+    expect(() => saveScaffoldIdentity(mexPath, identity)).toThrow("Refusing to overwrite");
+    expect(readFileSync(configPath)).toEqual(bytes);
+
+    const id = ensureScaffoldIdentity(mexPath, tmpDir);
+    expect(id.scaffold_id).not.toBe("");
+    expect(id.scaffold_name).toBe(basename(tmpDir));
+    expect(readFileSync(configPath)).toEqual(bytes);
+    expect(readdirSync(mexPath)).toEqual(["config.json"]);
+  });
+
+  it.each(["EACCES", "EPERM", "EIO", "EBUSY", "ENOTDIR"])("refuses to merge when reading fails with %s", (code) => {
+    const bytes = Buffer.from('{"aiTools":["claude"]}\n');
+    writeFileSync(configPath, bytes);
+
+    readFailure.path = configPath;
+    readFailure.code = code;
+    expect(() => saveScaffoldIdentity(mexPath, identity)).toThrow("it cannot be read");
+    expect(ensureScaffoldIdentity(mexPath, tmpDir).scaffold_id).toMatch(UUID_V4);
+    readFailure.path = "";
+
+    expect(readFileSync(configPath)).toEqual(bytes);
+    expect(readdirSync(mexPath)).toEqual(["config.json"]);
+  });
+
+  it("keeps a saved identity when only the first read fails with EIO", () => {
+    const saved = { ...identity, origin: "https://example.com/origin.git", upstream: "https://example.com/upstream.git" };
+    const bytes = Buffer.from(JSON.stringify({ aiTools: ["claude"], ...saved }) + "\n");
+    writeFileSync(configPath, bytes);
+
+    readFailure.path = configPath;
+    readFailure.code = "EIO";
+    readFailure.once = true;
+    expect(ensureScaffoldIdentity(mexPath, tmpDir).scaffold_id).toMatch(UUID_V4);
+    expect(readFailure.path).toBe(""); // the one-off failure was consumed
+
+    expect(readFileSync(configPath)).toEqual(bytes);
+    expect(readdirSync(mexPath)).toEqual(["config.json"]);
+    expect(ensureScaffoldIdentity(mexPath, tmpDir)).toEqual(saved);
+  });
+
+  it("refuses to merge when config.json is a directory", () => {
+    mkdirSync(configPath);
+    writeFileSync(join(configPath, "kept"), "kept");
+
+    expect(() => saveScaffoldIdentity(mexPath, identity)).toThrow("it cannot be read");
+    expect(ensureScaffoldIdentity(mexPath, tmpDir).scaffold_id).toMatch(UUID_V4);
+    expect(readdirSync(configPath)).toEqual(["kept"]);
+    expect(readdirSync(mexPath)).toEqual(["config.json"]);
+  });
+
+  it("keeps a dangling config symlink", () => {
+    const target = join(tmpDir, "missing.json");
+    symlinkSync(target, configPath, "file");
+
+    expect(() => saveScaffoldIdentity(mexPath, identity)).toThrow("it cannot be read");
+    expect(ensureScaffoldIdentity(mexPath, tmpDir).scaffold_id).toMatch(UUID_V4);
+    expect(lstatSync(configPath).isSymbolicLink()).toBe(true);
+    expect(existsSync(target)).toBe(false);
+    expect(readdirSync(mexPath)).toEqual(["config.json"]);
+  });
+
+  it("keeps a config symlink whose target is malformed", () => {
+    const target = join(tmpDir, "outside.json");
+    writeFileSync(target, "{broken");
+    symlinkSync(target, configPath, "file");
+
+    expect(() => saveScaffoldIdentity(mexPath, identity)).toThrow("Refusing to overwrite");
+    expect(lstatSync(configPath).isSymbolicLink()).toBe(true);
+    expect(readFileSync(target, "utf8")).toBe("{broken");
+  });
+
+  it("still loads config and returns an identity when config.json is malformed", () => {
+    mkdirSync(join(tmpDir, ".git"));
+    writeFileSync(join(mexPath, "ROUTER.md"), "");
+    writeFileSync(configPath, "{broken");
+
+    const config = findConfig(tmpDir);
+    expect(config.aiTools).toEqual([]);
+    expect(getScaffoldIdentity(config).scaffold_id).toMatch(UUID_V4);
+    expect(readFileSync(configPath, "utf8")).toBe("{broken");
+  });
+
+  it("creates config.json, and its directory, only when it is absent", () => {
+    saveScaffoldIdentity(mexPath, identity);
+    expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual(identity);
+
+    const nested = join(tmpDir, "nested", ".mex");
+    saveScaffoldIdentity(nested, identity);
+    expect(JSON.parse(readFileSync(join(nested, "config.json"), "utf8"))).toEqual(identity);
+  });
+
+  it("still merges into an empty object and keeps valid non-ASCII text", () => {
+    writeFileSync(configPath, "{}");
+    saveScaffoldIdentity(mexPath, identity);
+    expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual(identity);
+
+    writeFileSync(configPath, JSON.stringify({ note: "café ✓", aiTools: ["codex"] }));
+    saveScaffoldIdentity(mexPath, identity);
+    expect(JSON.parse(readFileSync(configPath, "utf8"))).toEqual({ note: "café ✓", aiTools: ["codex"], ...identity });
   });
 });
