@@ -21,15 +21,14 @@ export async function buildCombinedBrief(
 
   const groundingInstructions = buildGroundingRepairInstructions(targets);
   const wikiInstructions = buildWikiReviewInstructions(targets);
-  return `The following scaffold files have drift issues that need fixing. Fix all of them in one pass.
+  return `${briefOpener(targets, true)}
 
 ${sections.map((s, i) => `━━━ File ${i + 1}/${sections.length} ━━━\n\n${s}`).join("\n\n")}
 
 ${groundingInstructions}
 ${wikiInstructions}
 
-Update each file to fix its issues. Only change what's necessary — do not rewrite sections that are correct.
-When a referenced path no longer exists, find the correct current path from the filesystem context above and update the reference.`;
+${briefClose(targets, true)}`;
 }
 
 /** Build a targeted prompt for AI to fix a single file */
@@ -41,20 +40,106 @@ export async function buildSyncBrief(
   const groundingInstructions = buildGroundingRepairInstructions([target]);
   const wikiInstructions = buildWikiReviewInstructions([target]);
 
-  return `The following scaffold file has drift issues that need fixing:
+  return `${briefOpener([target], false)}
 
 ${section}
 
 ${groundingInstructions}
 ${wikiInstructions}
 
-Update the file to fix these issues. Only change what's necessary — do not rewrite sections that are correct.
-When a referenced path no longer exists, find the correct current path from the filesystem context above and update the reference.`;
+${briefClose([target], false)}`;
+}
+
+function isEntityGroundingIssue(issue: SyncTarget["issues"][number]): boolean {
+  return issue.entity !== undefined && issue.code.startsWith("GROUNDING_");
+}
+
+/** Protected mixed-shape findings are a person review, never an automated consolidation. */
+function isProtectedMixedShape(issue: SyncTarget["issues"][number]): boolean {
+  return issue.code === "GROUNDING_MIXED_SHAPE" && issue.entity !== undefined;
+}
+
+function mixedShapeReviewNote(issue: SyncTarget["issues"][number]): string {
+  const owner = issue.entity === undefined
+    ? issue.file
+    : `${issue.file} ${issue.entity.id} "${issue.entity.title}"`;
+  const conflict = issue.severity === "warning"
+    ? "The two stores ground a node differently."
+    : "Both stores belong to the file-level entity.";
+  return `Split grounding stores on ${owner}. ${conflict} Manual review required. Leave Wiki entity metadata, ids, hashes, flags and links untouched.`;
+}
+
+function issueBriefLine(issue: SyncTarget["issues"][number]): string {
+  if (isProtectedMixedShape(issue)) {
+    return `- [${issue.severity}] ${issue.code}: ${mixedShapeReviewNote(issue)}`;
+  }
+  return `- [${issue.severity}] ${issue.code}: ${issue.message}`;
+}
+
+function hasNonEntityRepair(targets: readonly SyncTarget[]): boolean {
+  return targets.some((target) => target.issues.some((issue) =>
+    !isEntityGroundingIssue(issue) && !isProtectedMixedShape(issue)));
+}
+
+function hasEntityReview(targets: readonly SyncTarget[]): boolean {
+  return flaggedWikiEntities(targets).length > 0;
+}
+
+function briefIntent(targets: readonly SyncTarget[]): "review" | "repair" | "mixed" {
+  const review = hasEntityReview(targets);
+  const repair = hasNonEntityRepair(targets);
+  if (review && repair) return "mixed";
+  if (review) return "review";
+  return "repair";
+}
+
+function briefOpener(targets: readonly SyncTarget[], combined: boolean): string {
+  const intent = briefIntent(targets);
+  if (intent === "review") {
+    return combined
+      ? "The following scaffold files have Wiki entity grounding issues that need review."
+      : "The following scaffold file has Wiki entity grounding issues that need review:";
+  }
+  if (intent === "mixed") {
+    return combined
+      ? "The following scaffold files have ordinary drift issues to repair and Wiki entity grounding issues that need review."
+      : "The following scaffold file has ordinary drift issues to repair and Wiki entity grounding issues that need review:";
+  }
+  return combined
+    ? "The following scaffold files have drift issues that need fixing. Fix all of them in one pass."
+    : "The following scaffold file has drift issues that need fixing:";
+}
+
+function hasOrdinaryPathIssue(targets: readonly SyncTarget[]): boolean {
+  return targets.some((target) => target.issues.some((issue) =>
+    !isEntityGroundingIssue(issue) && (issue.code === "MISSING_PATH" || issue.claim?.kind === "path")));
+}
+
+function briefClose(targets: readonly SyncTarget[], combined: boolean): string {
+  const intent = briefIntent(targets);
+  if (intent === "review") {
+    return "Do not edit these files to clear a Wiki entity warning. Report each reviewed entity by file plus id with explicit evidence.";
+  }
+  const update = combined
+    ? "Update each file to fix its issues. Only change what's necessary — do not rewrite sections that are correct."
+    : "Update the file to fix these issues. Only change what's necessary — do not rewrite sections that are correct.";
+  const paths = intent === "repair" || hasOrdinaryPathIssue(targets)
+    ? (intent === "mixed"
+      ? "When a referenced path in an ordinary issue no longer exists, find the correct current path from the filesystem context above and update the reference."
+      : "When a referenced path no longer exists, find the correct current path from the filesystem context above and update the reference.")
+    : "";
+  if (intent === "mixed") {
+    return `Repair only issues that do not belong to a Wiki entity. Only change what's necessary — do not rewrite sections that are correct.
+Leave Wiki entity metadata, ids, hashes, flags and links untouched. Flag missing and ambiguous entity links for manual review.${paths ? `\n${paths}` : ""}`;
+  }
+  return paths ? `${update}\n${paths}` : update;
 }
 
 function buildGroundingRepairInstructions(targets: SyncTarget[]): string {
-  if (!targets.some((target) => target.issues.some((issue) => issue.code.startsWith("GROUNDING_")))) return "";
-  return `GROUNDING REPAIR — repair the prose and both pointer mechanisms together:
+  if (!targets.some((target) => target.issues.some((issue) =>
+    issue.code.startsWith("GROUNDING_") && issue.entity === undefined && !isProtectedMixedShape(issue)))) return "";
+  return `GROUNDING REPAIR — repair the prose and both pointer mechanisms together.
+These repair steps apply only to links that name no Wiki entity. Wiki entity links follow WIKI ENTITY REVIEW below.
 
 Use the code graph for implementation context; do not sample source files. Start
 with \`mex graph scope "<behavior being repaired>"\`, then use \`mex graph query
@@ -76,9 +161,11 @@ the repaired prose actually makes. Keep broad files sparse.
 - AMBIGUOUS: adjudicate the surfaced candidate with scope/query/impact. If it is
   the same behavior, update grounds_to and any matching inline anchor to that id;
   otherwise choose the correct graph node or remove the stale grounding/anchor.
+  Apply this only to a link that names no Wiki entity.
 - GONE: update prose that still describes the deleted symbol. Remove obsolete
   grounds_to entries and inline anchors; if replacement behavior exists, ground
-  and anchor the replacement using exact graph facts.
+  and anchor the replacement using exact graph facts. Apply this only to a link
+  that names no Wiki entity.
 
 Frontmatter entries are \`{ node, fingerprint, bodyHash? }\`. Leave an existing
 entry's fingerprint and bodyHash as they are. When you add an entry or change an
@@ -100,65 +187,53 @@ export interface FlaggedEntity {
   links: string[];
 }
 
-/** Wiki entities whose links `check` flagged, in first-seen order. */
+/** Wiki entities whose links `check` flagged, in first-seen order. Identity is file plus id. */
 export function flaggedWikiEntities(targets: readonly SyncTarget[]): FlaggedEntity[] {
-  const byId = new Map<string, FlaggedEntity>();
+  const byFileAndId = new Map<string, FlaggedEntity>();
   for (const target of targets) {
     for (const issue of target.issues) {
       if (issue.entity === undefined || !issue.code.startsWith("GROUNDING_")) continue;
-      const entry = byId.get(issue.entity.id)
+      const key = `${target.file}\0${issue.entity.id}`;
+      const entry = byFileAndId.get(key)
         ?? { id: issue.entity.id, title: issue.entity.title, file: target.file, links: [] };
-      entry.links.push(`${issue.code}${issue.verdict === undefined ? "" : ` (${issue.verdict})`}`);
-      byId.set(issue.entity.id, entry);
+      const verdict = issue.verdict === undefined ? "" : ` (${issue.verdict})`;
+      const detail = isProtectedMixedShape(issue) ? mixedShapeReviewNote(issue) : issue.message;
+      entry.links.push(`${issue.code}${verdict}: ${detail}`);
+      byFileAndId.set(key, entry);
     }
   }
-  return [...byId.values()];
+  return [...byFileAndId.values()];
 }
 
-/**
- * Review of flagged Wiki entities, in the same session as scaffold drift.
- *
- * The agent compares each fact with the code as recorded and as it is now and
- * decides whether every statement still holds. It re-records only through
- * `mex wiki reground`, which derives every hash from the live graph.
- */
+/** Preserve legacy evidence for the person reviewing the changed code. */
 function buildWikiReviewInstructions(targets: SyncTarget[]): string {
   const flagged = flaggedWikiEntities(targets);
   if (flagged.length === 0) return "";
   const list = flagged
-    .map((entity) => `- ${entity.id} "${entity.title}" (${entity.file}): ${entity.links.join(", ")}`)
+    .map((entity) => `- ${entity.file} ${entity.id} "${entity.title}": ${entity.links.join("; ")}`)
     .join("\n");
   return `
-WIKI ENTITY REVIEW — each entity below states facts about code that changed:
+WIKI ENTITY REVIEW — each entity below states facts about code that changed.
+Identify each entity by file plus id:
 
 ${list}
 
 For each entity, compare its text with the grounded code as recorded ("Old body"
-above) and as it is now ("New body", or \`mex graph get <nodeId>\`). Check every
+above) and as it is now ("New body", when that body is supplied). Check every
 statement, including complete lists, exclusions, defaults, and negative claims.
 Check what was added as well as what disappeared: unchanged named tokens do not
 prove that a claim remains true. For example, h018 says the complete CORS default
 method list is GET, HEAD, PUT, POST, DELETE, PATCH. Adding QUERY falsifies that
 claim even though every previously named method is still present. Inspect every
 symbol the fact depends on, including constants or helpers outside its one link;
-relink the fact to all load-bearing dependencies when repairing it.
+report any missing dependencies to the person reviewing the file.
 
-Successful agent execution and renewed hashes are not semantic approval. Only
-re-record after this comparison establishes the text, and put the review evidence
-in the operation's --reason. If evidence is incomplete, choose UNSURE.
-Then decide exactly one:
-
-- STILL TRUE: every statement holds for the current code. Run
-  \`mex wiki reground <entity-id> --apply\`. It re-records every link of the
-  entity from the live graph, following a moved symbol to its new id.
-- CHANGED: a statement no longer holds. Edit only the entity's text so that it
-  is true for the current code, then run \`mex wiki reground <entity-id> --apply\`.
-- UNSURE: change nothing. The entity keeps its flag for a person to decide.
-
-GROUNDING_GONE and GROUNDING_AMBIGUOUS links have no code to re-record against,
-and \`mex wiki reground\` refuses them. Repair them as described above (relink to
-the right node or remove the link, and fix the text), or leave them flagged.
-Never write or edit node ids, fingerprints, bodyHash or codeHash by hand.`;
+Report each entity as STILL TRUE, CHANGED or UNSURE with explicit evidence for
+that verdict. If evidence is incomplete, choose UNSURE.
+For CHANGED, propose the corrected text. Leave legacy entity metadata, ids,
+hashes and flags untouched. Flag missing and ambiguous links for manual review.
+Do not run retired wiki commands or change a link to clear a warning.
+Successful agent execution and renewed hashes are not semantic approval.`;
 }
 
 /** Build the content section for a single target (no wrapper instructions) */
@@ -176,7 +251,7 @@ async function buildFileSection(
   }
 
   const issueList = target.issues
-    .map((i) => `- [${i.severity}] ${i.code}: ${i.message}`)
+    .map((i) => issueBriefLine(i))
     .join("\n");
 
   // Get git diff for paths referenced by this file's claims
@@ -241,8 +316,8 @@ function buildGroundingContext(target: SyncTarget, config: MexConfig, runtime: G
   const rows: string[] = [];
   for (const issue of target.issues) {
     if (!issue.code.startsWith("GROUNDING_")) continue;
-    const nodeId = issue.message.match(/(?:changed|exists|moved): ([^;]+)/)?.[1];
-    const candidateId = issue.message.match(/candidate: (\S+)/)?.[1];
+    const nodeId = issue.message.match(/(?:changed|exists|moved): ([^;]+)/)?.[1]?.trim();
+    const candidateId = issue.message.match(/candidate: ([^;\s]+)/)?.[1];
     if (!nodeId) continue;
     const context = groundingPromptContext(config, target.file, nodeId, runtime, candidateId);
     if (!context) continue;

@@ -8,7 +8,6 @@ import {
   statSync,
 } from "node:fs";
 import { dirname, resolve, relative } from "node:path";
-import chalk from "chalk";
 import { toPosix } from "./paths.js";
 import type { MexConfig } from "./types.js";
 
@@ -63,11 +62,6 @@ const MAX_EVENT_LOG_ENTRIES = 10_000;
 
 export function eventLogPath(config: MexConfig): string {
   return resolve(config.scaffoldRoot, EVENT_FILE);
-}
-
-export async function runLog(config: MexConfig, message: string, opts: LogOpts = {}): Promise<void> {
-  const entry = appendEvent(config, message, opts);
-  console.log(chalk.green(`Logged ${entry.kind}: ${message}`));
 }
 
 export function appendEvent(config: MexConfig, message: string, opts: LogOpts = {}): EventEntry {

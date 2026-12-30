@@ -290,11 +290,6 @@ export function findMexAnchors(content: string): MexAnchor[] {
   return anchors;
 }
 
-/** Extract inline anchor node ids in document order. */
-export function extractMexAnchorIds(content: string): string[] {
-  return findMexAnchors(content).map((anchor) => anchor.nodeId);
-}
-
 /** Rewrite one parsed anchor while preserving its visible text and surrounding markdown byte-for-byte. */
 export function rewriteMexAnchor(content: string, anchor: MexAnchor, nodeId: string): string {
   if (!nodeId) throw new Error("Invalid mex anchor node id");

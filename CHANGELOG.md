@@ -4,8 +4,26 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased]
 
+### Trust
+
+- Pull request templates and history-only generated-file advice are withheld from agents. Setup can point a person at template paths and checkbox counts for review.
+- Personal `AGENTS.md` git exclude entries are healed after a move or edit.
+- Deep analysis asks more clearly before using your agent plan.
+- Uninstall keeps unfamiliar install data it does not recognize.
+
+### Removed
+
+- Retired the hidden 0.8 wiki, member, activity, relay and capabilities commands, the `graph scope --wiki` option and the old setup workers. Run `mex upgrade` to preview importing an old scaffold. Existing files stay in place.
+- Retired the Claude Code source marketplace listing for Inbox and Relay. Those skills are absent in 0.9, and a Git checkout does not include the generated statechart runtime. Install `mex-statechart` from the published `mex-agent` package.
+
+### Changed
+
+- Raised the direct `cross-spawn` dependency floor to `^7.1.2`.
+- Raised the direct `@hono/node-server` dependency to `^2.1.3` and `glob` to `^14.0.6`.
+
 ### Fixed
 
+- The packaged `mex-statechart` skill now uses `mex recall` and `mex expand` for project knowledge instead of retired wiki and timeline discovery commands.
 - `mex graph refresh` no longer fails with "Value is too large to be represented as a JavaScript number" on newer Node versions such as Node 26 (#320).
 - `mex pause`, `mex resume` and `mex what` wait up to two seconds for a busy session record, so they no longer fail on a loaded machine.
 - The 0.8 checker, `mex check --legacy`, has fewer false alarms:

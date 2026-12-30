@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { readLegacyScaffold } from "../legacy-reader.js";
+import { convertLegacy } from "../convert-legacy.js";
 import { LEGACY_LIMITS, LegacyFiles } from "../legacy-files.js";
 
 const roots: string[] = [];
@@ -96,6 +97,35 @@ describe("0.8 scaffold upgrade reader", () => {
     expect(snapshot.complete).toBe(true);
     expect(snapshot.diagnostics).toEqual([]);
     expect(snapshot.documents.map(d => d.path)).toEqual([".mex/ROUTER.md", ".mex/context/design.md"]);
+  });
+
+  it("keeps mixed-case Team, Relays, Events/Activity and Local paths out of conversion and preserves their bytes", () => {
+    const repo = root();
+    const team = wiki();
+    const relays = "An open handoff, unchanged.\n";
+    const activity = "Activity record stays.\n";
+    const local = wiki(SECOND, "Local scratch must not be imported.");
+    put(repo, ".mex/Team/claim.md", team);
+    put(repo, ".mex/Relays/open.md", relays);
+    put(repo, ".mex/Events/Activity/run.md", activity);
+    put(repo, ".mex/Local/secret.md", local);
+    put(repo, ".mex/context/design.md", wiki());
+    put(repo, ".mex/context/broken.md", "---\nmex: [unreadable\n---\n# Broken\nOriginal prose.\n");
+    const before = digestTree(repo);
+    const result = readLegacyScaffold(repo);
+    expect(result.complete).toBe(true);
+    expect(result.documents.map(file => file.path)).toEqual([".mex/context/design.md"]);
+    expect(result.retained.map(file => file.path).sort()).toEqual([
+      ".mex/Events/Activity/run.md", ".mex/Relays/open.md", ".mex/Team/claim.md", ".mex/context/broken.md",
+    ]);
+    expect(result.retained.find(file => file.path === ".mex/Team/claim.md")?.text).toBe(team);
+    expect(result.retained.find(file => file.path === ".mex/Relays/open.md")?.text).toBe(relays);
+    expect(result.retained.find(file => file.path === ".mex/Events/Activity/run.md")?.text).toBe(activity);
+    expect(JSON.stringify(result)).not.toContain("Local scratch");
+    expect(result.diagnostics).toEqual([{ code: "LEGACY_DOCUMENT_UNREADABLE", path: ".mex/context/broken.md", severity: "info" }]);
+    const conversion = convertLegacy(result, "2026-11-15");
+    expect(conversion.candidates.map(item => item.source.path)).toEqual([".mex/context/design.md"]);
+    expect(digestTree(repo)).toEqual(before);
   });
 
   it("preserves canonical, root-level and unassigned groundings without refreshing a baseline", () => {

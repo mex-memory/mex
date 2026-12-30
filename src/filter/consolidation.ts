@@ -6,6 +6,7 @@ import { parseEntry, serializeEntry, validateEntry, KnowledgeError, type Knowled
 import { gateEntry, assertNoSecrets } from "../knowledge/gates.js";
 import { references } from "../knowledge/references.js";
 import { claimHash, retiredClaimHashes, localSettings } from "../knowledge/state.js";
+import { isUnsupportedInference } from "../knowledge/unsupported.js";
 import { snapshotNotes, publishNotes, recoverNotes } from "../knowledge/personal-store.js";
 import { hash, readPosition, readSource, samePosition, position, type Position } from "../judge/evidence.js";
 import { readFilterBatch, candidateSchema, sourceSchema, type FilterCandidate, type FilterDependencies } from "./job.js";
@@ -143,9 +144,14 @@ export async function consolidateNext(writer: RecordWriter, project: string, par
     holdBatch(writer, project, pending, candidates, job, "checkout-changed");
     return { results: 0, tokens: 0, summary: "Earlier-checkout candidates kept local for review" };
   }
-  const before = snapshotNotes(writer, project), active = new Map<string, KnowledgeEntry>();
+  const before = snapshotNotes(writer, project), active = new Map<string, KnowledgeEntry>(), deliveredKnown = new Map<string, KnowledgeEntry>();
   const seen = observed(writer, project);
-  for (const [id, raw] of before.files) { const e = parseEntry(raw); if (e.mex.status === "active" && !writer.setting(project, `knowledge.retired.${id}`)) active.set(id, e); }
+  for (const [id, raw] of before.files) {
+    const e = parseEntry(raw);
+    if (e.mex.status !== "active" || writer.setting(project, `knowledge.retired.${id}`)) continue;
+    deliveredKnown.set(id, e);
+    if (!isUnsupportedInference(e)) active.set(id, e);
+  }
   const vocabulary = repoVocabulary(params.checkout), holds = candidates.map(c => privacyHolds(c, vocabulary));
   const candidateTerms = terms(candidates.map(c => c.text).join(" "));
   const inventory: Inventory[] = [...active].map(([id, e]) => ({ id, text: e.text, kind: e.mex.kind, scope: e.mex.scope, at: metadata(writer, project, id).at ?? e.mex.created }))
@@ -194,13 +200,13 @@ Input follows as JSON:\n${JSON.stringify({ candidates, notes: inventory })}`;
   let published = 0;
   const seenKeys = new Set(seen.keys());
   for (const group of plan.groups) {
-    const target = group.target && active.get(group.target), seenId = group.target?.startsWith("seen:") ? group.target.slice(5) : undefined;
+    const target = group.target && !group.target.startsWith("seen:") ? active.get(group.target) : undefined, seenId = group.target?.startsWith("seen:") ? group.target.slice(5) : undefined;
     const observation = seenId ? seen.get(seenId) : undefined;
     const eligible = group.members.filter(i => {
       const c = candidates[i]!;
       if (c.source.marks || [group.target, ...group.duplicates ?? []].some(id => id && c.source.delivered.includes(id))) return false;
-      if (c.source.delivered.some(id => !active.has(id))) { deferred.add(i); return false; }
-      return !c.source.delivered.some(id => normalized(active.get(id)!.text) === normalized(c.text));
+      if (c.source.delivered.some(id => !deliveredKnown.has(id))) { deferred.add(i); return false; }
+      return !c.source.delivered.some(id => normalized(deliveredKnown.get(id)!.text) === normalized(c.text));
     });
     const ordered = eligible.map(i => ({ index: i, candidate: candidates[i]! })).sort((a, b) => latest(b.candidate, a.candidate));
     if (!ordered.length) continue;
@@ -258,7 +264,9 @@ Input follows as JSON:\n${JSON.stringify({ candidates, notes: inventory })}`;
       if (seenId) writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project, `learning.seen.${seenId}`);
     });
     for (const duplicate of group.duplicates ?? []) {
-      const old = structuredClone(active.get(duplicate)!); old.mex.status = "retired"; old.mex.retired = { reason: `Merged into ${id}`, by: "consolidation", at: day }; files.set(duplicate, serializeEntry(old));
+      const found = active.get(duplicate);
+      if (!found) throw new Error("Consolidation selected an unsafe duplicate note.");
+      const old = structuredClone(found); old.mex.status = "retired"; old.mex.retired = { reason: `Merged into ${id}`, by: "consolidation", at: day }; files.set(duplicate, serializeEntry(old));
     }
     // If a batch states an earlier and a corrected fact, preserve the earlier
     // exact source as a retired entry too.

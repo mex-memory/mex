@@ -16,6 +16,7 @@ import { AID_WRITER_RULE, applyCandidateAids, corpusDigest, nativeAidRanker, typ
 import { aidCorpus, recordAidVerdicts, type CorpusItem } from "./aid-store.js";
 import { replacePersonalFields } from "./mutations.js";
 import { applyTeamWrite, prepareTeamWrite } from "./team.js";
+import { isUnsupportedInference } from "./unsupported.js";
 
 /** One call covers at most this many entries; a second run picks up the rest. */
 export const ENRICH_BATCH = 40;
@@ -29,7 +30,11 @@ export interface EnrichPreview {
 }
 
 function candidates(items: CorpusItem[]): CorpusItem[] {
-  return items.filter(i => !i.entry.mex.aliases?.length && !i.entry.mex.asks?.length && i.entry.mex.status !== "retired");
+  return items.filter(i => !isUnsupportedInference(i.entry) && !i.entry.mex.aliases?.length && !i.entry.mex.asks?.length && i.entry.mex.status !== "retired");
+}
+
+function supportedItems(items: CorpusItem[]): CorpusItem[] {
+  return items.filter(i => !isUnsupportedInference(i.entry));
 }
 
 export function enrichPrompt(entries: readonly KnowledgeEntry[]): string {
@@ -84,9 +89,9 @@ function previewPath(options: KnowledgeOptions): string {
 export async function runEnrich(options: KnowledgeOptions, model: EnrichModel, rank: AidRanker = nativeAidRanker): Promise<EnrichPreview & { plan: EnrichPlan }> {
   const plan = planEnrich(options);
   if (!plan.entries.length) throw new KnowledgeError("NOTHING_TO_ENRICH", "Every entry already has aliases or asks.");
-  const { items } = aidCorpus(options);
+  const items = supportedItems(aidCorpus(options).items);
   const byId = new Map(items.map(i => [i.entry.mex.id, i]));
-  const batch = plan.entries.map(e => byId.get(e.id)!);
+  const batch = plan.entries.flatMap(e => { const item = byId.get(e.id); return item ? [item] : []; });
   const reply = parseEnrichReply(await model(enrichPrompt(batch.map(i => i.entry)), plan.estimate), new Set(plan.entries.map(e => e.id)));
   const corpus = items.map(i => i.entry);
   const verdicts: AidVerdict[] = [];
@@ -116,7 +121,7 @@ export function applyEnrich(options: KnowledgeOptions, expected: string): { writ
   const current = new Map(aidCorpus(options).items.map(i => [i.entry.mex.id, i]));
   for (const change of preview.changes) {
     const item = current.get(change.id);
-    if (!item || serializeEntry(item.entry) !== change.before) { stale.push(change.id); continue; }
+    if (!item || isUnsupportedInference(item.entry) || serializeEntry(item.entry) !== change.before) { stale.push(change.id); continue; }
     const next = parseEntry(change.before);
     if (change.aliases.length) next.mex.aliases = change.aliases;
     if (change.asks.length) next.mex.asks = change.asks;

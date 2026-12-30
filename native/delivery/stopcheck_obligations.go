@@ -52,7 +52,7 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 	for i := range snap.Items {
 		it := &snap.Items[i]
 		e := it.Entry
-		if e == nil || !stopObligation(e) || it.NeedsHintGate || state.Stopped[e.ID] {
+		if e == nil || e.Unsupported() || !stopObligation(e) || it.NeedsHintGate || state.Stopped[e.ID] {
 			continue
 		}
 		commands := obligationCommands(e)

@@ -50,18 +50,27 @@ architecture/stack/conventions files should remain sparse or ungrounded; pattern
 and deep-domain files should ground tightly. Never add grounding just so every
 file has an entry, and never ground file/import/parameter or vague component nodes.
 
-For a justified behavioral target, copy the exact id from the graph JSONL into
-frontmatter. Write the node id only; MEX records the fingerprint and body hash
+For a justified behavioral target in a file that is not a Wiki entity, copy
+the exact id from the graph JSONL into frontmatter. Write the node id only; MEX records the fingerprint and body hash
 from the graph when the migration is captured, and rejects an id the graph does
 not hold. Never copy, type, or invent a fingerprint:
 
 grounds_to:
   - node: "<exact graph node id>"
 
-If the frontmatter already has a mex: map, the list belongs inside it as
-mex.grounds_to (indented under mex:), not at the root. Keep one grounds_to per
-file: never add a root one beside a mex: map, and if a file already has both,
-move the root entries under mex.grounds_to.
+Wiki entity files are protected. If a file already has a mex: map with an id,
+or a <!-- mex:entity --> block, skip it: leave that entity's metadata, ids,
+hashes, flags, mex.grounds_to, block grounds_to, and inline anchors untouched.
+Do not add fingerprints or body hashes to those entries, and do not move root
+entries under mex.grounds_to. Automatic capture verifies protected entity
+groundings and leaves their bytes as written; it does not fill node-only
+mex.grounds_to. If a protected entity link is missing, moved, or unverifiable,
+flag it by file plus entity id for review.
+
+Ordinary files without Wiki entity metadata still use the node-id-only
+grounds_to and mex:// rules above. Capture still records fingerprints and
+body hashes for those non-entity entries. Keep one grounds_to per ordinary
+file.
 
 When existing prose already names a load-bearing function, method, or class,
 wrap only that existing visible mention, preserving its text:

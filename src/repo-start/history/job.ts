@@ -7,13 +7,13 @@
  */
 import { setupPrerequisite } from "../setup-job-state.js";
 import { nestedRepoMatcher } from "../nested-repos.js";
-import { closeSync, openSync, readSync } from "node:fs";
+import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { join } from "node:path";
 import type { RecordWriter } from "../../record/index.js";
 import { registerJobKind, type JobRow } from "../../record/jobs.js";
 import type { RecordLocation } from "../../record/location.js";
-import { ENTRIES_KEY, ENTRIES_VERSION, entriesProposedAt } from "./freshness.js";
+import { ENTRIES_KEY, ENTRIES_VERSION, cacheReady, entriesProposedAt, newerEntriesProducer, readEntriesProposed } from "./freshness.js";
 import { isTestDataPath } from "../../shared/code-corpus.js";
 import { bindGitCheckout } from "../../record/git-checkout.js";
 
@@ -37,6 +37,8 @@ export interface CodeFactsFile {
   hand_edited?: Array<{ path: string; commits: number }>;
   /** Why layer rules are empty when they couldn't be computed. */
   layers_skipped?: "no file index" | "file index not refreshed";
+  /** Set when a generated-file source could not be read; the list is not a complete observation. */
+  generated_partial?: true;
 }
 
 const MAX_FILES = 50_000;
@@ -73,14 +75,31 @@ function git(root: string, args: string[], maxBuffer = 64 << 20): string {
   } finally { checkout.close(); }
 }
 
-function readHead(path: string): string {
+function readHead(path: string): string | undefined {
   let fd: number | undefined;
   try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
     fd = openSync(path, "r");
     const buffer = Buffer.alloc(HEAD_BYTES);
     const read = readSync(fd, buffer, 0, HEAD_BYTES, 0);
     return buffer.subarray(0, read).toString("utf8");
-  } catch { return ""; }
+  } catch { return undefined; }
+  finally { if (fd !== undefined) closeSync(fd); }
+}
+
+/** Working-tree text of a tracked file, or undefined when it cannot be read. */
+function readTrackedText(root: string, path: string, limit: number): string | undefined {
+  const full = join(root, ...path.split("/"));
+  let fd: number | undefined;
+  try {
+    const stat = lstatSync(full);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > limit) return undefined;
+    fd = openSync(full, "r");
+    const buffer = Buffer.alloc(stat.size);
+    const read = readSync(fd, buffer, 0, stat.size, 0);
+    return buffer.subarray(0, read).toString("utf8");
+  } catch { return undefined; }
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
@@ -129,20 +148,26 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
   const keep = (path: string) => current.has(path);
 
   const generated = new Map<string, CodeFactsFile["generated"][number]["signal"]>();
+  let generatedPartial = false;
   for (let i = 0; i < tracked.length; i++) {
     if (i % 250 === 0) {
       progress?.(`${i.toLocaleString("en-US")} of ${tracked.length.toLocaleString("en-US")} files checked for generated code`);
       await breathe();
     }
     const path = tracked[i]!;
-    if (mine.hasGeneratedMarker(readHead(join(root, ...path.split("/"))))) generated.set(path, "marker");
+    const header = readHead(join(root, ...path.split("/")));
+    // An unreadable header is not proof the marker is gone.
+    if (header === undefined) { generatedPartial = true; continue; }
+    if (mine.hasGeneratedMarker(header)) generated.set(path, "marker");
   }
   if (current.has(".gitattributes")) {
-    let text = "";
-    try { text = git(root, ["show", `${head}:.gitattributes`], 1 << 20); } catch { text = ""; }
-    for (const path of mine.attributeGenerated(text, tracked)) if (!generated.has(path)) generated.set(path, "gitattributes");
+    let text: string | undefined;
+    try { text = git(root, ["show", `${head}:.gitattributes`], 1 << 20); }
+    catch { text = readTrackedText(root, ".gitattributes", 1 << 20); }
+    // A failed read is not an empty .gitattributes: leave prior generated files unswept.
+    if (text === undefined) generatedPartial = true;
+    else for (const path of mine.attributeGenerated(text, tracked)) if (!generated.has(path)) generated.set(path, "gitattributes");
   }
-  for (const path of mine.historyGenerated(commits, keep)) if (!generated.has(path)) generated.set(path, "history");
 
   progress?.("finding files that change together, and layer rules");
   // Layer rules from the file index's import lists, at the package or top-level-folder grain.
@@ -197,6 +222,7 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
     layer_exceptions: layerExceptions,
     hand_edited: mine.handEdited(commits, generated),
     generated: [...generated].map(([path, signal]) => ({ path, signal })).sort((a, b) => a.path.localeCompare(b.path)).slice(0, mine.HISTORY_LIMITS.generated),
+    ...(generatedPartial || generated.size > mine.HISTORY_LIMITS.generated ? { generated_partial: true as const } : {}),
     ...(layersSkipped ? { layers_skipped: layersSkipped } : {}),
   };
 }
@@ -215,13 +241,23 @@ registerJobKind<CodeFactsParams, { builds: number }>({
   async runBatch({ job, params, checkpoint, writer, progress }) {
     const { readFactFile, writeFactFile } = await import("../facts.js");
     const projectId = job.project_id!;
+    const skipNewer = () => {
+      const head = readEntriesProposed(writer, projectId)?.head;
+      return {
+        checkpoint: { builds: checkpoint?.builds ?? 0 }, done: true as const, results: 0,
+        summary: typeof head === "string" && head ? `unchanged since ${head.slice(0, 7)}` : "left for a newer entries version",
+      };
+    };
+    // A newer producer owns the project. Skip before the cache, a moved HEAD, or a queued job can rewrite it.
+    if (newerEntriesProducer(writer, projectId)) return skipNewer();
     // HEAD hasn't moved since these facts were read from this checkout, and their entries were
     // proposed at that HEAD: nothing to re-read.
     const previous = readFactFile<CodeFactsFile>(writer.location, projectId, "code-facts.json");
     if (previous && !previous.skipped && previous.head && previous.checkout === params.checkout) {
       let head: string | undefined;
       try { head = git(params.checkout, ["rev-parse", "--verify", "-q", "HEAD"]).trim(); } catch { head = undefined; }
-      if (head === previous.head && entriesProposedAt(writer, projectId) === head) {
+      // This version skips only a well-formed cache whose receipt HEAD matches the facts.
+      if (head === previous.head && entriesProposedAt(writer, projectId) === previous.head && cacheReady(previous)) {
         return { checkpoint: { builds: checkpoint?.builds ?? 0 }, done: true, results: 0, summary: `unchanged since ${head.slice(0, 7)}` };
       }
     }
@@ -231,8 +267,11 @@ registerJobKind<CodeFactsParams, { builds: number }>({
       read = commits;
       try { writeFixTable(writer.location.directory, projectId, params.checkout, commits); } catch { /* history notices wait for the next pass */ }
     });
+    // A newer producer may have taken over while history was read.
+    if (newerEntriesProducer(writer, projectId)) return skipNewer();
     // Test-only: prove a run killed mid-batch is redone and leaves no half-written file.
     if (process.env.MEX_REPO_START_KILL_AT === "code-facts") process.kill(process.pid, "SIGKILL");
+    if (newerEntriesProducer(writer, projectId)) return skipNewer();
     writeFactFile(writer.location, projectId, "code-facts.json", facts);
     const entries = await proposeFactEntries(writer, job, params.checkout, facts, read, progress);
     return {
@@ -248,8 +287,13 @@ registerJobKind<CodeFactsParams, { builds: number }>({
 
 /** Record that this version tried to propose the entries at `head`, and whether it finished. */
 function markEntriesProposed(writer: RecordWriter, projectId: string, head: string, complete: boolean): void {
-  writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
-    .run(projectId, ENTRIES_KEY, JSON.stringify({ head, version: ENTRIES_VERSION, complete }));
+  if (newerEntriesProducer(writer, projectId)) return;
+  // Leave a newer receipt in place if a producer takes over between the check and the write.
+  writer.db.prepare(`INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value
+    WHERE NOT json_valid(settings.value)
+       OR json_extract(settings.value, '$.version') IS NULL
+       OR CAST(json_extract(settings.value, '$.version') AS REAL) <= ?`)
+    .run(projectId, ENTRIES_KEY, JSON.stringify({ head, version: ENTRIES_VERSION, complete }), ENTRIES_VERSION);
 }
 
 /**
@@ -260,6 +304,7 @@ function markEntriesProposed(writer: RecordWriter, projectId: string, head: stri
 async function proposeFactEntries(writer: RecordWriter, job: JobRow, checkout: string, facts: CodeFactsFile,
   commits: Array<{ files: string[] }> | undefined, progress?: (text: string) => void): Promise<string> {
   if (facts.skipped) return "";
+  if (newerEntriesProducer(writer, job.project_id!)) return "";
   try {
     const { proposeCodeFacts } = await import("./entries.js");
     const result = await proposeCodeFacts({ checkout, projectId: job.project_id!, location: writer.location, facts, commits }, {
@@ -268,9 +313,10 @@ async function proposeFactEntries(writer: RecordWriter, job: JobRow, checkout: s
       validate: gateWriter => {
         const row = gateWriter.db.prepare("SELECT state, owner FROM jobs WHERE id=?").get(job.id) as { state?: string; owner?: string | null } | undefined;
         if (row?.state !== "running" || row.owner !== job.owner) throw new Error("The code-facts job was taken over before its entries were saved.");
+        if (newerEntriesProducer(gateWriter, job.project_id!)) throw new Error("A newer entries version owns this project.");
       },
     });
-    // Incomplete is recorded too, so the background pass doesn't re-read history for it before HEAD moves.
+    // Incomplete is recorded too, so the next run retries at the same HEAD.
     if (facts.head) markEntriesProposed(writer, job.project_id!, facts.head, result.complete);
     return result.summary;
   } catch (error) {

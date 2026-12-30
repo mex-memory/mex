@@ -1,6 +1,8 @@
 package hook
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +11,11 @@ import (
 
 	"github.com/mex-memory/mex/native/record/place"
 )
+
+func fileDigest(body string) string {
+	sum := sha256.Sum256([]byte(body))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
 
 func personalRepo(t *testing.T) (home, string, string) {
 	t.Helper()
@@ -40,9 +47,10 @@ func excludeBlock(lines ...string) string {
 func TestPersonalExcludeNeedsHeal(t *testing.T) {
 	h, root, real := personalRepo(t)
 	rel := "src/area/AGENTS.md"
-	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), "<!-- mex:generated -->\nrule\n")
+	body := "<!-- mex:generated -->\nrule\n"
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body)
 	write(t, filepath.Join(root, ".git", "info", "exclude"), excludeBlock("/"+rel))
-	hash := "sha256:" + strings.Repeat("ab", 32)
+	hash := fileDigest(body)
 	writeManifest(t, h, map[string]string{rel: hash})
 	if personalExcludeNeedsHeal(real, h.mex, projectID) {
 		t.Fatal("the recorded file is still at its path")
@@ -62,7 +70,7 @@ func TestPersonalExcludeNeedsHeal(t *testing.T) {
 		t.Fatal("a recorded file that is gone should be looked for")
 	}
 
-	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), "<!-- mex:generated -->\nrule\n")
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body)
 	from := filepath.Join(root, "src", "area")
 	tmp := filepath.Join(root, "src", "area-tmp")
 	if err := os.Rename(from, tmp); err != nil {
@@ -189,10 +197,11 @@ func TestPersonalExcludeEscapedPath(t *testing.T) {
 	h, root, real := personalRepo(t)
 	notes := filepath.Join(root, "my notes", "AGENTS.md")
 	draft := filepath.Join(root, "[draft]", "AGENTS.md")
-	write(t, notes, "<!-- mex:generated -->\nrule\n")
-	write(t, draft, "<!-- mex:generated -->\nrule\n")
+	body := "<!-- mex:generated -->\nrule\n"
+	write(t, notes, body)
+	write(t, draft, body)
 	write(t, filepath.Join(root, ".git", "info", "exclude"), excludeBlock(`/my\ notes/AGENTS.md`, `/\[draft\]/AGENTS.md`))
-	hash := "sha256:" + strings.Repeat("ab", 32)
+	hash := fileDigest(body)
 	writeManifest(t, h, map[string]string{
 		"my notes/AGENTS.md": hash,
 		"[draft]/AGENTS.md":  hash,
@@ -215,5 +224,113 @@ func TestPersonalExcludeFastDoesNotCallGit(t *testing.T) {
 	}
 	if strings.Contains(string(body), "os/exec") {
 		t.Fatal("the prompt check must not start a process")
+	}
+}
+
+func TestPersonalExcludeNeedsHealWhenTheRecordedBytesChange(t *testing.T) {
+	h, root, real := personalRepo(t)
+	rel := "src/area/AGENTS.md"
+	body := "<!-- mex:generated -->\nrule\n"
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body)
+	write(t, filepath.Join(root, ".git", "info", "exclude"), excludeBlock("/"+rel))
+	writeManifest(t, h, map[string]string{rel: fileDigest(body)})
+	if personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("an intact recorded file started a repair")
+	}
+
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body+"Edited by the person.\n")
+	if !personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("an edit that keeps the marker should be shown")
+	}
+
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), "# Replaced by the person.\n")
+	if !personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("a same-path replacement should be shown")
+	}
+}
+
+func TestPersonalExcludeNeedsHealWhenAGeneratedIgnoreStillHidesAnEdit(t *testing.T) {
+	h, root, real := personalRepo(t)
+	rel := "src/area/AGENTS.md"
+	body := "<!-- mex:generated -->\nrule\n"
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body)
+	ignore := "# mex: personal rules " + fileDigest(real+"\x00"+rel) + "\n/AGENTS.md\n/.gitignore\n/.mex-install-*\n"
+	write(t, filepath.Join(root, "src", "area", ".gitignore"), ignore)
+	writeManifest(t, h, map[string]string{rel: fileDigest(body)})
+	if personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("an intact generated ignore started a repair")
+	}
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body+"Edited by the person.\n")
+	if !personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("a generated ignore still hiding an edited rule should be repaired")
+	}
+}
+
+func TestPersonalExcludeNeedsHealWhenAGeneratedIgnoreOutlivesItsAgentsFile(t *testing.T) {
+	h, root, real := personalRepo(t)
+	rel := "src/area/AGENTS.md"
+	body := "<!-- mex:generated -->\nrule\n"
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body)
+	ignore := "# mex: personal rules " + fileDigest(real+"\x00"+rel) + "\n/AGENTS.md\n/.gitignore\n/.mex-install-*\n"
+	write(t, filepath.Join(root, "src", "area", ".gitignore"), ignore)
+	writeManifest(t, h, map[string]string{rel: fileDigest(body)})
+	if err := os.Remove(filepath.Join(root, "src", "area", "AGENTS.md")); err != nil {
+		t.Fatal(err)
+	}
+	if !personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("a leftover generated ignore should be released")
+	}
+}
+
+func TestPersonalExcludeNeedsHealWhenAnOwnedFileIsNoLongerHidden(t *testing.T) {
+	h, root, real := personalRepo(t)
+	rel := "src/area/AGENTS.md"
+	body := "<!-- mex:generated -->\nrule\n"
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body)
+	write(t, filepath.Join(root, ".git", "info", "exclude"), excludeBlock())
+	writeManifest(t, h, map[string]string{rel: fileDigest(body)})
+	if !personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("an owned file that is no longer hidden should be repaired")
+	}
+}
+
+func TestPersonalExcludeNeedsHealWhenACaseRenamedEditIsStillHidden(t *testing.T) {
+	h, root, real := personalRepo(t)
+	from := filepath.Join(root, "src", "area")
+	write(t, filepath.Join(from, "AGENTS.md"), "<!-- mex:generated -->\nrule\n")
+	ignore := "# mex: personal rules " + fileDigest(real+"\x00src/area/AGENTS.md") + "\n/AGENTS.md\n/.gitignore\n/.mex-install-*\n"
+	write(t, filepath.Join(from, ".gitignore"), ignore)
+	writeManifest(t, h, map[string]string{"src/area/AGENTS.md": fileDigest("<!-- mex:generated -->\nrule\n")})
+	tmp := filepath.Join(root, "src", "area-tmp")
+	if err := os.Rename(from, tmp); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, filepath.Join(root, "src", "Area")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(filepath.Join(root, "src", "area")); err == nil {
+		t.Skip("this filesystem keeps only one spelling of the folder")
+	}
+	write(t, filepath.Join(root, "src", "Area", "AGENTS.md"), "<!-- mex:generated -->\nrule\nEdited by the person.\n")
+	if !personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("a case-renamed edited rule still hidden by the old marker should be repaired")
+	}
+}
+
+func TestPersonalExcludeNeedsHealWhenAMovedIgnoreStillAuthenticatesTheOldPath(t *testing.T) {
+	h, root, real := personalRepo(t)
+	from := "src/area/AGENTS.md"
+	to := "src/renamed/AGENTS.md"
+	body := "<!-- mex:generated -->\nrule\n"
+	write(t, filepath.Join(root, "src", "area", "AGENTS.md"), body)
+	ignore := "# mex: personal rules " + fileDigest(real+"\x00"+from) + "\n/AGENTS.md\n/.gitignore\n/.mex-install-*\n"
+	write(t, filepath.Join(root, "src", "area", ".gitignore"), ignore)
+	if err := os.Rename(filepath.Join(root, "src", "area"), filepath.Join(root, "src", "renamed")); err != nil {
+		t.Fatal(err)
+	}
+	writeManifest(t, h, map[string]string{to: fileDigest(body)})
+	write(t, filepath.Join(root, "src", "renamed", "AGENTS.md"), body+"Edited by the person.\n")
+	if !personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("a stale generated ignore marker should still count as hiding the edited rule")
 	}
 }

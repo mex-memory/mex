@@ -3,21 +3,23 @@
  * generated and nobody edited since; local files are hidden through git's
  * exclude file. The coordinator defers background writes between sessions.
  */
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { gitSlowSentence, runGit } from "../git-run.js";
-import { existsSync, statSync } from "node:fs";
-import { dirname, join, posix } from "node:path";
+import { gitSlowSentence, runGit, type GitResult } from "../git-run.js";
+import { existsSync, lstatSync, statSync } from "node:fs";
+import { dirname, isAbsolute, join, posix, relative, sep } from "node:path";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { KnowledgeError } from "./contract.js";
-import { bindGitCheckout } from "../record/git-checkout.js";
 import { absolutePath, realPath } from "../record/project.js";
 import type { NativePlan, Sharing } from "./native-plan.js";
 import { GENERATED_MARK } from "./rule-files.js";
 import { changeNativeFile, EXCLUDE_END, EXCLUDE_START, excludeBeforeBlock, journalOwnsNativeFile, nativeExcludeBlock } from "./native-journal.js";
 import { equalSnapshot, readSnapshot, snapshotBytes, type Snapshot } from "../install/files.js";
 import type { RecordReader, RecordWriter } from "../record/index.js";
-import { canonicalExcludeLine, decodePatternLine, exactExcludePath } from "./personal-exclude-fast.js";
+import {
+  canonicalExcludeLine, decodePatternLine, exactExcludePath, generatedIgnoreHides, generatedScopeIgnore,
+  gitExcludePath, gitRoot, isSafeRel, personalAgentsState, personalAgentsStillHidden, personalAgentsStillOwned, personalPathPresence, rawSha256,
+  readGeneratedScopeIgnore, readRegularBytes, scopedIgnoreContained, sharesGitExclude, spelledPersonalPath,
+} from "./personal-exclude-fast.js";
 
 /** What MEX generated, with the hash it wrote, so a person's edit is never overwritten or deleted. */
 export interface NativeManifest { version: 1; files: Record<string, string>; checkouts?: Record<string, Record<string, string>>; }
@@ -32,6 +34,10 @@ export interface NativeWrite {
 }
 
 const hash = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
+const rawHashFile = (path: string): string | undefined => {
+  const bytes = readRegularBytes(path, 1024 * 1024);
+  return bytes ? rawSha256(bytes) : undefined;
+};
 const namedScopedRule = (path: string) => posix.basename(path).startsWith("mex-local-area-");
 
 export function readNativeManifest(path: string): NativeManifest {
@@ -56,12 +62,11 @@ function parseManifest(text: string | undefined): NativeManifest {
 }
 
 function assertNativePath(path: string): void {
-  const parts = path.split("/");
-  if (!parts.length || !parts.every(part => /^[A-Za-z0-9._-]+$/u.test(part) && part !== "." && part !== "..")
-    // The three forms native-plan writes: AGENTS.md, Claude Code's rules and Copilot's path-scoped instructions.
-    || !(posix.basename(path) === "AGENTS.md" || /^\.claude\/rules\/mex[\w-]*\.md$/u.test(path) || /^\.github\/instructions\/mex[\w-]*\.instructions\.md$/u.test(path))) {
-    throw new KnowledgeError("UNSAFE_NATIVE", "A generated file has an unsafe path.");
-  }
+  const agents = posix.basename(path) === "AGENTS.md";
+  const generated = agents || /^\.claude\/rules\/mex[\w-]*\.md$/u.test(path) || /^\.github\/instructions\/mex[\w-]*\.instructions\.md$/u.test(path);
+  // Moved personal AGENTS.md files keep the folder name the person chose, including spaces and Unicode.
+  const safe = agents ? isSafeRel(path) : path.split("/").every(part => /^[A-Za-z0-9._-]+$/u.test(part) && part !== "." && part !== "..");
+  if (!generated || !safe) throw new KnowledgeError("UNSAFE_NATIVE", "A generated file has an unsafe path.");
 }
 
 type NativeChange = {
@@ -79,21 +84,45 @@ type NativeChange = {
 export class NativeWritePreview {
   readonly changes: NativeChange[] = [];
   #latest = new Map<string, Snapshot>();
+  #applyChecks: Array<(writer: RecordWriter) => void> = [];
+  #watched = new Map<string, Snapshot>();
 
   snapshot(path: string): Snapshot {
     return this.#latest.get(path) ?? readSnapshot(path, 1024 * 1024);
   }
 
+  /** Remember disk bytes a later apply still depends on, even when this preview does not rewrite them. */
+  watch(path: string) {
+    if (!this.#watched.has(path)) this.#watched.set(path, readSnapshot(path, 1024 * 1024));
+  }
+
+  beforeApply(check: (writer: RecordWriter) => void) {
+    this.#applyChecks.push(check);
+  }
+
   add(path: string, before: Snapshot, after: Snapshot, kind: NativeChange["kind"], guard?: () => void, unrecorded?: true) {
     if (equalSnapshot(before, after)) return;
+    const previous = [...this.changes].reverse().find(change => change.path === path);
+    // releaseHidden and the final cleanup can name the same scoped ignore.
+    // Keep the first deletion; a second queue used to fail the preview.
+    if (previous && equalSnapshot(previous.after, after) && equalSnapshot(this.snapshot(path), after)) return;
     this.changes.push({ path, before, after, kind, guard, unrecorded });
     this.#latest.set(path, after);
   }
 
   apply(writer: RecordWriter) {
+    // Recheck hide, ignore, and linked-worktree prerequisites against disk
+    // before any queued write, including an exclude install.
+    for (const check of this.#applyChecks) check(writer);
     // Check all original bytes and modes before starting, then the writer
     // checks again at each individual replacement.
     const checked = new Set<string>();
+    for (const [path, before] of this.#watched) {
+      checked.add(path);
+      if (!equalSnapshot(readSnapshot(path, 1024 * 1024), before)) {
+        throw new KnowledgeError("UNSAFE_NATIVE", "A rule file changed after it was checked.");
+      }
+    }
     for (const { path, before } of this.changes) {
       if (checked.has(path)) continue;
       checked.add(path);
@@ -102,9 +131,34 @@ export class NativeWritePreview {
       }
     }
     for (const { path, before, after, kind, guard, unrecorded } of this.changes) {
-      changeNativeFile(unrecorded ? undefined : writer, path, before, after, kind, guard);
+      const applyGuard = () => {
+        guard?.();
+        if (after.data === null && path.replace(/\\/gu, "/").endsWith("/.gitignore")) {
+          const current = readSnapshot(path, 1024 * 1024);
+          if (current.data === null) return;
+          if (!equalSnapshot(current, before)) {
+            throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+          }
+          const root = gitRoot(dirname(path));
+          const rel = root ? relative(root, path).split(sep).join("/") : undefined;
+          if (!root || !rel || tracked(root, rel) !== false) {
+            throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+          }
+        }
+      };
+      changeNativeFile(unrecorded ? undefined : writer, path, before, after, kind, applyGuard);
     }
   }
+}
+
+function scopeIgnoreReady(root: string, agentsPath: string): boolean {
+  if (!scopedIgnoreContained(root, agentsPath)) return false;
+  try { return existingParent(root, scopeIgnorePath(agentsPath)) !== undefined; }
+  catch { return false; }
+}
+
+function ownedIgnoreBytes(root: string, agentsPath: string, originalPath = agentsPath): Set<string> {
+  return new Set([generatedScopeIgnore(root, agentsPath), generatedScopeIgnore(root, originalPath)]);
 }
 
 function writeExact(writer: RecordWriter | undefined, path: string, before: string | undefined, after: string | undefined,
@@ -128,9 +182,32 @@ function readText(path: string): string | undefined {
   return readBoundedTextFile(path, 1024 * 1024);
 }
 
+/** Walk a generated-rule parent, allowing the folder names a person can move to. */
+function containedNativeDirectory(root: string, parts: string[]): string | undefined {
+  if (parts.some(part => !part || part === "." || part === ".." || part.includes("/") || part.includes("\\") || part.includes("\0"))) {
+    throw new KnowledgeError("UNSAFE_NATIVE", "A generated file has an unsafe path.");
+  }
+  let current = root;
+  const base = realPath(root);
+  for (const part of parts) {
+    current = join(current, part);
+    let stat;
+    try { stat = lstatSync(current); } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+      throw error;
+    }
+    const actual = realPath(current), within = relative(base, actual);
+    if (!stat.isDirectory() || stat.isSymbolicLink() || within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within)
+      || actual !== absolutePath(current)) throw new KnowledgeError("UNSAFE_NATIVE", "A generated file has an unsafe path.");
+  }
+  return current;
+}
+
 function existingParent(root: string, path: string): string | undefined {
   const parts = path.split("/").slice(0, -1);
-  return parts.length ? containedDirectory(root, parts) : root;
+  if (!parts.length) return root;
+  return posix.basename(path) === "AGENTS.md" || posix.basename(path) === ".gitignore"
+    ? containedNativeDirectory(root, parts) : containedDirectory(root, parts);
 }
 
 const literalPathspec = (path: string) => process.platform === "win32" ? `:(literal,icase)${path}` : `:(literal)${path}`;
@@ -157,20 +234,27 @@ function convertedSharedFile(root: string, path: string, current: string, wrote:
   return config.kind === "ok" && config.stdout.trim().toLowerCase() === "true" ? lf : undefined;
 }
 
-/** True when git says the path is tracked, false when it says not, undefined when git did not answer. */
+/** Git's "not a repository" answer means the path is untracked. A missing Git
+ * program means untracked in a folder outside any checkout, and unknown inside one. */
+function untrackedWithoutGit(root: string, result: GitResult): boolean | undefined {
+  if (result.kind === "exit" && result.status === 128 && /not a git repository/i.test(result.stderr)) return false;
+  if (result.kind === "missing") return gitRoot(root) ? undefined : false;
+  return undefined;
+}
+
+/** True when git says the path is tracked, false when it says not, undefined when git did not answer.
+ * In a repository, missing or unknown Git leaves tracking unknown. */
 function tracked(root: string, path: string): boolean | undefined {
   const result = runGit({ args: ["-C", root, "ls-files", "--error-unmatch", "--", literalPathspec(path)], maxBuffer: 64 * 1024 });
   if (result.kind === "ok") return true;
   if (result.kind === "exit" && result.status === 1) return false;
-  if (result.kind === "exit" && result.status === 128 && /not a git repository/i.test(result.stderr)) return false;
-  if (result.kind === "missing") return false;
-  return undefined;
+  return untrackedWithoutGit(root, result);
 }
 
 /**
- * One `ls-files` for every path. Listed paths are tracked. A missing git or a
- * folder that is not a repository is not tracked. Anything unanswered stays unknown,
- * which must not be treated as free to delete.
+ * One `ls-files` for every path. Listed paths are tracked. A folder that is not
+ * a repository is untracked. A missing Git program is untracked outside a checkout
+ * and unknown inside one. Anything unanswered stays unknown, which must not be treated as free to delete.
  */
 function trackMany(root: string, paths: readonly string[]): Map<string, boolean | undefined> {
   const out = new Map<string, boolean | undefined>();
@@ -195,10 +279,9 @@ function trackMany(root: string, paths: readonly string[]): Map<string, boolean 
         for (let path = name; path && path !== "."; path = posix.dirname(path)) listed.add(fold(path));
       }
       for (const path of group) out.set(path, listed.has(fold(path)));
-    } else if (result.kind === "missing" || (result.kind === "exit" && result.status === 128 && /not a git repository/i.test(result.stderr))) {
-      for (const path of group) out.set(path, false);
     } else {
-      for (const path of group) out.set(path, undefined);
+      const known = untrackedWithoutGit(root, result);
+      for (const path of group) out.set(path, known);
     }
   }
   return out;
@@ -310,9 +393,80 @@ export function setExcluded(root: string, paths: string[], writer?: RecordReader
 
 const scopedAgents = (path: string) => path.endsWith("/AGENTS.md");
 const scopeIgnorePath = (path: string) => posix.join(posix.dirname(path), ".gitignore");
+const localClaudeRule = (path: string) => path === ".claude/rules/mex-local.md" || /^\.claude\/rules\/mex-local-[\w.-]+\.md$/u.test(path);
+const personalLocalPath = (path: string) => path === "AGENTS.md" || scopedAgents(path) || localClaudeRule(path);
 
 function scopeIgnore(root: string, path: string): string {
-  return `# mex: personal rules ${hash(root + "\0" + path)}\n/AGENTS.md\n/.gitignore\n/.mex-install-*\n`;
+  return generatedScopeIgnore(root, path);
+}
+
+function localAgentsOwned(root: string, path: string, digest: string | undefined): boolean {
+  return !!digest && personalLocalPath(path) && personalAgentsStillOwned(root, path, digest);
+}
+
+/** Latest journal bytes, generated marker, and a regular file. A symlink, edit, or other digest is not ownership. */
+export function journalOwnsCurrentPersonalFile(reader: RecordReader | RecordWriter | undefined, root: string, path: string): boolean {
+  if (!reader || !personalLocalPath(path)) return false;
+  try {
+    if (!existingParent(root, path)) return false;
+    const full = join(root, ...path.split("/"));
+    const bytes = readRegularBytes(full, 1024 * 1024);
+    if (!bytes?.includes(GENERATED_MARK)) return false;
+    const text = bytes.toString("utf8");
+    return Buffer.from(text, "utf8").equals(bytes) && journalOwnsNativeFile(reader, full, text);
+  } catch { return false; }
+}
+
+function previewText(preview: NativeWritePreview | undefined, path: string): string | undefined {
+  if (!preview) return readText(path);
+  const snap = preview.snapshot(path);
+  return snap.data === null ? undefined : snapshotBytes(snap)?.toString("utf8");
+}
+
+/** Stop a MEX-owned scoped ignore from hiding a file that is no longer ours.
+ * Authored or tracked ignore files stay. The AGENTS.md itself is never deleted here. */
+export function releaseGeneratedScopeIgnore(root: string, agentsPath: string, expected: string, writer?: RecordReader | RecordWriter, preview?: NativeWritePreview, originalPath = agentsPath): boolean {
+  if (!scopedAgents(agentsPath) || !scopeIgnoreReady(root, agentsPath)) return false;
+  if (!ownedIgnoreBytes(root, agentsPath, originalPath).has(expected)) return false;
+  const ignore = scopeIgnorePath(agentsPath);
+  if (tracked(root, ignore) !== false) return false;
+  const full = join(root, ...ignore.split("/"));
+  let current: string | undefined;
+  try { current = previewText(preview, full); } catch { return false; }
+  if (current === undefined) return preview !== undefined;
+  if (current !== expected) return false;
+  writeExact(writer as RecordWriter | undefined, full, current, undefined, () => {
+    if (!scopeIgnoreReady(root, agentsPath) || tracked(root, ignore) !== false) {
+      throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+    }
+    let now: string | undefined;
+    try { now = readText(full); } catch { throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use."); }
+    if (now !== expected) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+  }, preview);
+  return true;
+}
+
+/** After a folder rename, point the generated ignore marker at the new AGENTS.md path. */
+export function retargetGeneratedScopeIgnore(root: string, agentsPath: string, originalPath: string, writer?: RecordReader | RecordWriter, preview?: NativeWritePreview): boolean {
+  if (!scopedAgents(agentsPath) || agentsPath === originalPath || !scopeIgnoreReady(root, agentsPath)) return false;
+  const current = readGeneratedScopeIgnore(root, agentsPath);
+  if (!current) return false;
+  const next = scopeIgnore(root, agentsPath);
+  const original = generatedScopeIgnore(root, originalPath);
+  if (current === next) return false;
+  if (current !== original) return false;
+  const ignore = scopeIgnorePath(agentsPath);
+  if (tracked(root, ignore) !== false) return false;
+  const full = join(root, ...ignore.split("/"));
+  writeExact(writer as RecordWriter | undefined, full, current, next, () => {
+    if (!scopeIgnoreReady(root, agentsPath) || tracked(root, ignore) !== false) {
+      throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+    }
+    let now: string | undefined;
+    try { now = readText(full); } catch { throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use."); }
+    if (now !== original) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+  }, preview);
+  return true;
 }
 
 /** True when this folder already has a Git ignore file MEX did not write. Leave that file alone. */
@@ -336,33 +490,125 @@ function excludeLists(root: string, path: string): boolean {
   return lines.includes(name) && namedScopedRule(path);
 }
 
-/** `visible` means a rule in this repo forces the file into Git. `unknown` means Git did not answer. */
-function gitIgnoreState(root: string, path: string): "ignored" | "visible" | "unknown" {
-  // `-C` has to be a path Git can open. A checkout past 260 characters is not,
-  // and a miss must not look like "ignored": that writes a rule Git would show.
-  const checkout = bindGitCheckout(root, ["check-ignore", "-q", "--no-index", "--", path]);
-  try {
-    execFileSync("git", checkout.args, { stdio: "ignore", windowsHide: true, timeout: 2000 });
-    return "ignored";
-  } catch (error) { return (error as { status?: number }).status === 1 ? "visible" : "unknown"; }
-  finally { checkout.close(); }
-}
+type GitIgnoreState = "ignored" | "visible" | "unknown";
 
-function hiddenFromGit(root: string, path: string): boolean {
-  const state = gitIgnoreState(root, path);
-  return state === "ignored" || (state === "unknown" && excludeLists(root, path));
-}
-
-/** The planned exact info/exclude line loses only to a working-tree
- * .gitignore negation. The actual write still checks Git after installing it. */
-function ignoredWithPlannedExclude(root: string, path: string): boolean {
+/** One check-ignore answer for direct writes and preview. `runGit` keeps a
+ * checkout past 260 characters reachable; a miss must not look like ignored.
+ * `visible` means Git would show the file. `unknown` means Git did not answer.
+ * Preview runs before the planned exclude line is on disk, so a miss can still
+ * be hidden. A working-tree `.gitignore` negation, or an authored exclude
+ * suffix after MEX's block, still wins over that line. An info/exclude
+ * negation whose verbose line is unambiguously earlier than the planned block
+ * loses to that later hide. A lower-priority global negation does not win.
+ * Unresolved exclude location stays visible. Direct writes honor Git as answered. */
+function gitIgnoreState(root: string, path: string, plannedExclude = false): GitIgnoreState {
   const result = runGit({
     args: ["-C", root, "check-ignore", "-v", "-z", "--stdin", "--no-index"], input: path + "\0",
     mode: "once", maxBuffer: 4096, timeoutMs: 2_000,
   });
-  if (result.kind !== "ok") return result.kind === "exit" && result.status === 1;
-  const [source, , pattern] = result.stdout.split("\0");
-  return !(source?.split("/").at(-1) === ".gitignore" && !source.startsWith("/") && !/^[a-z]:/iu.test(source) && pattern?.startsWith("!"));
+  if (result.kind !== "ok" && !(result.kind === "exit" && result.status === 1)) return "unknown";
+  const [source, lineText, pattern] = result.stdout.split("\0");
+  const negated = !!pattern?.startsWith("!");
+  if (result.kind === "ok" && !negated) return "ignored";
+  if (!plannedExclude) return "visible";
+  if (!negated) return "ignored";
+  const from = (source ?? "").replace(/\\/gu, "/");
+  if (!from || posix.basename(from) === ".gitignore") return "visible";
+  if (from === "info/exclude" || from.endsWith("/info/exclude")) {
+    return plannedExcludeBeatsNegation(root, lineText) ? "ignored" : "visible";
+  }
+  return "ignored";
+}
+
+/** 1-based line of `index` in exclude text. Git reports the same numbering. */
+function excludeLineNumber(text: string, index: number): number {
+  let line = 1;
+  const end = Math.min(Math.max(index, 0), text.length);
+  for (let i = 0; i < end; i++) if (text.charCodeAt(i) === 10) line++;
+  return line;
+}
+
+/** True when a planned MEX hide would be a later info/exclude rule than this
+ * verbose match. An existing block is replaced in place; a missing block is
+ * appended after every current pattern. Unreadable or unnumbered matches stay
+ * false so the planned hide check fails closed. */
+function plannedExcludeBeatsNegation(root: string, lineText: string | undefined): boolean {
+  if (!/^[1-9][0-9]*$/u.test(lineText ?? "")) return false;
+  const line = Number(lineText);
+  const file = gitExcludePath(root);
+  if (!file) return false;
+  try {
+    const text = snapshotBytes(readSnapshot(file, 1024 * 1024))?.toString("latin1") ?? "";
+    const found = nativeExcludeBlock(text);
+    if (found) return line < excludeLineNumber(text, found.index);
+    return !!text && line <= excludeLineNumber(text, text.length);
+  } catch { return false; }
+}
+
+function hiddenFromGit(root: string, path: string): boolean {
+  const state = gitIgnoreState(root, path);
+  if (state === "ignored") return true;
+  if (state === "visible") return false;
+  // Unknown may fall back to exclude only when nothing authored can override that line.
+  return !hideOverridePossible(root, path) && excludeLists(root, path);
+}
+
+/** True when a working-tree `.gitignore` on the way to this path could override exclude.
+ * The normal case with no such file skips Git. A symlink or unreadable parent still asks Git. */
+function workingTreeIgnorePresent(root: string, rel: string): boolean {
+  const parts = rel.split("/").slice(0, -1);
+  let current = root;
+  for (let i = 0; i <= parts.length; i++) {
+    try {
+      const ignore = lstatSync(join(current, ".gitignore"));
+      if (ignore.isFile() || ignore.isSymbolicLink()) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT" && (error as NodeJS.ErrnoException).code !== "ENOTDIR") return true;
+    }
+    if (i === parts.length) break;
+    current = join(current, parts[i]!);
+    try {
+      const stat = lstatSync(current);
+      if (!stat.isDirectory() || stat.isSymbolicLink()) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT" || (error as NodeJS.ErrnoException).code === "ENOTDIR") return false;
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Authored lines after MEX's exclude block are later Git rules and can unhide a
+ * listed path. Comments and blank lines cannot. A link or unreadable exclude
+ * cannot prove the suffix is absent. Lines before the block lose to MEX's later
+ * exact hides, so the default checkout with no suffix still skips Git. */
+function authoredExcludeCanOverride(root: string): boolean {
+  const file = gitExcludePath(root);
+  if (!file) return !!gitRoot(root);
+  try {
+    const text = snapshotBytes(readSnapshot(file, 1024 * 1024))?.toString("latin1") ?? "";
+    const found = nativeExcludeBlock(text);
+    if (!found) return false;
+    for (const raw of text.slice(found.index + found[0].length).split(/\r?\n/u)) {
+      if (raw && !raw.startsWith("#")) return true;
+    }
+    return false;
+  } catch { return true; }
+}
+
+function hideOverridePossible(root: string, path: string): boolean {
+  return workingTreeIgnorePresent(root, path) || authoredExcludeCanOverride(root);
+}
+
+function personalHideState(root: string, path: string, preview: boolean, fallback: boolean): GitIgnoreState | undefined {
+  if (!fallback && !hideOverridePossible(root, path)) return undefined;
+  return gitIgnoreState(root, path, preview);
+}
+
+function gitignoreShowNote(path: string): string {
+  return path === "AGENTS.md" || scopedAgents(path)
+    ? `${path} was left out. This folder's .gitignore includes AGENTS.md, so Git would show the personal rule.`
+    : `${path} was left out. Git would show the personal rule.`;
 }
 
 function protectScope(root: string, path: string, isTracked: (path: string) => boolean | undefined, writer?: RecordWriter, preview?: NativeWritePreview): boolean {
@@ -382,10 +628,17 @@ function protectScope(root: string, path: string, isTracked: (path: string) => b
 function unprotectScope(root: string, path: string, isTracked: (path: string) => boolean | undefined, writer?: RecordWriter, preview?: NativeWritePreview): void {
   const ignore = scopeIgnorePath(path);
   if (isTracked(ignore) !== false) return;
-  const full = join(root, ignore);
+  const full = join(root, ...ignore.split("/"));
   const owned = scopeIgnore(root, path);
-  if (readText(full) === owned) writeExact(writer, full, owned, undefined, () => {
-    if (isTracked(ignore) !== false || existsSync(join(root, path))) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+  let current: string | undefined;
+  try { current = preview ? previewText(preview, full) : readText(full); } catch { return; }
+  if (current === owned) writeExact(writer, full, current, undefined, () => {
+    if (!scopeIgnoreReady(root, path) || isTracked(ignore) !== false || existsSync(join(root, path))) {
+      throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+    }
+    let now: string | undefined;
+    try { now = readText(full); } catch { throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use."); }
+    if (now !== owned) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
   }, preview);
 }
 
@@ -403,102 +656,507 @@ export interface WriteOptions {
   reader?: RecordReader;
 }
 
+const MAX_WORKTREES = 256;
+
+type ListedWorktree = { path: string; bare: boolean; prunable: boolean };
+
+function checkoutGitDir(root: string): "none" | "present" | "unknown" {
+  try { lstatSync(join(root, ".git")); return "present"; }
+  catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "none" : "unknown";
+  }
+}
+
+function absoluteWorktreePath(path: string): boolean {
+  return path.startsWith("/") || /^[A-Za-z]:[\\/]/u.test(path);
+}
+
+/** Worktree records from `git worktree list --porcelain -z`. Incomplete, quoted,
+ * or oversized listings stay unknown so a missing peer cannot be treated as absent. */
+function parseWorktreeListZ(porcelain: string): ListedWorktree[] | undefined {
+  if (!porcelain.includes("\0")) return undefined;
+  const records: string[][] = [];
+  let current: string[] = [];
+  for (const raw of porcelain.split("\0")) {
+    const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
+    if (!line) {
+      if (current.length) { records.push(current); current = []; }
+      continue;
+    }
+    current.push(line);
+  }
+  if (current.length) records.push(current);
+  if (!records.length || records.length > MAX_WORKTREES) return undefined;
+  const listed: ListedWorktree[] = [];
+  for (const lines of records) {
+    const head = lines[0];
+    if (!head?.startsWith("worktree ")) return undefined;
+    const path = head.slice("worktree ".length);
+    if (!path || path.startsWith("\"") || path.includes("\uFFFD") || !absoluteWorktreePath(path)) return undefined;
+    listed.push({
+      path,
+      bare: lines.includes("bare"),
+      prunable: lines.some(line => line === "prunable" || line.startsWith("prunable ")),
+    });
+  }
+  return listed;
+}
+
+function gitCommonDir(root: string): string | undefined {
+  const file = gitExcludePath(root);
+  return file ? dirname(dirname(file)) : undefined;
+}
+
+function worktreesFolder(common: string): "none" | "present" | "unknown" {
+  try {
+    const stat = lstatSync(join(common, "worktrees"));
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return "unknown";
+    return "present";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "none" : "unknown";
+  }
+}
+
+/** Git's linked worktrees for this checkout. Skip the Git start when the common
+ * dir has no worktrees folder. Unknown means Git did not finish a complete list. */
+function listLinkedWorktrees(root: string): { kind: "none" | "listed"; worktrees: ListedWorktree[] } | { kind: "unknown" } {
+  const gitDir = checkoutGitDir(root);
+  if (gitDir === "none") return { kind: "none", worktrees: [] };
+  if (gitDir === "unknown") return { kind: "unknown" };
+  const common = gitCommonDir(root);
+  if (!common) return { kind: "unknown" };
+  const folder = worktreesFolder(common);
+  if (folder === "none") return { kind: "none", worktrees: [] };
+  if (folder === "unknown") return { kind: "unknown" };
+  const result = runGit({ args: ["-C", root, "worktree", "list", "--porcelain", "-z"], maxBuffer: 4 * 1024 * 1024 });
+  if (result.kind !== "ok") return { kind: "unknown" };
+  const worktrees = parseWorktreeListZ(result.stdout);
+  return worktrees ? { kind: "listed", worktrees } : { kind: "unknown" };
+}
+
+type SiblingInspect = { kind: "self" | "missing" | "unrelated" | "unknown" } | { kind: "peer"; real: string };
+
+function inspectSibling(root: string, checkout: string): SiblingInspect {
+  try {
+    const stat = lstatSync(checkout);
+    if (stat.isSymbolicLink() || !stat.isDirectory()) return { kind: "unknown" };
+    const real = realPath(checkout);
+    if (real === root) return { kind: "self" };
+    if (!sharesGitExclude(root, real)) return { kind: "unrelated" };
+    return { kind: "peer", real };
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? { kind: "missing" } : { kind: "unknown" };
+  }
+}
+
+/** Known siblings plus Git's actual linked worktrees. Only real checkouts that
+ * share this exclude file are later inspected. Invalid listed paths and unproved
+ * peers make discovery unknown. Unrelated repositories stay unread. */
+function siblingCheckoutRoots(root: string, known: readonly string[]): { roots: string[]; unknown: boolean } {
+  const roots = new Set<string>();
+  let unknown = false;
+  for (const checkout of known) {
+    const found = inspectSibling(root, checkout);
+    if (found.kind === "peer") roots.add(found.real);
+    else if (found.kind === "unknown") unknown = true;
+  }
+  const listed = listLinkedWorktrees(root);
+  if (listed.kind === "unknown") return { roots: [...roots], unknown: true };
+  if (listed.kind === "listed") {
+    for (const worktree of listed.worktrees) {
+      if (worktree.bare) continue;
+      const found = inspectSibling(root, worktree.path);
+      if (found.kind === "self") continue;
+      if (found.kind === "peer") { roots.add(found.real); continue; }
+      if (worktree.prunable && found.kind === "missing") continue;
+      unknown = true;
+    }
+  }
+  return { roots: [...roots], unknown };
+}
+
 // Linked worktrees share Git's exclude file. Keep the paths still owned by the
 // other checkout even when removing all local rules from this one.
-function siblingExclusions(root: string, manifest: NativeManifest, checkouts: readonly string[]): string[] {
-  const peers = checkouts.filter(checkout => Object.keys(manifest.checkouts?.[checkout] ?? {}).length);
-  const exclude = peers.length ? excludeFile(root) : undefined;
-  if (!exclude || !existsSync(exclude)) return [];
-  const path = realPath(exclude);
+function provenSiblingCheckouts(root: string, checkouts: readonly string[]): string[] {
+  return checkouts.filter(checkout => {
+    try { return realPath(checkout) !== root && sharesGitExclude(root, checkout); }
+    catch { return false; }
+  });
+}
+
+function siblingManifestFiles(manifest: NativeManifest, checkout: string): Record<string, string> | undefined {
+  return manifest.checkouts?.[checkout] ?? Object.entries(manifest.checkouts ?? {}).find(([key]) => {
+    try { return realPath(key) === realPath(checkout); } catch { return false; }
+  })?.[1];
+}
+
+/** A stale sibling receipt is not an edit when that checkout's latest journal still proves the current generated bytes. */
+function siblingPersonalState(reader: RecordReader | RecordWriter | undefined, checkout: string, path: string, digest: string): ReturnType<typeof personalAgentsState> {
+  const state = personalAgentsState(checkout, path, digest);
+  if (state === "edited" && journalOwnsCurrentPersonalFile(reader, checkout, path)) return "owned";
+  return state;
+}
+
+function siblingStillPrivate(root: string, manifest: NativeManifest, checkouts: readonly string[], path: string, reader?: RecordReader | RecordWriter): boolean {
+  if (!personalLocalPath(path)) return false;
+  for (const checkout of provenSiblingCheckouts(root, checkouts)) {
+    const digest = siblingManifestFiles(manifest, checkout)?.[path];
+    if (!digest) continue;
+    const state = siblingPersonalState(reader, checkout, path, digest);
+    if (state === "unknown") return true;
+    if ((state === "owned" || state === "case") && !generatedIgnoreHides(checkout, path, path)) return true;
+  }
+  return false;
+}
+
+/** Presence of an unregistered linked-worktree path. Do not read that file. */
+function siblingPathKind(checkout: string, path: string): "absent" | "present" | "unknown" {
+  try {
+    const resolved = realPath(checkout);
+    if (path !== "AGENTS.md") {
+      const parent = existingParent(resolved, path);
+      if (!parent) return personalPathPresence(resolved, path) === "absent" ? "absent" : "unknown";
+    }
+    return personalPathPresence(resolved, path);
+  } catch { return "unknown"; }
+}
+
+/** Receipt for this path, including a case-only spelling already on disk. */
+function siblingReceipt(manifest: NativeManifest, checkout: string, path: string): { path: string; digest: string } | undefined {
+  const files = siblingManifestFiles(manifest, checkout);
+  if (!files) return undefined;
+  if (files[path]) return { path, digest: files[path]! };
+  const spelled = spelledPersonalPath(checkout, path);
+  if (spelled && spelled !== path && files[spelled]) return { path: spelled, digest: files[spelled]! };
+  return undefined;
+}
+
+/** A linked worktree already has a person's file at this path: no receipt, or a
+ * receipt whose bytes were edited. A generated marker alone is not ownership. */
+function siblingBlocksSharedHide(root: string, manifest: NativeManifest, checkouts: readonly string[], path: string, reader?: RecordReader | RecordWriter): boolean {
+  if (!personalLocalPath(path)) return false;
+  for (const checkout of provenSiblingCheckouts(root, checkouts)) {
+    const receipt = siblingReceipt(manifest, checkout, path);
+    if (receipt) {
+      const state = siblingPersonalState(reader, checkout, receipt.path, receipt.digest);
+      if (state === "owned" || state === "case" || state === "missing") continue;
+      return true;
+    }
+    if (siblingPathKind(checkout, path) !== "absent") return true;
+  }
+  return false;
+}
+
+function existingProtectedCopy(root: string, path: string, digest: string | undefined): boolean {
+  if (!digest || !personalLocalPath(path)) return false;
+  const state = personalAgentsState(root, path, digest);
+  // Keep a hide that already protects this copy. Do not add a new shared line.
+  return (state === "owned" || state === "case" || state === "unknown") && personalAgentsStillHidden(root, path);
+}
+
+/** One worktree discovery for paths a heal might newly hide. Unknown listing
+ * blocks every add so a shared exclude cannot conceal an unseen checkout. */
+export function evaluateAddedSharedHides(root: string, projectDirectory: string | undefined, paths: readonly string[], reader?: RecordReader | RecordWriter): {
+  unknown: boolean;
+  blocked: ReadonlySet<string>;
+} {
+  const unique = [...new Set(paths.filter(path => path === "AGENTS.md" || path.endsWith("/AGENTS.md")))];
+  if (!unique.length) return { unknown: false, blocked: new Set() };
+  let manifest: NativeManifest = { version: 1, files: {} };
+  if (projectDirectory) {
+    try { manifest = readNativeManifest(join(projectDirectory, LOCAL_MANIFEST)); }
+    catch { return { unknown: true, blocked: new Set(unique) }; }
+  }
+  let resolved: string;
+  try { resolved = realPath(root); }
+  catch { return { unknown: true, blocked: new Set(unique) }; }
+  const discovered = siblingCheckoutRoots(resolved, Object.keys(manifest.checkouts ?? {}));
+  if (discovered.unknown) return { unknown: true, blocked: new Set(unique) };
+  const blocked = new Set<string>();
+  for (const path of unique) {
+    if (siblingBlocksSharedHide(resolved, manifest, discovered.roots, path, reader)) blocked.add(path);
+  }
+  return { unknown: false, blocked };
+}
+
+function siblingExclusions(root: string, manifest: NativeManifest, checkouts: readonly string[], reader?: RecordReader | RecordWriter): string[] {
+  const peers = provenSiblingCheckouts(root, checkouts).filter(checkout => Object.keys(manifest.checkouts?.[checkout] ?? {}).length);
   const others = new Set<string>();
   for (const checkout of peers) {
     try {
-      const file = excludeFile(checkout);
-      if (!file || realPath(file) !== path) continue;
-      for (const name of Object.keys(manifest.checkouts![checkout])) others.add(name);
+      for (const [name, digest] of Object.entries(manifest.checkouts![checkout] ?? {})) {
+        if (personalLocalPath(name)) {
+          const state = siblingPersonalState(reader, checkout, name, digest);
+          // A known edit in the linked checkout must stay visible unless another checkout still needs the shared hide.
+          if (state === "edited") continue;
+        }
+        others.add(name);
+      }
     } catch { /* the other checkout might have been removed */ }
   }
   return [...others];
 }
 
-/** Only exact, untracked files with proof from a vanished scope are removed.
- * Older installations have no accompanying ignore file. */
+function recordedPathGone(root: string, name: string): boolean {
+  try { return !existsSync(join(root, ...name.split("/"))); }
+  catch { return false; }
+}
+
+function sharedManifestPaths(root: string): Set<string> | undefined {
+  try {
+    if (!existingParent(root, SHARED_MANIFEST)) return new Set();
+    const text = readText(join(root, SHARED_MANIFEST));
+    return text === undefined ? new Set() : new Set(Object.keys(parseManifest(text).files));
+  } catch { return undefined; }
+}
+
+function localRuleCandidate(name: string): boolean {
+  return scopedAgents(name) || namedScopedRule(name);
+}
+
+function containedRuleParent(root: string, name: string): boolean {
+  try {
+    if (name.split("/").some(part => part.toLowerCase() === ".git") || name.includes("\uFFFD")
+      || process.platform === "win32" && name.includes("\\")) return false;
+    const full = join(root, ...name.split("/"));
+    return realPath(dirname(full)) === absolutePath(dirname(full));
+  } catch { return false; }
+}
+
+/** Only a unique original-to-destination match with local-manifest or generated
+ * scoped ownership is removed. Ambiguous copies stay, including shared files. */
 function removeMovedRules(root: string, before: Record<string, string>, planned: Set<string>, result: NativeWrite, preview?: NativeWritePreview): string[] {
-  const missing = Object.entries(before).filter(([name]) =>
-    (scopedAgents(name) || namedScopedRule(name)) && !existsSync(join(root, posix.dirname(name))));
+  const missing = Object.entries(before).filter(([name]) => localRuleCandidate(name) && recordedPathGone(root, name));
   if (!missing.length) return [];
   const byHash = new Map<string, string[]>();
   for (const [name, digest] of missing) {
     const key = posix.basename(name) + ":" + digest;
     byHash.set(key, [...byHash.get(key) ?? [], name]);
   }
-  const list = (flags: string[]) => {
-    const result = runGit({
-      args: ["-C", root, "ls-files", "-z", ...flags, "--exclude-standard", "--",
+  const list = (args: string[], allowEmpty = false) => {
+    const listed = runGit({
+      args: ["-C", root, "ls-files", "-z", ...args, "--",
         ":(glob)**/AGENTS.md", ":(glob)**/.gitignore", ":(glob)**/mex-local-area-*.md"],
       maxBuffer: 256 * 1024,
     });
-    return result.kind === "ok" ? result.stdout.split("\0") : undefined;
+    if (listed.kind === "ok" || allowEmpty && listed.kind === "exit" && listed.status === 1) return listed.stdout.split("\0");
+    return undefined;
   };
   // Unknown is not an empty tree: a slow git must not delete a rule that may still be here.
-  const ignored = list(["--others", "--ignored"]), loose = list(["--others"]);
-  if (!ignored || !loose) return missing.map(([name]) => name);
-  const names = [...ignored, ...loose];
+  const ignored = list(["--others", "--ignored", "--exclude-standard"]);
+  const loose = list(["--others", "--exclude-standard"]);
+  const cached = list([], true);
+  if (!ignored || !loose || !cached) return missing.map(([name]) => name);
+  const shared = sharedManifestPaths(root);
+  if (!shared) return missing.map(([name]) => name);
+  const names = [...ignored, ...loose, ...cached];
   const byIgnore = new Map(missing.filter(([name]) => scopedAgents(name)).map(([name]) => [scopeIgnore(root, name), name]));
   const candidates = [...new Set(names.filter(Boolean).map(name =>
     posix.basename(name) === ".gitignore" ? posix.join(posix.dirname(name), "AGENTS.md") : name))]
-    .filter(name => (scopedAgents(name) || namedScopedRule(name)) && !planned.has(name) && !Object.hasOwn(before, name));
+    .filter(name => localRuleCandidate(name) && !planned.has(name) && !Object.hasOwn(before, name) && !shared.has(name));
   const known = trackMany(root, candidates.flatMap(name => scopedAgents(name) ? [name, scopeIgnorePath(name)] : [name]));
-  const retry = new Set<string>();
-  const resolved = new Set<string>();
-  for (const name of new Set(names.filter(Boolean).map(name =>
-    posix.basename(name) === ".gitignore" ? posix.join(posix.dirname(name), "AGENTS.md") : name))) {
-    if ((!scopedAgents(name) && !namedScopedRule(name)) || planned.has(name) || Object.hasOwn(before, name)) continue;
-    let original: string[] | undefined;
+  type Claim = {
+    dest: string; owner: string; current: string | undefined; currentHash: string | undefined;
+    ignoredBy: string | undefined; ignoreOwner: boolean; edited: boolean;
+  };
+  const claims: Claim[] = [];
+  const ambiguous = new Set<string>();
+  for (const name of candidates) {
     try {
-      if (name.split("/").some(part => part.toLowerCase() === ".git") || name.includes("\uFFFD")
-        || process.platform === "win32" && name.includes("\\")) continue;
-      const full = join(root, name);
-      if (realPath(dirname(full)) !== absolutePath(dirname(full))) continue;
+      if (!containedRuleParent(root, name)) continue;
+      const full = join(root, ...name.split("/"));
       const ignore = join(dirname(full), ".gitignore");
       const ignoredBy = scopedAgents(name) ? readText(ignore) : undefined;
-      const owner = ignoredBy === undefined ? undefined : byIgnore.get(ignoredBy);
-      if (owner) original = [owner];
+      const ignoreOwner = ignoredBy === undefined ? undefined : byIgnore.get(ignoredBy);
       const current = readText(full);
-      if (!owner && current?.includes(GENERATED_MARK)) original = byHash.get(posix.basename(name) + ":" + hash(current));
-      if (!original || current === undefined && !owner) continue;
-      const fileTracked = known.get(name);
-      const ignoreTracked = owner ? known.get(scopeIgnorePath(name)) : false;
-      // Unknown is not "untracked": a slow git must not delete a file that may be in the index.
-      if (fileTracked !== false || ignoreTracked !== false
-        || current !== undefined && (owner ? hash(current) !== before[owner] : ignoredBy?.startsWith("# mex: personal rules "))) {
-        original.forEach(path => retry.add(path));
+      const currentHash = current === undefined ? undefined : rawHashFile(full) ?? hash(current);
+      const hashOwners = current?.includes(GENERATED_MARK) && currentHash
+        ? byHash.get(posix.basename(name) + ":" + currentHash) ?? [] : [];
+      if (hashOwners.length > 1) {
+        hashOwners.forEach(path => ambiguous.add(path));
         result.kept.push(name);
         continue;
       }
-      // The source directory is gone. Uninstall must not recreate its contents
-      // at the destination when it replays the original writes.
-      if (current !== undefined) {
-        writeExact(undefined, full, current, undefined, preview ? () => {
-          if (tracked(root, name) !== false) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule was added to Git.");
-        } : undefined, preview, true);
-        result.removed.push(name);
+      let owner = ignoreOwner;
+      if (owner && hashOwners.length === 1 && hashOwners[0] !== owner) {
+        ambiguous.add(owner);
+        ambiguous.add(hashOwners[0]!);
+        result.kept.push(name);
+        continue;
       }
-      if (owner) writeExact(undefined, ignore, ignoredBy, undefined, preview ? () => {
-        if (tracked(root, scopeIgnorePath(name)) !== false || existsSync(full)) {
-          throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+      // A heal retargets the generated ignore to the new folder. Ownership still
+      // needs the unique local-manifest hash, never a guess from one vanished folder.
+      if (!owner && hashOwners.length === 1 && ignoredBy && scopedAgents(name)
+        && (ignoredBy === scopeIgnore(root, name) || ignoredBy === scopeIgnore(root, hashOwners[0]!))) {
+        owner = hashOwners[0];
+      }
+      if (!owner && hashOwners.length === 1 && (!ignoredBy || !ignoredBy.startsWith("# mex: personal rules "))) {
+        owner = hashOwners[0];
+      }
+      if (!owner) {
+        if (hashOwners.length === 1) {
+          ambiguous.add(hashOwners[0]!);
+          result.kept.push(name);
         }
-      } : undefined, preview, true);
-      for (const path of original) resolved.add(path);
+        continue;
+      }
+      if (current === undefined && !ignoreOwner && ignoredBy !== scopeIgnore(root, name)) continue;
+      const edited = current !== undefined && (currentHash !== before[owner] || !current.includes(GENERATED_MARK));
+      claims.push({ dest: name, owner, current, currentHash, ignoredBy, ignoreOwner: !!ignoreOwner, edited });
     } catch {
-      original?.forEach(path => retry.add(path));
+      result.kept.push(name);
+    }
+  }
+  const byOwner = new Map<string, Claim[]>();
+  const byDest = new Map<string, Claim[]>();
+  for (const claim of claims) {
+    byOwner.set(claim.owner, [...byOwner.get(claim.owner) ?? [], claim]);
+    byDest.set(claim.dest, [...byDest.get(claim.dest) ?? [], claim]);
+  }
+  const retry = new Set<string>(ambiguous);
+  const resolved = new Set<string>();
+  const plannedActions: Array<Claim & { action: "delete" | "unhide" | "conflict" }> = [];
+  for (const claim of claims) {
+    const owners = byDest.get(claim.dest) ?? [];
+    const dests = byOwner.get(claim.owner) ?? [];
+    if (ambiguous.has(claim.owner) || owners.length !== 1 || dests.length !== 1) {
+      retry.add(claim.owner);
+      if (!result.kept.includes(claim.dest)) result.kept.push(claim.dest);
+      continue;
+    }
+    const fileTracked = known.get(claim.dest);
+    const ownsIgnore = !!(claim.ignoredBy && (claim.ignoreOwner || claim.ignoredBy === scopeIgnore(root, claim.dest)
+      || claim.ignoredBy === scopeIgnore(root, claim.owner)));
+    const ignoreTracked = ownsIgnore ? known.get(scopeIgnorePath(claim.dest)) : false;
+    if (fileTracked !== false || ignoreTracked !== false) {
+      retry.add(claim.owner);
+      plannedActions.push({ ...claim, action: "conflict" });
+      continue;
+    }
+    if (claim.edited) {
+      plannedActions.push({ ...claim, action: "unhide" });
+      continue;
+    }
+    if (claim.current !== undefined && claim.currentHash !== before[claim.owner]) {
+      retry.add(claim.owner);
+      plannedActions.push({ ...claim, action: "conflict" });
+      continue;
+    }
+    plannedActions.push({ ...claim, action: "delete" });
+  }
+  for (const claim of plannedActions) {
+    const full = join(root, ...claim.dest.split("/"));
+    const ignore = join(dirname(full), ".gitignore");
+    try {
+      if (claim.action === "conflict") {
+        result.kept.push(claim.dest);
+        continue;
+      }
+      if (claim.action === "unhide") {
+        if (claim.ignoredBy && (claim.ignoreOwner || claim.ignoredBy === scopeIgnore(root, claim.dest)
+          || claim.ignoredBy === scopeIgnore(root, claim.owner))) {
+          writeExact(undefined, ignore, claim.ignoredBy, undefined, preview ? () => {
+            if (tracked(root, scopeIgnorePath(claim.dest)) !== false) {
+              throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+            }
+          } : undefined, preview, true);
+        }
+        result.kept.push(claim.dest);
+        resolved.add(claim.owner);
+        continue;
+      }
+      if (claim.current !== undefined) {
+        writeExact(undefined, full, claim.current, undefined, preview ? () => {
+          if (tracked(root, claim.dest) !== false) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule was added to Git.");
+        } : undefined, preview, true);
+        result.removed.push(claim.dest);
+      }
+      if (claim.ignoredBy && (claim.ignoreOwner || claim.ignoredBy === scopeIgnore(root, claim.dest)
+        || claim.ignoredBy === scopeIgnore(root, claim.owner))) {
+        writeExact(undefined, ignore, claim.ignoredBy, undefined, preview ? () => {
+          if (tracked(root, scopeIgnorePath(claim.dest)) !== false || existsSync(full)) {
+            throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+          }
+        } : undefined, preview, true);
+      }
+      resolved.add(claim.owner);
+    } catch {
+      retry.add(claim.owner);
     }
   }
   for (const [name] of missing) {
     if (resolved.has(name) || retry.has(name)) continue;
-    result.notes.push(`If you moved ${name} out of this repo, delete that generated file there. MEX can't remove files outside this repo.`);
+    if (!existsSync(join(root, posix.dirname(name)))) {
+      result.notes.push(`If you moved ${name} out of this repo, delete that generated file there. MEX can't remove files outside this repo.`);
+    }
   }
   return [...retry];
+}
+
+function journaledNativeFile(writer: RecordWriter, root: string, name: string): boolean {
+  const rows = writer.db.prepare("SELECT path FROM installs WHERE key=? LIMIT ?")
+    .all("native-v1:file", 16_384) as Array<{ path: string }>;
+  for (const row of rows) {
+    const rel = relative(root, row.path);
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) continue;
+    if (rel.split(sep).join("/") === name) return true;
+  }
+  return false;
+}
+
+/** Exact local-manifest ownership for a healed destination the journal never
+ * wrote. Original journaled paths keep before/after restore semantics. */
+function removeHealedRecordedRules(writer: RecordWriter, root: string, recorded: Record<string, string>, result: NativeWrite): string[] {
+  const names = Object.keys(recorded).filter(name => name === "AGENTS.md" || localRuleCandidate(name));
+  const present = names.filter(name => !recordedPathGone(root, name) && !journaledNativeFile(writer, root, name));
+  if (!present.length) return [];
+  const shared = sharedManifestPaths(root);
+  if (!shared) return present;
+  const known = trackMany(root, present.flatMap(name => scopedAgents(name) ? [name, scopeIgnorePath(name)] : [name]));
+  const kept: string[] = [];
+  for (const name of present) {
+    if (shared.has(name)) continue;
+    const digest = recorded[name]!;
+    const full = join(root, ...name.split("/"));
+    try {
+      if (!containedRuleParent(root, name) && name !== "AGENTS.md") { kept.push(name); continue; }
+      const current = readText(full);
+      if (current === undefined) continue;
+      const currentHash = rawHashFile(full) ?? hash(current);
+      const fileTracked = known.get(name);
+      if (fileTracked !== false) { kept.push(name); continue; }
+      const ignore = scopedAgents(name) ? scopeIgnorePath(name) : undefined;
+      const ignoredBy = ignore ? readText(join(root, ...ignore.split("/"))) : undefined;
+      const ownsIgnore = ignoredBy === scopeIgnore(root, name);
+      if (ownsIgnore && tracked(root, ignore!) !== false) { kept.push(name); continue; }
+      if (currentHash !== digest || !current.includes(GENERATED_MARK)) {
+        if (ownsIgnore) {
+          writeExact(undefined, join(root, ...ignore!.split("/")), ignoredBy, undefined, () => {
+            if (tracked(root, ignore!) !== false) {
+              throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+            }
+          }, undefined, true);
+        }
+        kept.push(name);
+        continue;
+      }
+      writeExact(undefined, full, current, undefined, () => {
+        if (tracked(root, name) !== false) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule was added to Git.");
+      }, undefined, true);
+      result.removed.push(name);
+      if (ownsIgnore && !existsSync(full)) {
+        writeExact(undefined, join(root, ...ignore!.split("/")), ignoredBy, undefined, () => {
+          if (tracked(root, ignore!) !== false || existsSync(full)) {
+            throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+          }
+        }, undefined, true);
+      }
+    } catch { kept.push(name); }
+  }
+  return kept;
 }
 
 /** Apply a plan. Shared files go to the working tree; local ones too, hidden from git. */
@@ -524,7 +1182,15 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     const manifest = parseManifest(currentManifest);
     const perCheckout = sharing === "local" && options.siblingCheckouts !== undefined;
     const before = perCheckout ? { files: manifest.checkouts?.[root] ?? manifest.files } : manifest;
-    const elsewhere = perCheckout ? siblingExclusions(root, manifest, options.siblingCheckouts!) : [];
+    const knownSiblings = options.siblingCheckouts ?? Object.keys(manifest.checkouts ?? {});
+    const discovered = sharing === "local" ? siblingCheckoutRoots(root, knownSiblings) : { roots: [...knownSiblings], unknown: false };
+    // Unknown worktree discovery must not rewrite excludes or delete owned files.
+    if (sharing === "local" && discovered.unknown) {
+      result.notes.push("Personal rule files were left unchanged. Git didn't finish listing linked worktrees.");
+      continue;
+    }
+    const siblingRoots = discovered.roots;
+    const elsewhere = perCheckout ? siblingExclusions(root, manifest, siblingRoots, reader) : [];
     // Preflight both planned output and old cleanup paths. A manifest never
     // authorizes following a link, traversing outside, or touching other files.
     const paths = new Set([...Object.keys(before.files), ...files.map(f => f.path)]);
@@ -533,8 +1199,11 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       if (existingParent(root, path)) readText(join(root, ...path.split("/")));
     }
     const local = sharing === "local";
-    const oldExclude = local && [...paths, ...elsewhere].some(scopedAgents) ? excludeFile(root) : undefined;
-    const previousBlock = oldExclude ? nativeExcludeBlock(snapshotBytes(readSnapshot(oldExclude, 1024 * 1024))?.toString("latin1") ?? "") : undefined;
+    const oldExclude = local ? excludeFile(root) : undefined;
+    const previousExclude = oldExclude
+      ? snapshotBytes(preview?.snapshot(oldExclude) ?? readSnapshot(oldExclude, 1024 * 1024))?.toString("latin1") ?? ""
+      : "";
+    const previousBlock = oldExclude ? nativeExcludeBlock(previousExclude) : undefined;
     const listed = new Set((previousBlock?.[0] ?? "").split(/\r?\n/u).map(decodePatternLine));
     const needsExclude = (path: string) => {
       if (!scopedAgents(path)) return true;
@@ -553,18 +1222,86 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     };
     const fallbackScopes = new Set<string>();
     const protectedScopes = new Set<string>();
+    const released = new Set<string>();
+    // Filled as this write records ownership. A later exclude pass must judge
+    // the current checkout against these hashes, not the pre-write manifest.
+    const after: NativeManifest = { version: 1, files: {} };
     if (isTracked) for (const path of paths) {
       if (scopedAgents(path) && unownedScopeIgnore(root, path, isTracked)) fallbackScopes.add(path);
     }
+    if (local) for (const path of paths) {
+      if (!personalLocalPath(path)) continue;
+      const digest = before.files[path];
+      if (!digest || !existingParent(root, path)) continue;
+      try {
+        const full = join(root, ...path.split("/"));
+        const current = readText(full);
+        if (current === undefined) continue;
+        const state = personalAgentsState(root, path, digest);
+        if (state === "unknown") continue;
+        if (!localAgentsOwned(root, path, digest) && !journalOwnsCurrentPersonalFile(reader, root, path)) released.add(path);
+      } catch { /* unreadable is unknown: keep the current hide */ }
+    }
+    const digestInCheckout = (checkout: string, path: string) => {
+      if (checkout !== root) return manifest.checkouts?.[checkout]?.[path];
+      // Preview still sees the bytes on disk. Use the planned hash only after a real write.
+      if (preview && Object.hasOwn(before.files, path)) return before.files[path];
+      return Object.hasOwn(after.files, path) ? after.files[path] : before.files[path];
+    };
+    const editedInCheckout = (checkout: string, path: string) => {
+      const digest = digestInCheckout(checkout, path);
+      if (!digest || !personalLocalPath(path) || personalAgentsState(checkout, path, digest) !== "edited") return false;
+      // A stale manifest must not unhide the current generated bytes the journal still proves.
+      return !journalOwnsCurrentPersonalFile(reader, checkout, path);
+    };
+    const siblingNeedsHide = (path: string) => siblingStillPrivate(root, manifest, siblingRoots, path, reader);
+    const worktreeScopeIgnoreSafe = (path: string) =>
+      !!isTracked && scopedAgents(path) && !fallbackScopes.has(path) && !unownedScopeIgnore(root, path, isTracked);
+    const refusedShared = new Set<string>();
+    const keptSharedConflict = new Set<string>();
+    const protectedCopy = (path: string, digest: string | undefined) =>
+      existingProtectedCopy(root, path, digest)
+      || (personalLocalPath(path) && journalOwnsCurrentPersonalFile(reader, root, path) && personalAgentsStillHidden(root, path));
+    if (local) for (const path of paths) {
+      if (!siblingBlocksSharedHide(root, manifest, siblingRoots, path, reader)) continue;
+      if (worktreeScopeIgnoreSafe(path)) continue;
+      if (protectedCopy(path, before.files[path])) keptSharedConflict.add(path);
+      else refusedShared.add(path);
+    }
+    const sharedEditConflict = (path: string) => siblingNeedsHide(path) && (
+      editedInCheckout(root, path)
+      || provenSiblingCheckouts(root, siblingRoots).some(checkout => editedInCheckout(checkout, path))
+    );
+    const notedConflict = new Set<string>();
+    const noteSharedConflict = (path: string) => {
+      if (notedConflict.has(path)) return;
+      if (keptSharedConflict.has(path) || sharedEditConflict(path)) {
+        notedConflict.add(path);
+        result.notes.push(`${path} is still hidden because a linked worktree keeps a personal rule at that path. Change or remove the edited copy, or give each folder its own Git ignore, then run mex again.`);
+      }
+    };
+    const noteAuthoredSibling = (path: string) => {
+      if (notedConflict.has(path)) return;
+      notedConflict.add(path);
+      result.notes.push(`${path} was not written. A linked worktree already has that file, and Git's shared exclude would hide it.`);
+    };
     const personalExcludePaths = (names: Iterable<string>) => [
-      ...elsewhere.filter(needsExclude),
-      ...[...names].filter(path => !protectedScopes.has(path) && (needsExclude(path) || fallbackScopes.has(path))),
+      ...elsewhere.filter(path => !refusedShared.has(path)
+        && (keptSharedConflict.has(path) || siblingNeedsHide(path) || !siblingBlocksSharedHide(root, manifest, siblingRoots, path, reader))
+        && (needsExclude(path) || siblingNeedsHide(path) || keptSharedConflict.has(path))),
+      ...[...names].filter(path => {
+        if (refusedShared.has(path)) return false;
+        if (keptSharedConflict.has(path)) { noteSharedConflict(path); return true; }
+        if (siblingBlocksSharedHide(root, manifest, siblingRoots, path, reader) && !worktreeScopeIgnoreSafe(path)) return false;
+        if (siblingNeedsHide(path)) { noteSharedConflict(path); return true; }
+        return !released.has(path) && !protectedScopes.has(path) && !editedInCheckout(root, path)
+          && (needsExclude(path) || fallbackScopes.has(path));
+      }),
     ];
     if (local && !setExcluded(root, personalExcludePaths(paths), reader, preview)) {
       if (files.length) result.notes.push("Couldn't hide local rule files; personal files were not written.");
       continue;
     }
-    const after: NativeManifest = { version: 1, files: {} };
     const planned = new Set(files.map(f => f.path));
     for (const name of local ? removeMovedRules(root, before.files, planned, result, preview) : []) {
       // Keep the ownership proof so a later rebuild can finish the cleanup.
@@ -581,13 +1318,36 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
           continue;
         }
       }
+      if (keptSharedConflict.has(file.path)) noteSharedConflict(file.path);
+      if (refusedShared.has(file.path)) {
+        noteAuthoredSibling(file.path);
+        if (protectedCopy(file.path, before.files[file.path])) {
+          result.kept.push(file.path);
+          after.files[file.path] = before.files[file.path]!;
+          continue;
+        }
+        planned.delete(file.path);
+        if (before.files[file.path]) after.files[file.path] = before.files[file.path];
+        continue;
+      }
       // parentOf would create this leaf, and then a folder that was already there
       // would look the same as one this write created. Check existing ancestors
       // only; the journaled write claims the leaf when it is the call that creates it.
       existingParent(root, file.path);
       const full = join(root, ...file.path.split("/"));
       const current = readText(full);
-      if (current !== undefined && !current.includes(GENERATED_MARK)) { result.notes.push(`${file.path} is yours; not written.`); continue; }
+      const currentDigest = current === undefined ? undefined : rawHashFile(full) ?? hash(current);
+      const releaseHidden = () => {
+        if (!local || !personalLocalPath(file.path)) return;
+        if (scopedAgents(file.path)) releaseGeneratedScopeIgnore(root, file.path, scopeIgnore(root, file.path), writer, preview);
+        if (siblingNeedsHide(file.path) || keptSharedConflict.has(file.path)) { noteSharedConflict(file.path); return; }
+        released.add(file.path);
+      };
+      if (current !== undefined && !current.includes(GENERATED_MARK)) {
+        result.notes.push(`${file.path} is yours; not written.`);
+        releaseHidden();
+        continue;
+      }
       const converted = !local && current !== undefined && current !== file.text
         ? convertedSharedFile(root, file.path, current, before.files[file.path]) : undefined;
       if (current !== file.text && converted !== file.text && dropsLearned(file.path, current, file.text)) {
@@ -596,10 +1356,11 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
         if (before.files[file.path]) after.files[file.path] = before.files[file.path];
         continue;
       }
-      if (current !== undefined && current !== file.text && converted === undefined && hash(current) !== before.files[file.path]
-        && !journalOwnsNativeFile(reader, full, current)) {
+      if (current !== undefined && current !== file.text && converted === undefined && currentDigest !== before.files[file.path]
+        && !journalOwnsCurrentPersonalFile(reader, root, file.path)) {
         result.kept.push(file.path);
         if (before.files[file.path]) after.files[file.path] = before.files[file.path];
+        releaseHidden();
         continue;
       }
       if (isTracked && scopedAgents(file.path) && !fallbackScopes.has(file.path)) {
@@ -618,18 +1379,39 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
           continue;
         }
       }
-      // A negation in the folder's own .gitignore beats exclude. Writing the file would show it in Git.
-      if (fallbackScopes.has(file.path) && !(preview ? ignoredWithPlannedExclude(root, file.path) : hiddenFromGit(root, file.path))) {
-        result.notes.push(`${file.path} was left out. This folder's .gitignore includes AGENTS.md, so Git would show the personal rule.`);
+      // A negation in a working-tree .gitignore beats exclude. Writing the file would show it in Git.
+      // Unknown is not hidden and not visible: keep an existing copy, and do not write a new one.
+      const hide = local && !protectedScopes.has(file.path)
+        ? personalHideState(root, file.path, !!preview, fallbackScopes.has(file.path))
+        : undefined;
+      if (hide === "visible" || hide === "unknown") {
+        const owned = protectedCopy(file.path, before.files[file.path])
+          || (current !== undefined && !!before.files[file.path] && current.includes(GENERATED_MARK)
+            && (currentDigest === before.files[file.path] || hash(current) === before.files[file.path]));
+        const unknown = hide === "unknown";
+        if (owned && (keptSharedConflict.has(file.path) || unknown)) {
+          result.kept.push(file.path);
+          result.notes.push(unknown
+            ? gitSlowSentence(`check whether Git hides ${file.path}`)
+            : gitignoreShowNote(file.path));
+          after.files[file.path] = before.files[file.path]!;
+          continue;
+        }
+        result.notes.push(unknown
+          ? gitSlowSentence(`check whether Git hides ${file.path}`)
+          : gitignoreShowNote(file.path));
         planned.delete(file.path);
         continue;
       }
       if (current === file.text || converted === file.text) result.unchanged.push(file.path);
       else {
-        writeExact(writer, full, current, file.text, isTracked && (preview || scopedAgents(file.path)) ? () => {
+        writeExact(writer, full, current, file.text, isTracked && (preview || scopedAgents(file.path) || local && personalLocalPath(file.path)) ? () => {
           if (isTracked(file.path) !== false || (scopedAgents(file.path) && (protectedScopes.has(file.path)
             ? readText(join(root, scopeIgnorePath(file.path))) !== scopeIgnore(root, file.path)
-            : !hiddenFromGit(root, file.path)))) {
+            : !hiddenFromGit(root, file.path)))
+            || (local && personalLocalPath(file.path) && !scopedAgents(file.path)
+              && (!excludeLists(root, file.path)
+                || hideOverridePossible(root, file.path) && !hiddenFromGit(root, file.path)))) {
             throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git protection changed.");
           }
         } : undefined, preview);
@@ -649,8 +1431,15 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
         after.files[path] = wrote;
         continue;
       }
-      if (current === undefined || current.includes(GENERATED_MARK) && (hash(current) === wrote
+      if (current === undefined || current.includes(GENERATED_MARK) && ((rawHashFile(full) ?? hash(current)) === wrote
         || !local && convertedSharedFile(root, path, current, wrote) !== undefined)) {
+        if (local && current !== undefined && personalLocalPath(path)
+          && hideOverridePossible(root, path) && gitIgnoreState(root, path, !!preview) === "unknown") {
+          result.kept.push(path);
+          after.files[path] = wrote;
+          result.notes.push(gitSlowSentence(`check whether Git hides ${path}`));
+          continue;
+        }
         if (current !== undefined) {
           writeExact(writer, full, current, undefined, preview && isTracked ? () => {
             if (isTracked(path) !== false) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule was added to Git.");
@@ -669,8 +1458,44 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       if (Buffer.byteLength(text) > 128 * 1024) throw new KnowledgeError("STORE_LIMIT", "The generated-file manifest is full.");
       writeExact(writer, manifestFile, currentManifest, text, undefined, preview);
     }
-    if (local && !setExcluded(root, personalExcludePaths(Object.keys(after.files)), reader, preview)) {
+    if (local) for (const path of released) {
+      if (scopedAgents(path)) releaseGeneratedScopeIgnore(root, path, scopeIgnore(root, path), writer, preview);
+    }
+    const nextExclude = local ? personalExcludePaths(Object.keys(after.files)) : [];
+    if (local && !setExcluded(root, nextExclude, reader, preview)) {
       if (Object.keys(after.files).length) result.notes.push("Couldn't hide local rule files: no git exclude file here.");
+    }
+    if (local && preview) {
+      const exclude = excludeFile(root);
+      if (exclude) preview.watch(exclude);
+      // Recheck hide and sibling conflicts only for files this apply writes or
+      // newly hides. Edited copies stay in the plan and receipt while their
+      // hide is released, and must not block that reveal.
+      const alreadyExcluded = (path: string) => excludePatterns(path).some(line => listed.has(line));
+      const hidePaths = [...new Set([
+        ...result.written.filter(path => paths.has(path) && personalLocalPath(path)),
+        ...nextExclude.filter(path => paths.has(path) && personalLocalPath(path) && !alreadyExcluded(path)),
+      ])];
+      const blockedAtPreview = new Set(hidePaths.filter(path => siblingBlocksSharedHide(root, manifest, siblingRoots, path, reader)));
+      preview.beforeApply(live => {
+        const discovered = siblingCheckoutRoots(root, knownSiblings);
+        if (discovered.unknown) {
+          throw new KnowledgeError("UNSAFE_NATIVE", "Git didn't finish listing linked worktrees.");
+        }
+        for (const path of hidePaths) {
+          if (!blockedAtPreview.has(path) && siblingBlocksSharedHide(root, manifest, discovered.roots, path, live)
+            && !worktreeScopeIgnoreSafe(path)) {
+            throw new KnowledgeError("UNSAFE_NATIVE", `${path} was not written. A linked worktree already has that file, and Git's shared exclude would hide it.`);
+          }
+          if (!protectedScopes.has(path) && hideOverridePossible(root, path)) {
+            const hide = gitIgnoreState(root, path, true);
+            if (hide === "unknown") {
+              throw new KnowledgeError("UNSAFE_NATIVE", gitSlowSentence(`check whether Git hides ${path}`));
+            }
+            if (hide !== "ignored") throw new KnowledgeError("UNSAFE_NATIVE", gitignoreShowNote(path));
+          }
+        }
+      });
     }
   }
   return result;
@@ -687,10 +1512,15 @@ export function restoreMovedNativeFiles(writer: RecordWriter): { restored: strin
       const directory = containedDirectory(writer.location.home, ["projects", project]);
       if (!directory || realPath(root) !== root) continue;
       const manifest = parseManifest(readText(join(directory, LOCAL_MANIFEST)));
+      const recorded = manifest.checkouts?.[root] ?? manifest.files;
       const result: NativeWrite = { written: [], unchanged: [], removed: [], kept: [], notes: [] };
-      const remaining = removeMovedRules(root, manifest.checkouts?.[root] ?? manifest.files, new Set(), result);
+      const missing = Object.fromEntries(Object.entries(recorded).filter(([name]) => recordedPathGone(root, name)));
+      // Delete still-owned recorded files first, including a healed destination
+      // whose original folder is still present, so exclude rollback cannot show them.
+      const keptHere = removeHealedRecordedRules(writer, root, recorded, result);
+      const remaining = removeMovedRules(root, missing, new Set(), result);
       restored.push(...result.removed.map(path => join(root, path)));
-      conflicts.push(...[...result.kept, ...remaining].map(path => join(root, path)));
+      conflicts.push(...[...result.kept, ...keptHere, ...remaining].map(path => join(root, path)));
       notes.push(...result.notes);
     } catch { conflicts.push(root); }
   }

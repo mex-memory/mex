@@ -9,29 +9,7 @@ import {
   isWikiDiagnosticCode,
   sortDiagnostics,
   type WikiDiagnostic,
-  type WikiDiagnosticCode,
 } from "../diagnostic.js";
-import { createEntityValidator, detectRevisionDivergence, validateEntity, validateEntitySetIdentity, type WikiLifecycleState } from "../entity.js";
-import { validateRelationGraph, type RelationSubject, type WikiRelationRef, type WikiRelationType } from "../relation.js";
-import {
-  buildTopicIndex,
-  resolveTopicOrDiagnose,
-  validateTopicHierarchy,
-  validateTopicMembership,
-  PARENT_TOPIC_RELATION,
-  type TopicSubject,
-} from "../topic.js";
-import { findDuplicateSources, reportUnresolvedSources, validateSource } from "../source.js";
-import { validateGrounding, verifyGroundingProvenance } from "../grounding.js";
-import { checkOperationPreconditions, validateOperation, type WikiOperationType } from "../operation.js";
-import { entityContentHash } from "../hash.js";
-import { rootContext } from "../validate.js";
-import { generateEntityId, type EntityId } from "../ids.js";
-import { entity, grounding, location, ids } from "./helpers.js";
-import { parseWikiMarkdown } from "../../markdown/codec.js";
-
-
-
 
 describe("diagnostic registry", () => {
   it("contains every code the build spec lists as a minimum", () => {

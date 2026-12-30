@@ -3,6 +3,7 @@
  * needs. Only these go into the agents' own rule files.
  */
 import type { KnowledgeEntry } from "./entry.js";
+import { isUnsupportedInference } from "./unsupported.js";
 export { LEARNED_ALWAYS_ON_SETTING } from "./learned-scope.js";
 
 export type Verdict = "held" | "changed" | "broken" | "unknown";
@@ -51,6 +52,7 @@ export function selectNative(candidates: Candidate[], verdicts: ReadonlyMap<stri
     const m = c.entry.mex;
     const verdict = verdicts.get(`${c.level}/${m.id}`);
     if (isLearned(c.entry)) skip(c, LEARNED_BY_HOOKS);
+    else if (isUnsupportedInference(c.entry)) skip(c, "unsupported automatic code-fact");
     else if (m.status === "proposed") skip(c, "not yet accepted");
     else if (m.status !== "active") skip(c, "retired");
     else if (m.source.type === "rule-file") skip(c, "already in a rule file");

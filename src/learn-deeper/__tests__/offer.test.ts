@@ -9,26 +9,33 @@ import * as agents from "../../model-runner/agents.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
 import * as launcher from "../../hooks/shim/launcher.js";
 import * as background from "../../record/background.js";
-import { openRecord, openRecordReadOnly } from "../../record/index.js";
+import { openRecord, openRecordReadOnly, type RecordWriter } from "../../record/index.js";
 import * as forge from "../forge.js";
 import { PinnedTree } from "../git.js";
-import { CEILING_WAIT } from "../../model-runner/consent.js";
+import { CEILING_WAIT, recordedModelSpend } from "../../model-runner/consent.js";
+import { claimModelBatch, enqueueModelBatch, recoverModelBatches } from "../../model-runner/budget-queue.js";
 import { enqueueJob, ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
+import { ZERO } from "../../record/usage.js";
+import { ForgeClient } from "../forge.js";
 import { createLearnKind } from "../job.js";
 import { readActivity } from "../activity.js";
 import { LEARN_KIND, Plan, reviewWindow } from "../plan.js";
 import { type ReviewResult, type ReviewRun } from "../review-read.js";
 import { analysisRows, comingSoonAgent, COMING_SOON, OFFER_NOT_PREPARED, offerIntroduction, offerLearning, partialReadLine, runLearnCommand } from "../offer.js";
-import { Gaps, groupLeftOut, leftOutLines, mergeGapLines } from "../harvest/evidence.js";
+import { Gaps, groupLeftOut, leftOutLines, mergeGapLines, newCandidate } from "../harvest/evidence.js";
 import * as harvest from "../harvest/index.js";
+import type { HarvestPlan } from "../harvest/types.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { Rich } from "../../repo-start/rich.js";
 import { renderAnalysisActivity, renderReviewProgress } from "../../repo-start/analysis-screen.js";
 import { TerminalBlock } from "../../repo-start/select.js";
 import * as record from "../../record/index.js";
-import { CURSOR_KEY } from "../pipeline.js";
-import { SCHEDULE } from "../weekly-schedule.js";
+import { CURSOR_KEY, initialState } from "../pipeline.js";
+import { learningRunPrefix, reviewReadPrefix } from "../../record/learning-rows.js";
+import { SCHEDULE, WEEKLY_KIND, saveWeeklySchedule } from "../weekly-schedule.js";
 import { recentInput, recentReservation } from "../recent-decisions.js";
+import { reviewUnits } from "../pr-units.js";
+import { sourceDigest } from "../source.js";
 
 let root: string, projectId: string, base: string;
 
@@ -161,9 +168,17 @@ it("prints measured source counts without estimates through the non-interactive 
   expect(quote[0]).toContain("MEX also checked 1 contributor doc and 10 closed issues.");
   expect(quote[0]).not.toContain("newest");
   expect(details.join("\n")).not.toMatch(/Usage:|tokens?|ceiling|estimat|% of your recorded/iu);
+  expect(details.some(line => line.startsWith("Checkout: "))).toBe(true);
+  expect(details.some(line => line.startsWith("Revision: main at "))).toBe(true);
+  expect(details.some(line => line.startsWith("Source: github.com example/memory on remote origin"))).toBe(true);
+  expect(details.some(line => line.startsWith("History: "))).toBe(true);
+  expect(details.some(line => line.startsWith("Cost: ") && line.includes("mex does not bill you."))).toBe(true);
+  expect(details.some(line => line.startsWith("Cost: ") && line.includes("subscription or by API usage"))).toBe(true);
+  expect(quote.join("\n")).toContain("cannot tell whether this account is billed as a subscription or by API usage");
   // The fixture's pull requests now carry a reviewer's comment, so the census counts them too.
   expect(details.some(line => line.startsWith("What it found: "))).toBe(true);
-  expect(details).toContain("Agent: Codex · uses your ChatGPT plan");
+  expect(details).toContain("Agent: Codex · uses your Codex account");
+  expect(details.join("\n")).not.toMatch(/uses your ChatGPT plan|uses your Claude plan/u);
   expect(details.join("\n")).not.toMatch(/Source gap|Opus|Haiku|gpt-/u);
   expect(details).toContain("What it reads: 5 pull requests (reviews, discussions, descriptions), 1 contributor doc, 10 closed issues · last 18 months");
   expect(details.some(line => line.startsWith("Time:"))).toBe(false);
@@ -217,12 +232,16 @@ it("reports the same source gap in the offer and preview, even without a local r
   expect(confirm).toHaveBeenCalledTimes(1);
   const told = String(confirm.mock.calls[0]?.[0].join("\n"));
   expect(told).toContain("GitLab merge requests aren't read in this version.");
+  expect(told).toContain("The existing GitLab sign-in is reused");
+  expect(told).toContain("cannot see that sign-in's permissions");
   expect(told).not.toContain("GitHub");
   expect(told).not.toContain("0 pull requests");
   expect(told).not.toContain("glab auth login");
   expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("Source gap");
   expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("Afterwards");
   expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("0 pull requests");
+  expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("GitHub");
+  expect(confirm.mock.calls[0]?.[1].join("\n")).toContain("The existing GitLab sign-in is reused");
 
   vi.mocked(agents.detectAgents).mockReturnValue([]);
   vi.stubEnv("MEX_HOOK_BINARY", join(base, "absent"));
@@ -718,7 +737,7 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
   } finally { reader.close(); }
 }, 30_000);
 
-it.each([false, true])("retains the approved scope when a deferred read switches from upstream to a fork (legacy=%s)", async legacy => {
+it.each([false, true])("keeps the approved source and ceiling when a deferred read finds a different repository (legacy=%s)", async legacy => {
   addRemote();
   const stop = new AbortController();
   const reviewRun: ReviewRun = {
@@ -743,13 +762,15 @@ it.each([false, true])("retains the approved scope when a deferred read switches
     githubReadFixture(String(input), init) ?? Response.json({ data: {} })));
   registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
   try {
-    for (let step = 0; step < 50 && !JSON.parse(saved().checkpoint ?? "{}").prepared; step++) {
+    for (let step = 0; step < 8 && !["done", "done with gaps", "failed"].includes(saved().state); step++) {
       expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
-      expect(saved().state).not.toBe("done with gaps");
     }
-    expect(JSON.parse(saved().checkpoint!).prepared).toMatchObject({
-      source: { slug: "example/memory" }, ceiling: plan.ceiling, harvest: { budget: plan.harvest.budget },
+    expect(saved().state).toBe("done with gaps");
+    expect(JSON.parse(saved().params)).toMatchObject({
+      source: { slug: "upstream/memory" }, ceiling: plan.ceiling, harvest: { budget: plan.harvest.budget },
     });
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "Source access changed. Run mex learn to start it again." });
   } finally {
     registerJobKind(createLearnKind());
     writer.close();
@@ -1196,8 +1217,10 @@ it("offers only Claude Code and Codex, then confirms before anything starts", as
   const flat = text.replace(/\s+/g, " ");
   expect(text).toContain("[Enter] start (recommended)   [d] details   [s] skip");
   expect(text).toContain("you use it most");
-  expect(text).toContain("uses your Claude plan");
-  expect(text).toContain("uses your ChatGPT plan");
+  expect(text).toContain("uses your Claude Code account");
+  expect(text).toContain("uses your Codex account");
+  expect(text).not.toContain("uses your Claude plan");
+  expect(text).not.toContain("uses your ChatGPT plan");
   expect(text).toContain("What it reads:");
   expect(text).toContain("What it found:");
   expect(text).not.toContain("Source gap");
@@ -1209,7 +1232,12 @@ it("offers only Claude Code and Codex, then confirms before anything starts", as
   const question = text.lastIndexOf("Start deep analysis with Codex?");
   expect(question).toBeGreaterThan(0);
   const confirm = text.slice(question);
-  expect(confirm.replace(/\s+/g, " ")).toContain("It uses your ChatGPT plan and runs in the background. Usage depends on how much history mex reads.");
+  expect(confirm.replace(/\s+/g, " ")).toContain("It uses your Codex account and runs in the background.");
+  expect(confirm.replace(/\s+/g, " ")).toContain("Subscription or usage billing depends on the client and is unknown.");
+  expect(confirm.replace(/\s+/g, " ")).toContain("Usage depends on how much history mex reads.");
+  expect(confirm.replace(/\s+/g, " ")).not.toMatch(/uses your ChatGPT plan|uses your Claude plan|guaranteed/iu);
+  expect(confirm.replace(/\s+/g, " ")).toContain("cannot tell whether this account is billed as a subscription or by API usage");
+  expect(confirm.replace(/\s+/g, " ")).toContain("cannot see that sign-in's permissions");
   expect(confirm).toContain("[Enter] start   [b] go back");
   expect(confirm).not.toContain("[s]");
   expect(confirm).not.toContain("[d]");
@@ -1252,7 +1280,7 @@ it("says deep analysis is coming soon for an agent this beta does not run", asyn
     listedAgent("cursor", "Cursor", 4, false, "can't be limited to reading yet"),
     listedAgent("gemini", "Gemini CLI", 2),
   ]).map(row => row.disabled ? `${row.name} ${row.note}` : `${row.name} ${row.note}`)).toEqual([
-    "Claude Code uses your Claude plan · you use it most",
+    "Claude Code uses your Claude Code account · you use it most",
     "Codex sign in to Codex",
   ]);
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -1356,4 +1384,1290 @@ it("shows the ceiling question, and tells you to start again when the checkout c
     expect(unchanged.db.prepare("SELECT state,reason FROM jobs WHERE id=?").get(id)).toEqual({ state: "waiting", reason: CEILING_WAIT });
   } finally { unchanged.close(); }
   expect(background.ensureBackground).not.toHaveBeenCalled();
+});
+
+const REAPPROVE = "This run needs approval again. Run mex learn to start it again.";
+const FINITE_BUDGET = 120_000;
+const FINITE_CEILING = 180_000;
+
+async function queueFiniteReviewedCeilingWait(writer: RecordWriter, preparedCeiling = FINITE_CEILING) {
+  addRemote();
+  const head = git("rev-parse", "HEAD").trim();
+  const tree = await PinnedTree.open(root, head);
+  if (!tree) throw new Error("The fixture revision could not be opened.");
+  const origin = { host: "github.com" as const, slug: "example/memory" };
+  const window = reviewWindow();
+  const planned = await harvest.planHarvest({
+    checkout: root, head, defaultHead: head, source: origin, agent: "codex", ...window, budget: FINITE_BUDGET,
+  }, { tree });
+  const harvestPlan = { ...planned, budget: FINITE_BUDGET, estimate: Math.max(1, planned.estimate), ceiling: FINITE_CEILING };
+  const plan = Plan.parse({
+    checkout: root, head, origin, source: origin, visibility: "public", agent: "codex", setup: "mixed",
+    branch: "main", remoteName: "origin", ...window, preferred: [], pulls: [], docs: [], gaps: [],
+    estimate: harvestPlan.estimate, ceiling: FINITE_CEILING, harvest: harvestPlan, reviewRead: true,
+  });
+  expect(plan.ceiling).toBe(FINITE_CEILING);
+  expect(plan.harvest).toMatchObject({ budget: FINITE_BUDGET, ceiling: FINITE_CEILING, mode: "backfill" });
+  expect(plan.reviewRead).toBe(true);
+  const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId, params: plan });
+  const at = window.until;
+  const text = "Please keep the options explicit.";
+  const candidate = newCandidate({
+    id: "gh:conversation:IC_ceiling_raise", kind: "conversation",
+    link: "https://github.com/example/memory/pull/1#issuecomment-1",
+    pull: 1, at, hash: sourceDigest(text), text, nodeIds: ["IC_ceiling_raise"],
+    reviewers: [sourceDigest("reviewer")], changedPaths: ["CONTRIBUTING.md"],
+  });
+  const progress = {
+    ...initialState(), phase: "triage" as const, chunks: 1, batches: 1, harvestDone: true, early: true,
+    counts: { "harvested.conversation": 1, "covered-sources": 3 },
+  };
+  const prepared = Plan.parse({ ...plan, ceiling: preparedCeiling });
+  writer.db.prepare("UPDATE jobs SET checkpoint=?, progress=? WHERE id=?").run(JSON.stringify({
+    gaps: [], prepared, v2: progress,
+  }), "Sorted 0 batches of source units", job.id);
+  const put = writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)");
+  put.run(projectId, learningRunPrefix(job.id) + "cand.0", JSON.stringify([candidate]));
+  put.run(projectId, learningRunPrefix(job.id) + "triage.units.0", JSON.stringify(reviewUnits([candidate], progress.version)));
+  put.run(projectId, reviewReadPrefix + "state", JSON.stringify({
+    version: 4, origin: "example/memory", coveredSince: plan.since, window: { since: plan.since, until: plan.until },
+    floor: plan.since, access: { source: plan.source, visibility: plan.visibility }, forkChecked: true, completeAt: Date.now(),
+  }));
+  const spend = enqueueModelBatch(writer, {
+    agent: "codex", model: "gpt-6.1-sol", projectPath: root,
+    consented: { estimate: { ...ZERO, input: FINITE_CEILING }, ceiling: FINITE_CEILING },
+    job: { jobId: job.id, batch: job.batch, projectId, recordHome: writer.location.home },
+  });
+  expect(claimModelBatch(writer, spend)).toBeUndefined();
+  recoverModelBatches(writer, Date.now(), () => false);
+  expect(recordedModelSpend(writer, job.id)).toBe(FINITE_CEILING);
+  writer.db.prepare("UPDATE jobs SET state='waiting', reason=? WHERE id=?").run(CEILING_WAIT, job.id);
+  return { job, plan, harvestId: String(harvestPlan.id) };
+}
+
+function finiteJobCeiling(row: JobRow): number {
+  const ceiling = (JSON.parse(row.params) as { ceiling?: unknown }).ceiling;
+  if (typeof ceiling !== "number" || !Number.isSafeInteger(ceiling) || ceiling <= 0) {
+    throw new Error("A finite ceiling is required.");
+  }
+  return ceiling;
+}
+
+type CeilingCheckpoint = {
+  gaps?: string[];
+  prepared?: {
+    ceiling?: number | "unlimited";
+    reviewRead?: boolean;
+    harvest?: { id?: string; budget?: unknown; ceiling?: unknown };
+  } & Record<string, unknown>;
+  v2?: {
+    phase?: string; harvestDone?: boolean; chunks?: number; triaged?: number; counts?: Record<string, number>;
+  };
+};
+
+function readCeilingCheckpoint(row: JobRow): CeilingCheckpoint {
+  return JSON.parse(row.checkpoint ?? "null") as CeilingCheckpoint;
+}
+
+it("resumes a prepared finite reviewed GitHub job after an accepted ceiling raise", async () => {
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  try {
+    const { job, harvestId } = await queueFiniteReviewedCeilingWait(writer);
+    const before = readCeilingCheckpoint(saved());
+    expect(before.prepared).toMatchObject({
+      ceiling: FINITE_CEILING, reviewRead: true, harvest: { id: harvestId, budget: FINITE_BUDGET },
+    });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    await inRepo(async () => {
+      await runLearnCommand({
+        raiseCeiling: true,
+        approveCeiling: async (lines, details) => {
+          expect(lines.join("\n")).toContain("Allow Deep analysis to use more of your");
+          expect(details).toEqual([]);
+          return true;
+        },
+      });
+    });
+    expect(log.mock.calls.flat().join("\n")).toContain("Ceiling approved. See `mex jobs` for progress.");
+    expect(saved()).toMatchObject({ id: job.id, state: "queued", reason: null });
+    const raised = finiteJobCeiling(saved());
+    expect(raised).toBeGreaterThan(FINITE_CEILING);
+    expect(JSON.parse(saved().params)).toMatchObject({
+      ceiling: raised, reviewRead: true, harvest: { id: harvestId, budget: FINITE_BUDGET, ceiling: FINITE_CEILING },
+    });
+    const approved = readCeilingCheckpoint(saved());
+    expect(approved.prepared?.ceiling).toBe(raised);
+    expect(approved.prepared?.harvest).toEqual(before.prepared?.harvest);
+    expect(approved.v2).toEqual(before.v2);
+    expect(approved.gaps).toEqual(before.gaps);
+    expect({ ...approved.prepared, ceiling: FINITE_CEILING }).toEqual(before.prepared);
+    const model = vi.fn(async (request: { consented?: { ceiling?: number | "unlimited" } }) => {
+      expect(request.consented?.ceiling).toBe(raised);
+      return {
+        text: JSON.stringify({ o: [] }), selectedModel: "fixture",
+        usage: { ...ZERO, model: "fixture", estimated: false },
+      };
+    });
+    registerJobKind(createLearnKind({ model }));
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    expect(summary?.summary ?? "").not.toBe(REAPPROVE);
+    expect(saved().state, String(saved().reason)).toBe("queued");
+    expect(saved().reason).not.toBe(CEILING_WAIT);
+    expect(model).toHaveBeenCalled();
+    expect(model.mock.calls.map(([request]) => request.consented?.ceiling)).toEqual(model.mock.calls.map(() => raised));
+    const checkpoint = readCeilingCheckpoint(saved());
+    expect(checkpoint.gaps ?? []).not.toContain(REAPPROVE);
+    expect(checkpoint.v2).toMatchObject({
+      phase: "write", harvestDone: true, chunks: 1, triaged: 1,
+      counts: { "harvested.conversation": 1, "covered-sources": 3 },
+    });
+    expect(checkpoint.prepared?.harvest?.id).toBe(harvestId);
+    expect(checkpoint.prepared?.ceiling).toBe(raised);
+    expect(JSON.parse(writer.setting(projectId, learningRunPrefix(job.id) + "cand.0")!)).toEqual([
+      expect.objectContaining({ id: "gh:conversation:IC_ceiling_raise", pull: 1 }),
+    ]);
+    expect(finiteJobCeiling(saved())).toBe(raised);
+    expect(recordedModelSpend(writer, job.id)).toBe(FINITE_CEILING);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
+it("does not silently normalize a mismatching prepared ceiling after a ceiling raise", async () => {
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const mismatch = FINITE_CEILING + 1;
+  try {
+    const { job, harvestId } = await queueFiniteReviewedCeilingWait(writer, mismatch);
+    const beforeCheckpoint = saved().checkpoint;
+    expect(readCeilingCheckpoint(saved()).prepared?.ceiling).toBe(mismatch);
+    expect(mismatch).not.toBe(FINITE_CEILING);
+    await inRepo(async () => {
+      await runLearnCommand({ raiseCeiling: true, approveCeiling: async () => true });
+    });
+    const raised = finiteJobCeiling(saved());
+    expect(raised).toBeGreaterThan(FINITE_CEILING);
+    expect(mismatch).not.toBe(raised);
+    expect(saved().checkpoint).toBe(beforeCheckpoint);
+    expect(readCeilingCheckpoint(saved()).prepared).toMatchObject({
+      ceiling: mismatch, harvest: { id: harvestId, budget: FINITE_BUDGET },
+    });
+    const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+    const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+    const open = vi.spyOn(PinnedTree, "open");
+    vi.stubGlobal("fetch", fetch);
+    registerJobKind(createLearnKind({ model }));
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: REAPPROVE });
+    const checkpoint = readCeilingCheckpoint(saved());
+    expect(checkpoint.prepared).toBeUndefined();
+    expect(checkpoint.gaps).toEqual(expect.arrayContaining([REAPPROVE]));
+    expect(finiteJobCeiling(saved())).toBe(raised);
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
+it("leaves a waiting ceiling job unchanged when its checkpoint moves during approval", async () => {
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  try {
+    const { job } = await queueFiniteReviewedCeilingWait(writer);
+    const params = saved().params;
+    const checkpoint = saved().checkpoint;
+    await inRepo(async () => {
+      await expect(runLearnCommand({
+        raiseCeiling: true,
+        approveCeiling: async () => {
+          const next = JSON.parse(checkpoint ?? "{}") as Record<string, unknown>;
+          writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({ ...next, recovered: 1 }), job.id);
+          return true;
+        },
+      })).rejects.toThrow("The learning job changed. Review a new ceiling.");
+    });
+    expect(saved()).toMatchObject({ id: job.id, state: "waiting", reason: CEILING_WAIT, params });
+    expect(JSON.parse(saved().checkpoint ?? "{}")).toMatchObject({ recovered: 1, prepared: { ceiling: FINITE_CEILING } });
+    expect(finiteJobCeiling(saved())).toBe(FINITE_CEILING);
+    expect(background.ensureBackground).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});
+
+it("refuses to start when the branch is detached at the same commit after the quote", async () => {
+  addRemote();
+  const write = vi.fn();
+  await offerLearning({
+    root, projectId, write, interactive: true, explicit: true,
+    confirm: async () => {
+      git("checkout", "-q", "--detach");
+      return true;
+    },
+  });
+  expect(write.mock.calls.flat().join("\n")).toContain("Request a new quote and review it before starting.");
+  const reader = openRecordReadOnly()!;
+  try { expect(reader.get("SELECT count(*) AS n FROM jobs WHERE kind=?", LEARN_KIND)).toEqual({ n: 0 }); }
+  finally { reader.close(); }
+});
+
+it("keeps a pinned revision after HEAD moves, and does not reuse prepared work from another source", async () => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  git("checkout", "-qb", "later");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Move HEAD");
+  writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
+    gaps: [], prepared: { ...plan, source: { host: "github.com", slug: "example/other" } },
+  }), job.id);
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    expect(summary?.summary ?? "").not.toContain("The approved Git revision is no longer readable in this checkout.");
+    expect(JSON.parse(saved().checkpoint ?? "{}").prepared?.source?.slug).not.toBe("example/other");
+    expect(JSON.parse(saved().checkpoint ?? "{}").prepared).toBeUndefined();
+    expect(summary?.summary).toBe("This run needs approval again. Run mex learn to start it again.");
+    expect(model).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it.each([
+  ["runner", "agent"],
+  ["head", "head"],
+  ["checkout", "checkout"],
+  ["setup", "best-only"],
+] as const)("stops a prepared job whose %s no longer matches the quote, even with the same source", async (kind, value) => {
+  addRemote();
+  writeFileSync(join(base, "bin", process.platform === "win32" ? "claude.cmd" : "claude"), "", { mode: 0o755 });
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  git("checkout", "-qb", "later");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Move HEAD");
+  const moved = git("rev-parse", "HEAD").trim();
+  const otherCheckout = join(base, "other-checkout");
+  mkdirSync(otherCheckout);
+  expect(plan.agent === "claude-code" || plan.agent === "codex").toBe(true);
+  const otherRunner = plan.agent === "claude-code" ? "codex" : "claude-code";
+  expect(otherRunner).not.toBe(plan.agent);
+  expect(otherRunner === "claude-code" || otherRunner === "codex").toBe(true);
+  const stale = kind === "runner" ? { ...plan, agent: otherRunner, harvest: { ...plan.harvest, agent: otherRunner } }
+    : kind === "head" ? { ...plan, head: moved, harvest: { ...plan.harvest, head: moved } }
+    : kind === "checkout" ? { ...plan, checkout: otherCheckout, harvest: { ...plan.harvest, checkout: otherCheckout } }
+    : { ...plan, setup: value };
+  if (kind === "runner") {
+    expect(plan.harvest.agent).toBe(plan.agent);
+    expect(stale.agent).not.toBe(plan.agent);
+    expect(stale.harvest.agent).toBe(otherRunner);
+    expect(stale.harvest.agent).not.toBe(plan.harvest.agent);
+  }
+  writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
+    gaps: [],
+    prepared: stale,
+    v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 },
+    finish: true,
+    retryAt: Date.now() - 1,
+    launchRetry: { failures: 1, retryAt: Date.now() - 1 },
+  }), job.id);
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const open = vi.spyOn(PinnedTree, "open");
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "This run needs approval again. Run mex learn to start it again." });
+    const checkpoint = JSON.parse(saved().checkpoint ?? "{}") as Record<string, unknown>;
+    expect(checkpoint.prepared).toBeUndefined();
+    expect(checkpoint.v2).toBeUndefined();
+    expect(checkpoint.finish).toBeUndefined();
+    expect(checkpoint.retryAt).toBeUndefined();
+    expect(checkpoint.launchRetry).toBeUndefined();
+    expect(checkpoint.gaps).toEqual(expect.arrayContaining(["This run needs approval again. Run mex learn to start it again."]));
+    expect(model).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+    expect(plan.source).toEqual(stale.source);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it("continues a pinned revision after HEAD moves when the approved source is unchanged", async () => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  git("checkout", "-qb", "later");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Move HEAD");
+  registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    expect(summary?.summary ?? "").not.toContain("The approved Git revision is no longer readable in this checkout.");
+    expect(summary?.summary ?? "").not.toContain("This run needs approval again.");
+    expect(JSON.parse(saved().params).head).toBe(JSON.parse(job.params).head);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it.each([
+  ["prepared", { phase: "harvest" as const }],
+  ["interrupted", { phase: "write" as const }],
+  ["batched", { phase: "triage" as const }],
+])("stops a %s job with a substituted fork before reading pipeline data", async (_kind, pipeline) => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  const fork = { host: "github.com", slug: "example/fork" };
+  const v2 = { ...initialState(), phase: pipeline.phase, harvestDone: pipeline.phase !== "harvest", chunks: pipeline.phase === "harvest" ? 0 : 1 };
+  writer.db.prepare("UPDATE jobs SET params=?, checkpoint=?, progress=? WHERE id=?").run(
+    JSON.stringify({ ...plan, source: fork, harvest: { ...plan.harvest, source: fork } }),
+    JSON.stringify({
+      gaps: [],
+      prepared: { ...plan, source: plan.source },
+      v2,
+    }),
+    pipeline.phase === "harvest" ? null : "Reading sources",
+    job.id,
+  );
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
+    .run(projectId, reviewReadPrefix + "state", JSON.stringify({
+      version: 4, origin: "example/memory", coveredSince: plan.since, window: { since: plan.since, until: plan.until },
+      floor: plan.since, access: { source: plan.source, visibility: plan.visibility }, forkChecked: true, completeAt: Date.now(),
+    }));
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+  vi.stubGlobal("fetch", fetch);
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "This run needs approval again. Run mex learn to start it again." });
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it("refuses an unsupported private origin instead of quoting a public alternative", async () => {
+  git("remote", "add", "origin", "https://git.internal.example/private/fork.git");
+  git("remote", "add", "upstream", "https://github.com/example/memory.git");
+  const confirm = vi.fn(async () => true);
+  const write = vi.fn();
+  await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm });
+  expect(write.mock.calls.flat().join("\n")).toContain("will not use a different remote");
+  expect(confirm).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  assertNoLearningSaved();
+});
+
+function compactWrapped(text: string): string {
+  return text.replace(/\r/gu, "").replace(/\s+/gu, "");
+}
+
+it("shows checkout, revision, source and refresh before accepting, including weekly off", async () => {
+  addRemote();
+  const head = git("rev-parse", "HEAD").trim();
+  const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm, weekly: false });
+  const [quote, details] = confirm.mock.calls[0]!;
+  expect(quote.join("\n")).toContain(`Checkout: ${root}`);
+  expect(quote.join("\n")).toContain(`Revision: main at ${head}`);
+  expect(quote.join("\n")).toContain("Source: github.com example/memory on remote origin");
+  expect(quote.join("\n")).toContain("Refresh: This run does not schedule a weekly refresh.");
+  expect(details).toContain(`Checkout: ${root}`);
+  expect(details).toContain(`Revision: main at ${head}`);
+  expect(details).toContain("Source: github.com example/memory on remote origin");
+  expect(details).toContain("Refresh: This run does not schedule a weekly refresh.");
+  const writer = openRecord();
+  try { writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, "learning.weekly", "off"); }
+  finally { writer.close(); }
+  const persisted = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: persisted });
+  expect(persisted.mock.calls[0]![0].join("\n")).toContain(`Checkout: ${root}`);
+  expect(persisted.mock.calls[0]![0].join("\n")).toContain(`Revision: main at ${head}`);
+  expect(persisted.mock.calls[0]![0].join("\n")).toContain("Source: github.com example/memory on remote origin");
+  expect(persisted.mock.calls[0]![0].join("\n")).toContain("Refresh: Weekly refresh is off for this repository.");
+  expect(persisted.mock.calls[0]![1]).toContain(`Checkout: ${root}`);
+  expect(persisted.mock.calls[0]![1]).toContain(`Revision: main at ${head}`);
+  expect(persisted.mock.calls[0]![1]).toContain("Source: github.com example/memory on remote origin");
+  expect(persisted.mock.calls[0]![1]).toContain("Refresh: Weekly refresh is off for this repository.");
+  const screen: string[] = [];
+  const keys = ["enter", "quit"];
+  await offerLearning({
+    root, projectId, write: () => {}, interactive: true, explicit: true,
+    screenWrite: line => screen.push(line), read: async () => keys.shift() ?? "quit",
+  });
+  const shown = screen.join("\n");
+  const wrapped = compactWrapped(shown);
+  expect(wrapped).toContain(compactWrapped(`Checkout: ${root}`));
+  expect(wrapped).toContain(compactWrapped(`Revision: main at ${head}`));
+  expect(wrapped).toContain(compactWrapped("Source: github.com example/memory on remote origin"));
+  expect(wrapped).toContain(compactWrapped("Refresh: Weekly refresh is off for this repository."));
+  expect(wrapped.indexOf(compactWrapped("Refresh: Weekly refresh is off for this repository.")))
+    .toBeLessThan(wrapped.lastIndexOf(compactWrapped("[Enter] start   [b] go back")));
+  assertNoLearningSaved();
+});
+
+it("does not save the chosen agent when the checkout changes before approval finishes", async () => {
+  addRemote();
+  const keys = ["enter", "enter"];
+  const write = vi.fn();
+  await offerLearning({
+    root, projectId, write, interactive: true, explicit: true,
+    screenWrite: () => {},
+    read: async () => {
+      const key = keys.shift() ?? "quit";
+      if (!keys.length) git("remote", "set-url", "origin", "https://github.com/example/other.git");
+      return key;
+    },
+  });
+  expect(write.mock.calls.flat().join("\n")).toContain("changed");
+  const reader = openRecordReadOnly()!;
+  try { expect(reader.setting(projectId, "learning.agent")).toBeUndefined(); }
+  finally { reader.close(); }
+  assertNoLearningSaved();
+});
+
+const gitlabOrigin = { host: "gitlab.com" as const, slug: "example/memory" };
+const gitlabFork = { host: "gitlab.com" as const, slug: "fork-user/memory" };
+const ACCESS_CHANGED = "Source access changed. Run mex learn to start it again.";
+
+async function gitlabHarvest(source = gitlabOrigin, mode: HarvestPlan["mode"] = "backfill") {
+  const head = git("rev-parse", "HEAD").trim();
+  const tree = await PinnedTree.open(root, head);
+  if (!tree) throw new Error("The fixture revision could not be opened.");
+  const window = { since: "2025-01-01T00:00:00.000Z", until: new Date().toISOString() };
+  const planned = await harvest.planHarvest({
+    checkout: root, head, defaultHead: head, source, agent: "codex", ...window,
+    ...(mode === "weekly" ? { mode, issues: false, recentDecisions: true } : { budget: "unlimited" }),
+  }, { tree });
+  return { head, window, harvest: planned };
+}
+
+function gitlabPlan(harvestPlan: HarvestPlan, extra: Record<string, unknown> = {}) {
+  return Plan.parse({
+    checkout: root, head: harvestPlan.head, origin: gitlabOrigin, source: gitlabOrigin, visibility: "public",
+    agent: "codex", setup: "mixed", since: harvestPlan.since, until: harvestPlan.until,
+    preferred: [], pulls: [], docs: [], gaps: [], estimate: 100, ceiling: 150, harvest: harvestPlan, ...extra,
+  });
+}
+
+function gitlabFetch(reply: (slug: string) => Record<string, unknown> | undefined) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe("https://gitlab.com");
+    expect(new Headers(init?.headers).get("authorization")).toBeNull();
+    const slug = decodeURIComponent(url.pathname.replace(/^\/api\/v4\/projects\//u, ""));
+    const body = reply(slug);
+    if (!body) throw new Error(`Unexpected forge request ${url.pathname}`);
+    return Response.json(body);
+  });
+}
+
+async function runGitlabJob(plan: ReturnType<typeof Plan.parse>, checkpoint: unknown, fetch: typeof globalThis.fetch, weekly = false) {
+  const writer = openRecord();
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  registerJobKind(createLearnKind({
+    model, client: async current => new ForgeClient(current.origin, undefined, fetch, 0),
+  }, weekly));
+  try {
+    const due = Date.now() - 1;
+    const weeklyParams = {
+      checkout: plan.checkout, origin: plan.origin, source: plan.source, visibility: plan.visibility,
+      agent: plan.agent, setup: plan.setup, preferred: plan.preferred, head: plan.head, since: plan.since, due,
+    };
+    const { job } = enqueueJob(writer, { kind: weekly ? WEEKLY_KIND : LEARN_KIND, projectId, params: weekly ? weeklyParams : plan });
+    if (weekly) saveWeeklySchedule(writer, projectId, weeklyParams);
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify(checkpoint), job.id);
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    const row = writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    return { writer, job: row, summary: summary?.summary, model, close: () => { registerJobKind(createLearnKind()); registerJobKind(createLearnKind({}, true)); writer.close(); } };
+  } catch (error) {
+    registerJobKind(createLearnKind());
+    registerJobKind(createLearnKind({}, true));
+    writer.close();
+    throw error;
+  }
+}
+
+it.each([
+  ["visibility", { phase: "triage" as const, harvestDone: true }],
+  ["source", { phase: "write" as const, harvestDone: true }],
+  ["parent", { phase: "triage" as const, harvestDone: true }],
+] as const)("stops a public GitLab local-only run after harvest when %s changes", async (kind, pipeline) => {
+  const origin = kind === "parent" ? gitlabFork : gitlabOrigin;
+  git("remote", "add", "origin", `https://gitlab.com/${origin.slug}.git`);
+  const { harvest: planned } = await gitlabHarvest();
+  expect(planned.inventory.bands).toEqual([]);
+  const plan = gitlabPlan(planned, {
+    origin, source: gitlabOrigin, harvest: { ...planned, source: gitlabOrigin },
+  });
+  const fetch = gitlabFetch(slug => {
+    if (kind === "parent") {
+      if (slug === gitlabFork.slug) return { path_with_namespace: gitlabFork.slug, visibility: "public" };
+      return undefined;
+    }
+    if (slug !== gitlabOrigin.slug) return undefined;
+    if (kind === "visibility") return { path_with_namespace: gitlabOrigin.slug, visibility: "private" };
+    return { path_with_namespace: "example/other", visibility: "public" };
+  });
+  vi.stubGlobal("fetch", fetch);
+  const v2 = { ...initialState(), phase: pipeline.phase, harvestDone: pipeline.harvestDone, chunks: pipeline.harvestDone ? 1 : 0 };
+  const ran = await runGitlabJob(plan, { gaps: [], v2 }, fetch);
+  try {
+    expect(ran.job.state, String(ran.job.reason)).toBe("done with gaps");
+    expect(ran.summary).toBe(ACCESS_CHANGED);
+    expect(ran.model).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalled();
+    expect(recordedModelSpend(ran.writer, ran.job.id)).toBe(0);
+  } finally { ran.close(); }
+}, 30_000);
+
+it("rechecks public GitLab metadata after a streamed harvest finishes", async () => {
+  git("remote", "add", "origin", "https://gitlab.com/example/memory.git");
+  const { harvest: planned } = await gitlabHarvest();
+  const plan = gitlabPlan(planned);
+  const fetch = gitlabFetch(slug => slug === gitlabOrigin.slug
+    ? { path_with_namespace: gitlabOrigin.slug, visibility: "private" } : undefined);
+  vi.stubGlobal("fetch", fetch);
+  const writer = openRecord();
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  registerJobKind(createLearnKind({
+    model, client: async current => new ForgeClient(current.origin, undefined, fetch, 0),
+  }));
+  try {
+    const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId, params: plan });
+    const v2 = { ...initialState(), phase: "harvest" as const, harvestDone: false };
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({ gaps: [], v2 }), job.id);
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(projectId,
+      learningRunPrefix(job.id) + "stream." + job.batch,
+      JSON.stringify({ state: { ...v2, phase: "triage", harvestDone: true, chunks: 1 }, gaps: [] }));
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect((writer.db.prepare("SELECT state FROM jobs WHERE id=?").get(job.id) as { state: string }).state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: ACCESS_CHANGED });
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalled();
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
+it("lets an unchanged public GitLab local-only plan continue without sign-in", async () => {
+  git("remote", "add", "origin", "https://gitlab.com/example/memory.git");
+  const { harvest: planned } = await gitlabHarvest();
+  const plan = gitlabPlan(planned);
+  const fetch = gitlabFetch(slug => slug === gitlabOrigin.slug
+    ? { path_with_namespace: gitlabOrigin.slug, visibility: "public" } : undefined);
+  vi.stubGlobal("fetch", fetch);
+  const v2 = { ...initialState(), phase: "triage" as const, harvestDone: true, chunks: 1 };
+  const ran = await runGitlabJob(plan, { gaps: [], v2 }, fetch);
+  try {
+    expect(ran.summary ?? "").not.toBe(ACCESS_CHANGED);
+    expect(ran.job.reason ?? "").not.toMatch(/sign in/iu);
+    expect(ran.job.state).not.toBe("waiting");
+    expect(fetch).toHaveBeenCalled();
+    for (const [, init] of fetch.mock.calls) expect(new Headers(init?.headers).get("authorization")).toBeNull();
+  } finally { ran.close(); }
+}, 30_000);
+
+it("still requires sign-in for weekly GitLab and for a GitLab plan with forge bands", async () => {
+  git("remote", "add", "origin", "https://gitlab.com/example/memory.git");
+  const { harvest: planned } = await gitlabHarvest();
+  const { harvest: weeklyHarvest } = await gitlabHarvest(gitlabOrigin, "weekly");
+  const weeklyPlan = gitlabPlan(weeklyHarvest);
+  const fetch = vi.fn(async () => { throw new Error("Unexpected anonymous fetch"); });
+  vi.stubGlobal("fetch", fetch);
+  expect(weeklyPlan.harvest).toMatchObject({ mode: "weekly" });
+  const weekly = await runGitlabJob(weeklyPlan, { gaps: [], weeklyPlan }, fetch, true);
+  try {
+    expect(weekly.job.state, String(weekly.job.reason)).toBe("done with gaps");
+    expect(weekly.summary).toBe("Sign in to the source host before learning can continue.");
+    expect(weekly.model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { weekly.close(); }
+  const bands: HarvestPlan["inventory"]["bands"] = [
+    { since: planned.since, until: planned.until, source: "merged", count: 1 },
+  ];
+  const banded = gitlabPlan({ ...planned, inventory: { ...planned.inventory, bands } });
+  const forged = await runGitlabJob(banded, { gaps: [], v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 } }, fetch);
+  try {
+    expect(forged.job.state).toBe("waiting");
+    expect(forged.job.reason).toBe("Sign in to the source host before learning can continue.");
+    expect(forged.model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { forged.close(); }
+}, 30_000);
+
+it("keeps the approved defaultHead when deferred GitHub preparation runs after origin/HEAD moves", async () => {
+  addRemote();
+  const head = git("rev-parse", "HEAD").trim();
+  const tree = await PinnedTree.open(root, head);
+  if (!tree) throw new Error("The fixture revision could not be opened.");
+  const origin = { host: "github.com" as const, slug: "example/memory" };
+  const window = reviewWindow();
+  const planned = await harvest.planHarvest({
+    checkout: root, head, defaultHead: head, source: origin, agent: "codex", ...window, budget: "unlimited",
+  }, { tree });
+  const plan = Plan.parse({
+    checkout: root, head, origin, source: origin, visibility: "public", agent: "codex", setup: "mixed",
+    ...window, preferred: [], pulls: [], docs: [], gaps: [], estimate: Math.max(1, planned.estimate),
+    ceiling: "unlimited", harvest: planned, reviewRead: true,
+  });
+  git("checkout", "-qb", "later");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Move default");
+  const moved = git("rev-parse", "HEAD").trim();
+  git("update-ref", "refs/remotes/origin/main", moved);
+  git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main");
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+    githubReadFixture(String(input), init) ?? Response.json({ data: {} })));
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
+  try {
+    const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId, params: plan });
+    for (let step = 0; step < 20 && !JSON.parse(saved().checkpoint ?? "{}").prepared && !["done", "done with gaps", "failed"].includes(saved().state); step++) {
+      if (await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
+    }
+    const prepared = JSON.parse(saved().checkpoint ?? "{}").prepared as { harvest?: { defaultHead?: string } } | undefined;
+    expect(prepared, JSON.stringify({ state: saved().state, reason: saved().reason, checkpoint: saved().checkpoint })).toBeDefined();
+    expect(prepared!.harvest?.defaultHead).toBe(head);
+    expect(prepared!.harvest?.defaultHead).not.toBe(moved);
+    expect(JSON.parse(saved().params).head).toBe(head);
+    expect(job.id).toBe(saved().id);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
+async function deferredGithubPlan(extra: {
+  requestBudget?: number | "unlimited";
+  budget?: number | "unlimited";
+  ceiling?: number | "unlimited";
+  remoteName?: string;
+  omitRequestBudget?: boolean;
+  issues?: boolean;
+} = {}) {
+  const head = git("rev-parse", "HEAD").trim();
+  const tree = await PinnedTree.open(root, head);
+  if (!tree) throw new Error("The fixture revision could not be opened.");
+  const origin = { host: "github.com" as const, slug: "example/memory" };
+  const window = reviewWindow();
+  const budget = extra.budget ?? "unlimited";
+  const planned = await harvest.planHarvest({
+    checkout: root, head, defaultHead: head, source: origin, agent: "codex", ...window, budget,
+    ...(extra.requestBudget !== undefined ? { requestBudget: extra.requestBudget } : {}),
+    ...(extra.remoteName ? { remoteName: extra.remoteName } : {}),
+    ...(extra.issues ? { issues: true } : {}),
+  }, { tree });
+  const harvestPlan = extra.omitRequestBudget
+    ? (({ requestBudget: _quoted, ...rest }) => rest)(planned)
+    : planned;
+  const ceiling = extra.ceiling ?? (budget === "unlimited" ? "unlimited" : Math.max(1, planned.ceiling));
+  return Plan.parse({
+    checkout: root, head, origin, source: origin, visibility: "public", agent: "codex", setup: "mixed",
+    ...window, preferred: [], pulls: [], docs: [], gaps: [], estimate: Math.max(1, planned.estimate),
+    ceiling, harvest: harvestPlan, reviewRead: true, remoteName: extra.remoteName ?? "origin",
+  });
+}
+
+function githubJobFetch(counts: { merged?: number; closed?: number } = { merged: 3, closed: 2 }) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    const response = githubReadFixture(url, init, counts);
+    if (response) return response;
+    if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
+    const { query = "", variables = {} } = JSON.parse(String(init?.body ?? "{}")) as {
+      query?: string; variables: Record<string, string | null>;
+    };
+    if (query.includes("HarvestSearch")) {
+      const seen = new Set<string>();
+      return Response.json({ data: Object.fromEntries(Object.entries(variables).flatMap(([key, term]) => {
+        if (!term) return [];
+        const lane = term.includes("is:issue") ? "issue" : term.includes("is:merged") ? "merged" : "closed";
+        const issueCount = seen.has(lane) ? 0 : counts[lane as "merged" | "closed"] ?? 0;
+        seen.add(lane);
+        return [[`s${key.slice(1)}`, { issueCount, pageInfo: { hasNextPage: false } }]];
+      })) });
+    }
+    return Response.json({ data: {} });
+  });
+}
+
+function harvestQueries(fetch: ReturnType<typeof githubJobFetch>, from = 0, until = fetch.mock.calls.length): string[] {
+  return fetch.mock.calls.slice(from, until).flatMap(([input, init]) => {
+    const url = String(input);
+    if (url !== "https://api.github.com/graphql") return [];
+    const query = (JSON.parse(String(init?.body ?? "{}")) as { query?: string }).query ?? "";
+    return query.includes("HarvestSearch") || query.includes("HarvestChanges") || query.includes("HarvestCommentText")
+      ? [query] : [];
+  });
+}
+
+it.each([0, 4] as const)("keeps a quoted requestBudget of %s during deferred GitHub preparation", async requestBudget => {
+  addRemote();
+  const plan = await deferredGithubPlan({ requestBudget, remoteName: "origin", issues: true });
+  expect(plan.harvest).toMatchObject({ requestBudget, budget: "unlimited", defaultHead: plan.head, issues: true });
+  expect(plan.remoteName).toBe("origin");
+  const fetch = githubJobFetch();
+  vi.stubGlobal("fetch", fetch);
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  registerJobKind(createLearnKind({ model }));
+  const realPlanHarvest = harvest.planHarvest;
+  let harvestFrom: number | undefined;
+  vi.spyOn(harvest, "planHarvest").mockImplementation(async (...args) => {
+    harvestFrom ??= fetch.mock.calls.length;
+    return realPlanHarvest(...args);
+  });
+  try {
+    const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId, params: plan });
+    for (let step = 0; step < 20 && !JSON.parse(saved().checkpoint ?? "{}").prepared && !["done", "done with gaps", "failed"].includes(saved().state); step++) {
+      if (await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
+    }
+    const prepared = JSON.parse(saved().checkpoint ?? "{}").prepared as {
+      harvest?: { requestBudget?: unknown; budget?: unknown; defaultHead?: string; issues?: unknown };
+      remoteName?: string;
+    } | undefined;
+    expect(prepared, JSON.stringify({ state: saved().state, reason: saved().reason, checkpoint: saved().checkpoint })).toBeDefined();
+    expect(prepared!.harvest?.requestBudget).toBe(requestBudget);
+    expect(prepared!.harvest?.budget).toBe(plan.harvest?.budget);
+    expect(prepared!.harvest?.defaultHead).toBe(plan.harvest?.defaultHead);
+    expect(prepared!.harvest?.issues).toBe(true);
+    expect(prepared!.remoteName ?? plan.remoteName).toBe("origin");
+    expect(harvestFrom).toBeGreaterThan(0);
+    const harvestStarted = harvestFrom!;
+    const reviewQueries = harvestQueries(fetch, 0, harvestStarted);
+    const harvestPhaseQueries = harvestQueries(fetch, harvestStarted);
+    expect(reviewQueries.some(query => query.includes("HarvestChanges"))).toBe(true);
+    expect(harvestQueries(fetch)).toHaveLength(reviewQueries.length + harvestPhaseQueries.length);
+    const assertHarvestBudgetQueries = () => {
+      const queries = harvestQueries(fetch, harvestStarted);
+      if (requestBudget === 0) {
+        expect(queries.some(query => query.includes("HarvestSearch"))).toBe(false);
+        expect(queries.some(query => query.includes("HarvestChanges") || query.includes("HarvestCommentText"))).toBe(false);
+      } else {
+        expect(queries.some(query => query.includes("HarvestSearch"))).toBe(true);
+      }
+    };
+    assertHarvestBudgetQueries();
+    const harvestRequests = () => {
+      const cursor = (JSON.parse(saved().checkpoint ?? "{}").v2 as { cursor?: { run?: { requests?: number } } } | undefined)?.cursor;
+      if (typeof cursor?.run?.requests === "number") expect(cursor.run.requests).toBeLessThanOrEqual(requestBudget);
+    };
+    harvestRequests();
+    if (!["done", "done with gaps", "failed"].includes(saved().state)) {
+      expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    }
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    expect(summary?.summary ?? "").not.toContain("This run needs approval again.");
+    const continued = JSON.parse(saved().checkpoint ?? "{}").prepared as { harvest?: { requestBudget?: unknown } } | undefined;
+    expect(continued?.harvest?.requestBudget ?? requestBudget).toBe(requestBudget);
+    expect(JSON.parse(saved().params).harvest.requestBudget).toBe(requestBudget);
+    harvestRequests();
+    assertHarvestBudgetQueries();
+    expect(model).not.toHaveBeenCalled();
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
+it("keeps the original harvest request default when a deferred quote omitted requestBudget", async () => {
+  addRemote();
+  const plan = await deferredGithubPlan({ omitRequestBudget: true, remoteName: "origin" });
+  expect(plan.harvest?.requestBudget).toBeUndefined();
+  const fetch = githubJobFetch();
+  vi.stubGlobal("fetch", fetch);
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
+  try {
+    const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId, params: plan });
+    for (let step = 0; step < 20 && !JSON.parse(saved().checkpoint ?? "{}").prepared && !["done", "done with gaps", "failed"].includes(saved().state); step++) {
+      if (await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
+    }
+    const prepared = JSON.parse(saved().checkpoint ?? "{}").prepared as { harvest?: { requestBudget?: unknown; budget?: unknown } } | undefined;
+    expect(prepared, JSON.stringify({ state: saved().state, reason: saved().reason, checkpoint: saved().checkpoint })).toBeDefined();
+    expect(prepared!.harvest?.requestBudget).toBe("unlimited");
+    expect(prepared!.harvest?.budget).toBe(plan.harvest?.budget);
+    if (!["done", "done with gaps", "failed"].includes(saved().state)) {
+      expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    }
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    expect(summary?.summary ?? "").not.toContain("This run needs approval again.");
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
+it("keeps a finite approved harvest budget during deferred preparation even when the quote recorded it", async () => {
+  addRemote();
+  const plan = await deferredGithubPlan({ budget: FINITE_BUDGET, ceiling: FINITE_CEILING, requestBudget: 4, remoteName: "origin" });
+  expect(plan).toMatchObject({ ceiling: FINITE_CEILING, harvest: { budget: FINITE_BUDGET, requestBudget: 4 } });
+  const fetch = githubJobFetch();
+  vi.stubGlobal("fetch", fetch);
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
+  try {
+    const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId, params: plan });
+    for (let step = 0; step < 20 && !JSON.parse(saved().checkpoint ?? "{}").prepared && !["done", "done with gaps", "failed"].includes(saved().state); step++) {
+      if (await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
+    }
+    const prepared = JSON.parse(saved().checkpoint ?? "{}").prepared as { harvest?: { budget?: unknown; requestBudget?: unknown } } | undefined;
+    expect(prepared, JSON.stringify({ state: saved().state, reason: saved().reason, checkpoint: saved().checkpoint })).toBeDefined();
+    expect(prepared!.harvest?.budget).toBe(FINITE_BUDGET);
+    expect(prepared!.harvest?.requestBudget).toBe(4);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
+it("stops a GitHub job when origin metadata names a different repository slug", async () => {
+  addRemote();
+  const plan = await deferredGithubPlan({ remoteName: "origin" });
+  const fetch = vi.fn(async (input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "https://api.github.com/repos/example/memory") {
+      return Response.json({ full_name: "example/renamed", private: false });
+    }
+    throw new Error(`Unexpected forge request ${url}`);
+  });
+  vi.stubGlobal("fetch", fetch);
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  registerJobKind(createLearnKind({ model }));
+  try {
+    const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId, params: plan });
+    for (let step = 0; step < 8 && !["done", "done with gaps", "failed"].includes(saved().state); step++) {
+      if (await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
+    }
+    expect(saved().state, String(saved().reason)).toBe("done with gaps");
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    expect(summary?.summary ?? "").toMatch(/Source access changed|The repository moved/u);
+    expect(model).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+    expect(fetch.mock.calls.every(([input]) => String(input) === "https://api.github.com/repos/example/memory")).toBe(true);
+    expect(fetch.mock.calls.some(([input]) => String(input).includes("example/renamed") || String(input).includes("/issues") || String(input).includes("graphql"))).toBe(false);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
+it("asks for approval again when a prepared harvest changes defaultHead", async () => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  git("checkout", "-qb", "later");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Move HEAD");
+  const moved = git("rev-parse", "HEAD").trim();
+  writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
+    gaps: [],
+    prepared: { ...plan, harvest: { ...plan.harvest, defaultHead: moved } },
+    v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 },
+  }), job.id);
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+  vi.stubGlobal("fetch", fetch);
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(plan.harvest.defaultHead).toBeTruthy();
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "This run needs approval again. Run mex learn to start it again." });
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it("resumes a prepared harvest that never recorded defaultHead", async () => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  const { defaultHead: _quoted, ...quotedHarvest } = plan.harvest;
+  const legacy = { ...plan, harvest: quotedHarvest };
+  writer.db.prepare("UPDATE jobs SET params=?, checkpoint=? WHERE id=?").run(JSON.stringify(legacy), JSON.stringify({
+    gaps: [],
+    prepared: { ...legacy, harvest: { ...quotedHarvest } },
+    v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 },
+  }), job.id);
+  registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    expect(summary?.summary ?? "").not.toContain("This run needs approval again.");
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it.each([
+  ["source", (plan: { harvest: Record<string, unknown> }) => ({ harvest: { ...plan.harvest, source: { host: "github.com", slug: "example/other" } } })],
+  ["window", (plan: { harvest: Record<string, unknown> }) => ({ harvest: { ...plan.harvest, since: "2020-01-01T00:00:00.000Z" } })],
+  ["issues", (plan: { harvest: Record<string, unknown> }) => ({ harvest: { ...plan.harvest, issues: plan.harvest.issues !== true } })],
+  ["recent decisions", (plan: { harvest: Record<string, unknown> }) => ({ harvest: { ...plan.harvest, recentDecisions: plan.harvest.recentDecisions !== true } })],
+  ["ceiling", () => ({ ceiling: 1 })],
+] as const)("asks for approval again when a prepared %s no longer matches the quote", async (_kind, change) => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
+    gaps: [],
+    prepared: { ...plan, ...change(plan) },
+    v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 },
+  }), job.id);
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+  const open = vi.spyOn(PinnedTree, "open");
+  vi.stubGlobal("fetch", fetch);
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "This run needs approval again. Run mex learn to start it again." });
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it("asks for approval again when a prepared harvest budget no longer matches the quote", async () => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  plan.ceiling = 180_000;
+  plan.harvest.budget = 120_000;
+  writer.db.prepare("UPDATE jobs SET params=?, checkpoint=? WHERE id=?").run(JSON.stringify(plan), JSON.stringify({
+    gaps: [],
+    prepared: { ...plan, harvest: { ...plan.harvest, budget: 1 } },
+    v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 },
+  }), job.id);
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+  const open = vi.spyOn(PinnedTree, "open");
+  vi.stubGlobal("fetch", fetch);
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "This run needs approval again. Run mex learn to start it again." });
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it("asks for approval again when the quoted harvest source no longer matches the quote", async () => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  const other = { host: "github.com", slug: "example/other" };
+  writer.db.prepare("UPDATE jobs SET params=?, checkpoint=? WHERE id=?").run(
+    JSON.stringify({ ...plan, harvest: { ...plan.harvest, source: other } }),
+    JSON.stringify({
+      gaps: [],
+      prepared: { ...plan, harvest: { ...plan.harvest, source: other } },
+      v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 },
+    }),
+    job.id,
+  );
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+  vi.stubGlobal("fetch", fetch);
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(plan.source.slug).not.toBe("example/other");
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "This run needs approval again. Run mex learn to start it again." });
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it("asks for approval again when a continued review read used a different source", async () => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  writer.db.prepare("UPDATE jobs SET checkpoint=?, progress=? WHERE id=?").run(JSON.stringify({
+    gaps: [],
+    prepared: plan,
+    v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 },
+  }), "Reading sources", job.id);
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
+    .run(projectId, reviewReadPrefix + "state", JSON.stringify({
+      version: 4, origin: "example/memory", coveredSince: plan.since, window: { since: plan.since, until: plan.until },
+      floor: plan.since, access: { source: { host: "github.com", slug: "example/other" }, visibility: plan.visibility },
+      forkChecked: true, completeAt: Date.now(),
+    }));
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+  vi.stubGlobal("fetch", fetch);
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(plan.reviewRead).toBe(true);
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "This run needs approval again. Run mex learn to start it again." });
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+it.each([
+  ["origin", (plan: Record<string, unknown>) => ({ ...plan, origin: { host: "github.com", slug: "example/other" } })],
+  ["visibility", (plan: Record<string, unknown>) => ({ ...plan, visibility: "private" })],
+  ["since", (plan: Record<string, unknown>) => ({ ...plan, since: "2020-01-01T00:00:00.000Z" })],
+  ["until", (plan: Record<string, unknown>) => ({ ...plan, until: new Date(Date.parse(String(plan.until)) - 1_000).toISOString() })],
+  ["refresh", (plan: Record<string, unknown>) => ({ ...plan, refresh: plan.refresh !== true })],
+  ["selection", (plan: Record<string, unknown>) => ({ ...plan, selection: reviewWindow() })],
+  ["branch", (plan: Record<string, unknown>) => ({ ...plan, branch: "other" })],
+  ["remote", (plan: Record<string, unknown>) => ({ ...plan, remoteName: "upstream" })],
+  ["review read", (plan: Record<string, unknown>) => {
+    const { reviewRead: _quoted, ...rest } = plan;
+    return rest;
+  }],
+  ["procedures", (plan: Record<string, unknown>) => ({ ...plan, procedures: true })],
+  ["detached", (plan: Record<string, unknown>) => {
+    const { branch: _branch, ...rest } = plan;
+    return { ...rest, detached: true };
+  }],
+] as const)("asks for approval again when a prepared %s no longer matches the quote", async (_kind, change) => {
+  addRemote();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  const plan = JSON.parse(job.params);
+  const stale = Plan.parse(change(plan));
+  writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
+    gaps: [],
+    prepared: stale,
+    v2: { ...initialState(), phase: "triage", harvestDone: true, chunks: 1 },
+  }), job.id);
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+  const open = vi.spyOn(PinnedTree, "open");
+  vi.stubGlobal("fetch", fetch);
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(saved().state).toBe("done with gaps");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id))
+      .toMatchObject({ summary: "This run needs approval again. Run mex learn to start it again." });
+    expect(model).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(open).not.toHaveBeenCalled();
+    expect(recordedModelSpend(writer, job.id)).toBe(0);
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+});
+
+async function weeklyQuotedPlan() {
+  const head = git("rev-parse", "HEAD").trim();
+  const tree = await PinnedTree.open(root, head);
+  if (!tree) throw new Error("The fixture revision could not be opened.");
+  const origin = { host: "github.com" as const, slug: "example/memory" };
+  const now = Date.now();
+  const selection = reviewWindow(new Date(now));
+  const since = new Date(Math.max(Date.parse(selection.since), now - 8 * 86_400_000)).toISOString();
+  const window = { since, until: selection.until };
+  const planned = await harvest.planHarvest({
+    checkout: root, head, defaultHead: head, source: origin, agent: "codex",
+    ...window, mode: "weekly", issues: false, recentDecisions: true,
+  }, { tree });
+  const plan = Plan.parse({
+    checkout: root, origin, source: origin, visibility: "public", agent: "codex", setup: "mixed",
+    preferred: [], head, ...window, selection, pulls: [], docs: [], gaps: planned.gaps.slice(0, 12),
+    estimate: Math.max(1, planned.estimate), ceiling: Math.max(1, planned.ceiling), harvest: planned,
+  });
+  expect(plan.harvest).toMatchObject({ mode: "weekly", since, until: window.until });
+  expect(plan.selection).toEqual(selection);
+  expect(Date.parse(plan.since)).toBeGreaterThan(Date.parse(plan.selection!.since));
+  return plan;
+}
+
+async function runWeeklyPlan(plan: ReturnType<typeof Plan.parse>, weeklyPlan: ReturnType<typeof Plan.parse>) {
+  const writer = openRecord();
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const fetch = vi.fn(async () => { throw new Error("Unexpected forge request"); });
+  const open = vi.spyOn(PinnedTree, "open");
+  vi.stubGlobal("fetch", fetch);
+  registerJobKind(createLearnKind({ model }, true));
+  try {
+    const due = Date.now() - 1;
+    const schedule = {
+      checkout: plan.checkout, origin: plan.origin, source: plan.source, visibility: plan.visibility,
+      agent: plan.agent, setup: plan.setup, preferred: plan.preferred, head: plan.head, since: plan.since, due,
+    };
+    const { job } = enqueueJob(writer, { kind: WEEKLY_KIND, projectId, params: schedule });
+    saveWeeklySchedule(writer, projectId, schedule);
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({ gaps: [], weeklyPlan }), job.id);
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    const row = writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(job.id) as unknown as JobRow;
+    const summary = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary?: string } | undefined;
+    return { writer, job: row, summary: summary?.summary, model, fetch, open, close: () => {
+      registerJobKind(createLearnKind());
+      registerJobKind(createLearnKind({}, true));
+      writer.close();
+    } };
+  } catch (error) {
+    registerJobKind(createLearnKind());
+    registerJobKind(createLearnKind({}, true));
+    writer.close();
+    throw error;
+  }
+}
+
+it("stops a weekly batch whose saved agent no longer matches the schedule", async () => {
+  addRemote();
+  const plan = await weeklyQuotedPlan();
+  const other = plan.agent === "claude-code" ? "codex" : "claude-code";
+  expect(other).not.toBe(plan.agent);
+  expect(plan.harvest?.agent).toBe(plan.agent);
+  const weeklyPlan = Plan.parse({
+    ...plan, agent: other, harvest: { ...plan.harvest, agent: other },
+  });
+  expect(weeklyPlan.agent).not.toBe(plan.agent);
+  expect(weeklyPlan.harvest?.agent).not.toBe(plan.harvest?.agent);
+  const ran = await runWeeklyPlan(plan, weeklyPlan);
+  try {
+    expect(ran.job.state, String(ran.job.reason)).toBe("done with gaps");
+    expect(ran.summary).toBe("This run can't continue. Run mex learn to start it again.");
+    expect(ran.model).not.toHaveBeenCalled();
+    expect(ran.fetch).not.toHaveBeenCalled();
+    expect(ran.open).not.toHaveBeenCalled();
+    expect(recordedModelSpend(ran.writer, ran.job.id)).toBe(0);
+  } finally { ran.close(); }
+});
+
+it("stops a weekly batch whose saved source no longer matches the schedule", async () => {
+  addRemote();
+  const plan = await weeklyQuotedPlan();
+  const source = { host: "github.com" as const, slug: "example/other" };
+  expect(plan.source.slug).not.toBe(source.slug);
+  expect(plan.harvest?.source).toEqual(plan.source);
+  const weeklyPlan = Plan.parse({
+    ...plan, source, harvest: { ...plan.harvest, source },
+  });
+  expect(weeklyPlan.source).toEqual(source);
+  expect(weeklyPlan.harvest?.source).toEqual(source);
+  const ran = await runWeeklyPlan(plan, weeklyPlan);
+  try {
+    expect(ran.job.state, String(ran.job.reason)).toBe("done with gaps");
+    expect(ran.summary).toBe("Source access changed. Run mex learn before weekly learning continues.");
+    expect(ran.model).not.toHaveBeenCalled();
+    expect(ran.fetch).not.toHaveBeenCalled();
+    expect(ran.open).not.toHaveBeenCalled();
+    expect(recordedModelSpend(ran.writer, ran.job.id)).toBe(0);
+  } finally { ran.close(); }
+});
+
+it("stops a weekly batch whose saved harvest mode is not weekly", async () => {
+  addRemote();
+  const plan = await weeklyQuotedPlan();
+  expect(plan.harvest?.mode).toBe("weekly");
+  const weeklyPlan = Plan.parse({
+    ...plan, harvest: { ...plan.harvest, mode: "backfill" },
+  });
+  expect(weeklyPlan.harvest?.mode).toBe("backfill");
+  expect(weeklyPlan.agent).toBe(plan.agent);
+  expect(weeklyPlan.source).toEqual(plan.source);
+  expect(weeklyPlan.harvest?.source).toEqual(plan.source);
+  expect(weeklyPlan.harvest?.head).toBe(plan.head);
+  expect(weeklyPlan.harvest?.since).toBe(plan.since);
+  expect(weeklyPlan.harvest?.until).toBe(plan.until);
+  const ran = await runWeeklyPlan(plan, weeklyPlan);
+  try {
+    expect(ran.job.state, String(ran.job.reason)).toBe("done with gaps");
+    expect(ran.summary).toBe("This run can't continue. Run mex learn to start it again.");
+    expect(ran.model).not.toHaveBeenCalled();
+    expect(ran.fetch).not.toHaveBeenCalled();
+    expect(ran.open).not.toHaveBeenCalled();
+    expect(recordedModelSpend(ran.writer, ran.job.id)).toBe(0);
+  } finally { ran.close(); }
 });

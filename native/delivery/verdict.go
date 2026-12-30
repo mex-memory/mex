@@ -150,6 +150,11 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	if c.matrixHint && !matrixProof(it) {
 		return withhold()
 	}
+	// A stored hold, a skipped refresh or a synthetic snapshot cannot put an
+	// old automatic code-fact back into advice.
+	if it.Entry.Unsupported() {
+		return withhold()
+	}
 	learned := it.Entry.Learned()
 	// A release pin can age out even if the original review still holds.
 	if learned && (it.Entry.VersionPinned() && !it.Entry.PracticeFollowed() && !currentMajorProof(c, env) ||

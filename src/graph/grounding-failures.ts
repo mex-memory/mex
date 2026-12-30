@@ -18,6 +18,13 @@ export interface BlockEntityGrounding {
 export interface GroundingDocumentReader {
   blockGroundings(content: string): readonly BlockEntityGrounding[];
   failureEntities(content: string): (node: string) => string | null;
+  /**
+   * Occurrence owner of an inline anchor. `start` is the offset
+   * `findMexAnchors` reports, which a reader must map onto file offsets.
+   */
+  anchorEntity?(content: string): (start: number) => string | null;
+  /** Display title for an entity id already named by `anchorEntity`. */
+  entityTitle?(content: string, id: string): string;
 }
 
 function nodesOfEntries(value: unknown, into: Set<string>): void {

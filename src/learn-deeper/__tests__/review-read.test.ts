@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import { reviewReadPrefix } from "../../record/learning-rows.js";
-import { ForgeClient } from "../forge.js";
+import { ForgeClient, SourceError } from "../forge.js";
 import { human, listedPull, listingPage, PAGE_CAP } from "../harvest/github-listing.js";
 import { readReviews, reviewReadNotice, startReviewRead, type ReviewProgress } from "../review-read.js";
 import type { Repository } from "../source.js";
@@ -55,6 +55,7 @@ function fake(options: {
   metadata?: (slug: string) => Response;
   nodes?: (ids: string[]) => unknown[];
   parentCount?: number;
+  counts?: Record<string, number>;
   filter?: (url: URL, body?: string) => Response | undefined;
 } = {}) {
   const seen = { lists: [] as string[], details: [] as number[], probes: [] as number[], texts: [] as string[], statuses: [] as string[], queries: 0 };
@@ -75,10 +76,14 @@ function fake(options: {
       return options.metadata?.(slug) ?? Response.json({ full_name: slug, private: false });
     }
     seen.queries++;
-    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { ids: string[] } };
+    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { ids: string[]; q?: string } };
     const numbers = [...query.matchAll(/pullRequest\(number:(\d+)\)/gu)].map(match => Number(match[1]));
     const talk = (n: number) => options.talk?.[n] ?? [];
-    if (query.includes("HarvestForkParent")) return Response.json({ data: { search: { issueCount: options.parentCount ?? 0 } } });
+    if (query.includes("HarvestForkParent")) {
+      const slug = /repo:([^\s]+)/u.exec(variables.q ?? "")?.[1] ?? "";
+      const count = options.counts?.[slug] ?? (slug.endsWith("/fork") ? (options.pulls ?? 4) : (options.parentCount ?? 0));
+      return Response.json({ data: { search: { issueCount: count } } });
+    }
     if (query.includes("HarvestComment")) {
       const status = query.includes("HarvestCommentStatus");
       (status ? seen.statuses : seen.texts).push(...variables.ids);
@@ -530,19 +535,260 @@ it("reads the parent of a fork that has no review history of its own", async () 
   const fork = fake({
     metadata: slug => Response.json({ full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" } }),
     parentCount: 8,
+    counts: { "example/fork": 1, "example/parent": 8 },
     rows: () => Array.from({ length: 8 }, (_, i) => pull(i + 1, { body: DECISION })),
     filter: url => url.pathname === "/repos/example/fork/issues" ? list([pull(1)], 1, 1) : undefined,
   });
   expect(await run(fork.fetch, { remote: { ...origin, slug: "example/fork" } })).toMatchObject({
-    kind: "ready", snapshot: { listed: 8, access: { source: { slug: "example/parent" } } },
+    kind: "ready", snapshot: { listed: 8, access: { source: { slug: "example/parent" } }, parent: true },
   });
   writer.db.prepare("DELETE FROM settings WHERE scope=?").run(project);
   const own = fake({
     metadata: slug => Response.json({ full_name: slug, private: false, fork: true, parent: { full_name: "example/parent" } }),
-    parentCount: 900, pulls: 12,
+    parentCount: 900, pulls: 12, counts: { "example/fork": 12, "example/parent": 900 },
   });
   expect(await run(own.fetch, { remote: { ...origin, slug: "example/fork" } })).toMatchObject({
     kind: "ready", snapshot: { listed: 12, access: { source: { slug: "example/fork" } } },
+  });
+});
+
+it("selects the immediate parent before listing review content", async () => {
+  const order: string[] = [];
+  const fork = fake({
+    metadata: slug => Response.json({ full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" } }),
+    counts: { "example/fork": 5, "example/parent": 6 },
+    rows: () => Array.from({ length: 6 }, (_, i) => pull(i + 1, { body: DECISION })),
+    filter: (url, body) => {
+      if (url.pathname.includes("/issues")) order.push("list:" + url.pathname);
+      if (body?.includes("HarvestForkParent")) order.push("count");
+      return undefined;
+    },
+  });
+  expect(await run(fork.fetch, { remote: { ...origin, slug: "example/fork" } })).toMatchObject({
+    kind: "ready", snapshot: { access: { source: { slug: "example/parent" } }, parent: true },
+  });
+  expect(order.findIndex(step => step === "count")).toBeGreaterThanOrEqual(0);
+  expect(order.findIndex(step => step.startsWith("list:"))).toBeGreaterThan(order.findIndex(step => step === "count"));
+  expect(order.some(step => step.includes("/repos/example/fork/issues"))).toBe(false);
+});
+
+it("rechecks a cached parent after the fork reaches six closed pull requests", async () => {
+  const first = fake({
+    metadata: slug => Response.json({ full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" } }),
+    counts: { "example/fork": 5, "example/parent": 8 },
+    rows: () => Array.from({ length: 8 }, (_, i) => pull(i + 1, { body: DECISION })),
+  });
+  expect(await run(first.fetch, { remote: { ...origin, slug: "example/fork" } })).toMatchObject({
+    kind: "ready", snapshot: { access: { source: { slug: "example/parent" } }, parent: true },
+  });
+  const switched = fake({
+    metadata: slug => Response.json({ full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" } }),
+    counts: { "example/fork": 6, "example/parent": 8 }, pulls: 6,
+    rows: () => Array.from({ length: 6 }, (_, i) => pull(i + 1, { body: DECISION })),
+  });
+  expect(await run(switched.fetch, { remote: { ...origin, slug: "example/fork" } })).toMatchObject({
+    kind: "ready", snapshot: { listed: 6, access: { source: { slug: "example/fork" } }, parent: false },
+  });
+  expect(switched.seen.lists.some(path => path.startsWith("/repos/example/fork/issues?"))).toBe(true);
+});
+
+it("starts a fresh window after a parent top-up when the fork becomes the review source", async () => {
+  const parentRows = Array.from({ length: 8 }, (_, i) => pull(i + 1, { body: DECISION }));
+  const forkRows = Array.from({ length: 6 }, (_, i) => pull(i + 1, { body: DECISION }));
+  const remote = { ...origin, slug: "example/fork" };
+  const metadata = (slug: string) => Response.json({
+    full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" },
+  });
+  const lists: string[] = [];
+  const listed = (url: URL) => {
+    if (!url.pathname.endsWith("/issues")) return undefined;
+    lists.push(decodeURIComponent(url.pathname + url.search));
+    const since = url.searchParams.get("since")!;
+    const rows = (url.pathname.includes("/example/fork/") ? forkRows : parentRows)
+      .filter(row => String(row.updated_at) > since);
+    return list(rows, 1, 1);
+  };
+  const first = fake({
+    metadata, counts: { "example/fork": 5, "example/parent": 8 }, filter: listed,
+  });
+  expect(await run(first.fetch, { remote })).toMatchObject({
+    kind: "ready", snapshot: { listed: 8, access: { source: { slug: "example/parent" } }, parent: true },
+  });
+  lists.length = 0;
+  const top = fake({
+    metadata, counts: { "example/fork": 5, "example/parent": 8 }, filter: listed,
+  });
+  expect(await run(top.fetch, { remote, time: Date.parse(end) + 20 * 60_000 })).toMatchObject({ kind: "ready" });
+  expect(lists.length).toBeGreaterThan(0);
+  expect(lists.every(path => path.includes("since=2025-01-31T23:59:59Z"))).toBe(true);
+  lists.length = 0;
+  const switched = fake({
+    metadata, counts: { "example/fork": 6, "example/parent": 8 }, pulls: 6, filter: listed,
+  });
+  expect(await run(switched.fetch, { remote, time: Date.parse(end) + 21 * 60_000 })).toMatchObject({
+    kind: "ready", snapshot: { listed: 6, access: { source: { slug: "example/fork" } }, parent: false },
+  });
+  expect(lists.some(path => path.startsWith("/repos/example/fork/issues?") && path.includes("since=2024-12-31T23:59:59Z"))).toBe(true);
+  expect(lists.every(path => !path.includes("since=2025-01-31T23:59:59Z"))).toBe(true);
+});
+
+it("starts a fresh window when a saved v2 read kept a top-up floor", async () => {
+  await run(fake().fetch);
+  const key = reviewReadPrefix + "state";
+  const state = JSON.parse(writer.setting(project, key)!);
+  writer.db.prepare("UPDATE settings SET value=? WHERE scope=? AND key=?")
+    .run(JSON.stringify({ ...state, version: 2, floor: "2025-01-31T23:59:59.000Z" }), project, key);
+  const refresh = fake();
+  expect(await run(refresh.fetch)).toMatchObject({ kind: "ready", snapshot: { listed: 4 } });
+  expect(refresh.seen.lists.some(path => path.includes("since=2024-12-31T23:59:59Z"))).toBe(true);
+  expect(refresh.seen.lists.every(path => !path.includes("since=2025-01-31T23:59:59Z"))).toBe(true);
+});
+
+it("does not list review content when the approved source no longer matches", async () => {
+  const fork = fake({
+    metadata: slug => Response.json({ full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" } }),
+    counts: { "example/fork": 6, "example/parent": 8 }, pulls: 6,
+  });
+  const remote = { ...origin, slug: "example/fork" };
+  const result = await readReviews(writer, project, remote, { since: start, until: end },
+    new ForgeClient(remote, "fixture", fork.fetch), {}, new AbortController(), () => Date.parse(end),
+    { expected: { source: { host: "github.com", slug: "example/parent" }, visibility: "public" } });
+  expect(result).toEqual({ kind: "changed" });
+  expect(fork.seen.lists).toEqual([]);
+});
+
+const requested = (fetch: ReturnType<typeof fake>["fetch"]) => fetch.mock.calls.map(([input]) => String(input));
+
+it("does not follow a renamed repository slug", async () => {
+  const renamed = fake({
+    metadata: () => Response.json({ full_name: "example/renamed", private: false }),
+  });
+  const error = await run(renamed.fetch).catch(caught => caught);
+  expect(error).toBeInstanceOf(SourceError);
+  expect(error).toMatchObject({ problem: "moved" });
+  expect(renamed.seen.lists).toEqual([]);
+  expect(requested(renamed.fetch).some(url => url.includes("example/renamed"))).toBe(false);
+});
+
+it("does not follow a redirected parent onto a new slug", async () => {
+  const fork = fake({
+    metadata: slug => Response.json({
+      full_name: slug === "example/parent" ? "example/moved" : slug, private: false,
+      fork: slug === "example/fork", parent: { full_name: "example/parent" },
+    }),
+    counts: { "example/fork": 5, "example/parent": 6, "example/moved": 9 },
+  });
+  await expect(run(fork.fetch, { remote: { ...origin, slug: "example/fork" } })).rejects.toMatchObject({ problem: "moved" });
+  expect(fork.seen.lists).toEqual([]);
+  expect(requested(fork.fetch).some(url => url.includes("example/moved"))).toBe(false);
+  expect(fork.seen.lists.some(path => path.includes("/repos/example/fork/issues"))).toBe(false);
+});
+
+it.each([
+  ["missing full_name", () => Response.json({ private: false })],
+  ["malformed full_name", () => Response.json({ full_name: "not a slug", private: false })],
+  ["nested full_name", () => Response.json({ full_name: "example/repo/extra", private: false })],
+  ["missing metadata", () => Response.json(null)],
+] as const)("treats origin %s as unavailable, not moved", async (_name, metadata) => {
+  const missing = fake({ metadata });
+  await expect(run(missing.fetch)).rejects.toMatchObject({ problem: "unavailable" });
+  expect(missing.seen.lists).toEqual([]);
+  expect(requested(missing.fetch).some(url => url.includes("example/renamed") || url.includes("example/parent"))).toBe(false);
+});
+
+it.each([
+  ["missing full_name", { private: false }],
+  ["malformed full_name", { full_name: "not a slug", private: false }],
+  ["missing metadata", null],
+] as const)("treats parent %s as unavailable, not moved, and does not keep the fork", async (_name, parent) => {
+  const fork = fake({
+    metadata: slug => slug === "example/parent"
+      ? Response.json(parent)
+      : Response.json({ full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" } }),
+    counts: { "example/fork": 5, "example/parent": 6 },
+  });
+  await expect(run(fork.fetch, { remote: { ...origin, slug: "example/fork" } })).rejects.toMatchObject({ problem: "unavailable" });
+  expect(fork.seen.lists).toEqual([]);
+  expect(requested(fork.fetch).some(url => url.includes("example/moved"))).toBe(false);
+});
+
+it("keeps a case-only origin identity", async () => {
+  const remote = { ...origin, slug: "Example/Repo" };
+  const cased = fake({
+    metadata: () => Response.json({ full_name: "example/repo", private: false }),
+  });
+  const result = await run(cased.fetch, { remote });
+  expect(result).toMatchObject({ kind: "ready" });
+  expect(result.kind === "ready" && result.snapshot.access.source.slug.toLowerCase()).toBe("example/repo");
+  expect(cased.seen.lists.some(path => path.toLowerCase().startsWith("/repos/example/repo/issues?"))).toBe(true);
+  expect(requested(cased.fetch).some(url => url.includes("/repos/example/renamed"))).toBe(false);
+});
+
+it("keeps a case-only parent identity", async () => {
+  const fork = fake({
+    metadata: slug => Response.json({
+      full_name: slug.toLowerCase() === "example/parent" ? "example/parent" : slug, private: false,
+      fork: slug.toLowerCase() === "example/fork", parent: { full_name: "Example/Parent" },
+    }),
+    counts: { "Example/Parent": 6, "example/parent": 6, "Example/Fork": 5, "example/fork": 5 },
+    rows: () => Array.from({ length: 6 }, (_, i) => pull(i + 1, { body: DECISION })),
+  });
+  const result = await run(fork.fetch, { remote: { ...origin, slug: "Example/Fork" } });
+  expect(result).toMatchObject({ kind: "ready", snapshot: { parent: true } });
+  expect(result.kind === "ready" && result.snapshot.access.source.slug.toLowerCase()).toBe("example/parent");
+  expect(fork.seen.lists.some(path => path.toLowerCase().startsWith("/repos/example/parent/issues?"))).toBe(true);
+  expect(fork.seen.lists.some(path => path.toLowerCase().includes("/repos/example/fork/issues"))).toBe(false);
+});
+
+it("does not treat a renamed origin as a parent fallback", async () => {
+  const fork = fake({
+    metadata: () => Response.json({
+      full_name: "example/renamed", private: false, fork: true, parent: { full_name: "example/parent" },
+    }),
+    counts: { "example/fork": 5, "example/parent": 6, "example/renamed": 9 },
+  });
+  await expect(run(fork.fetch, { remote: { ...origin, slug: "example/fork" } })).rejects.toMatchObject({ problem: "moved" });
+  expect(fork.seen.lists).toEqual([]);
+  expect(requested(fork.fetch).some(url => url.includes("example/renamed") || url.includes("example/parent"))).toBe(false);
+});
+
+it("does not keep the fork when the parent count cannot be read", async () => {
+  const fork = fake({
+    metadata: slug => Response.json({ full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" } }),
+    counts: { "example/fork": 5, "example/parent": 6 },
+    filter: (_url, body) => {
+      if (!body?.includes("HarvestForkParent")) return undefined;
+      const query = JSON.parse(body) as { variables?: { q?: string } };
+      return query.variables?.q?.includes("example/parent") ? Response.json({ data: { search: {} } }) : undefined;
+    },
+  });
+  await expect(run(fork.fetch, { remote: { ...origin, slug: "example/fork" } })).rejects.toThrow();
+  expect(fork.seen.lists).toEqual([]);
+});
+
+it("requires a new read when repository visibility changes", async () => {
+  expect(await run(fake().fetch)).toMatchObject({ kind: "ready", snapshot: { access: { visibility: "public" } } });
+  const switched = fake({
+    metadata: slug => Response.json({ full_name: slug, private: true }),
+  });
+  const result = await readReviews(writer, project, origin, { since: start, until: end },
+    new ForgeClient(origin, "fixture", switched.fetch), {}, new AbortController(), () => Date.parse(end),
+    { expected: { source: origin, visibility: "public" } });
+  expect(result).toEqual({ kind: "changed" });
+  expect(switched.seen.lists).toEqual([]);
+});
+
+it("keeps a private fork private when the selected parent is public", async () => {
+  const fork = fake({
+    metadata: slug => Response.json({
+      full_name: slug, private: slug === "example/fork", fork: slug === "example/fork",
+      parent: { full_name: "example/parent" },
+    }),
+    counts: { "example/fork": 5, "example/parent": 6 },
+    rows: () => Array.from({ length: 6 }, (_, i) => pull(i + 1, { body: DECISION })),
+  });
+  expect(await run(fork.fetch, { remote: { ...origin, slug: "example/fork" } })).toMatchObject({
+    kind: "ready", snapshot: { access: { source: { slug: "example/parent" }, visibility: "private" }, parent: true },
   });
 });
 

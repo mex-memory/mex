@@ -18,9 +18,10 @@ import (
 // changed. It is a local cache next to hooks.db: never in git, safe to
 // delete, and rebuilt from the entry files whenever it is missing or stale.
 
-// v4 keeps the corroborated operation from the public claim without
-// storing the review excerpt or depending on it after a cache hit.
-const entryCacheVersion = 4
+// v5 stores evidence so a cached read can apply the same unsupported
+// code-fact identity as a fresh parse. v4 keeps the corroborated operation
+// from the public claim without storing the review excerpt.
+const entryCacheVersion = 5
 
 // racyWindow: a file modified this close to the cache's own write may change
 // again without its size or time changing, so it is never trusted.

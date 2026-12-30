@@ -2,11 +2,13 @@ package check
 
 import (
 	"errors"
-	"github.com/mex-memory/mex/native/internal/noteguard"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/mex-memory/mex/native/delivery/entries"
+	"github.com/mex-memory/mex/native/internal/noteguard"
 )
 
 // Levels: where an entry lives decides what it is.
@@ -126,7 +128,11 @@ func loadStore(dir, level string, depth int, cache *entryCache) ([]Loaded, error
 			if cache != nil {
 				info, _ = child.Info()
 			}
-			out = append(out, cache.read(full, level, info))
+			loaded := cache.read(full, level, info)
+			if loaded.Err == nil && loaded.Entry != nil && entries.UnsupportedCodeFact(loaded.Entry.ID, loaded.Entry.Kind, loaded.Entry.Evidence, loaded.Entry.Source, loaded.Entry.When) {
+				continue
+			}
+			out = append(out, loaded)
 		}
 		return nil
 	}

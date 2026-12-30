@@ -88,12 +88,20 @@ it.each(["serial", "normal", "usage limit", "dead worker", "cancel"] as const)(
       const firstCall = barrier();
       const threeCalls = barrier();
       const release = barrier();
-      const page = vi.fn(async (url: RequestInfo | URL) => {
+      const page = vi.fn(async (url: RequestInfo | URL, _init?: RequestInit) => {
         const name = new URL(String(url)).pathname.split("/").at(-1);
         if (name === "last") await readTail.promise;
         if (name === "first" || name === "last") return Response.json({});
         return Response.json({ full_name: original.slug, default_branch: "main", private: true });
       });
+      const metadataPath = `/repos/${original.slug}`;
+      const harvestPhasePaths = [metadataPath, `${metadataPath}/pages/first`, `${metadataPath}/pages/last`];
+      const forgePaths = () => page.mock.calls.map(([url]) => new URL(String(url)).pathname);
+      const expectIdentityRead = (call: [RequestInfo | URL, RequestInit?] | undefined) => {
+        expect(call?.[0] && new URL(String(call[0])).pathname).toBe(metadataPath);
+        expect(call?.[1]?.method ?? "GET").toBe("GET");
+        expect(call?.[1]?.body).toBeUndefined();
+      };
       const read = vi.spyOn(harvest, "harvestBatch").mockImplementation(async (_plan, cursor, deps) => {
         const index = cursor?.sources.merged?.newest.id === "first" ? 1 : 0;
         const point = { id: index === 0 ? "first" : "last", at };
@@ -155,12 +163,23 @@ it.each(["serial", "normal", "usage limit", "dead worker", "cancel"] as const)(
         await awaitProgress(firstCall.promise);
         expect(model).toHaveBeenCalledTimes(1);
         expect(read).toHaveBeenCalledTimes(2);
+        if (scenario === "dead worker") {
+          expect(forge).toHaveBeenCalledTimes(1);
+          expect(attempts).toBe(1);
+          expect(forgePaths()).toEqual(harvestPhasePaths);
+          expectIdentityRead(page.mock.calls[0]);
+        }
         readTail.resolve();
         await awaitProgress(threeCalls.promise);
         expect(writer.db.prepare("SELECT count(*) n FROM model_batches WHERE state='running'").get()?.n).toBe(3);
         const activity = readActivity({ home: writer.location.home }, job.id)!;
         expect(renderAnalysisActivity(repo, activity, { width: 90 }).join("\n")).toContain("is working on 3 source batches");
         if (scenario === "dead worker") {
+          expect(forge).toHaveBeenCalledTimes(1);
+          expect(model).toHaveBeenCalledTimes(3);
+          expect(attempts).toBe(3);
+          expect(read).toHaveBeenCalledTimes(2);
+          expect(forgePaths()).toEqual(harvestPhasePaths);
           kill = true;
           writer.db.prepare("UPDATE jobs SET owner=? WHERE id=?").run(ownerId("background", deadPid), job.id);
           writer.db.prepare("UPDATE model_batches SET pid=? WHERE state='running'").run(deadPid);
@@ -193,10 +212,24 @@ it.each(["serial", "normal", "usage limit", "dead worker", "cancel"] as const)(
         await run();
       }
       if (scenario === "dead worker") {
+        expect(forge).toHaveBeenCalledTimes(1);
+        expect(attempts).toBe(3);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(forgePaths()).toEqual(harvestPhasePaths);
+        const harvestedCalls = page.mock.calls.length;
         kill = false;
         await run();
         expect(state(jobRow(writer)).gaps).toContain("A paid model reply could not be recovered after an interruption.");
-        expect(forge).toHaveBeenCalledTimes(1);
+        // Resume reopens the forge to revalidate source identity and visibility before paid work.
+        expect(forge).toHaveBeenCalledTimes(2);
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(model).toHaveBeenCalledTimes(6);
+        expect(attempts).toBe(6);
+        expect(page.mock.calls).toHaveLength(harvestedCalls + 1);
+        expect(forgePaths()).toEqual([...harvestPhasePaths, metadataPath]);
+        expectIdentityRead(page.mock.calls[harvestedCalls]);
+        expect(page.mock.calls.slice(harvestedCalls).map(([url]) => new URL(String(url)).pathname)
+          .filter(name => name.includes("/pages/"))).toEqual([]);
       }
 
       const finished = jobRow(writer);

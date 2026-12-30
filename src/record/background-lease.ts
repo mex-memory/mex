@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, openSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { isAbsolute, join, resolve } from "node:path";
 import { cliEntryPath } from "../hooks/shim/launcher.js";
 import { LEARN_KIND } from "../learn-deeper/kind.js";
 import { backgroundPreference } from "../settings/values.js";
@@ -217,6 +217,26 @@ export function appendBackgroundLog(home: string, message: string): void {
 /** Below this, Node cannot load the worker, so a memory stop would kill the next process before it can run. */
 const HEAP_FLOOR_MB = 256;
 
+/**
+ * The helper starts in the canonical record home. A relative `MEX_HOME` would then
+ * name a different folder, so purge could miss the launcher's alias. Resolve a
+ * nonempty relative value against the launcher cwd and keep the requested spelling.
+ */
+function launchEnvironment(options: EnsureOptions): NodeJS.ProcessEnv {
+  const source = options.env ?? process.env;
+  const env: NodeJS.ProcessEnv = {
+    ...source,
+    MEX_BACKGROUND: "1",
+    ...(options.home ? { MEX_RECORD_HOME: options.home } : {}),
+  };
+  const configured = source.MEX_HOME;
+  if (typeof configured === "string") {
+    const relative = configured.trim();
+    if (relative && !isAbsolute(relative)) env.MEX_HOME = resolve(process.cwd(), relative);
+  }
+  return env;
+}
+
 /** The default helper arguments, with this home on the command line so another home is a different command. */
 function launchArgs(args: string[] | undefined, home: string): string[] {
   const chosen = args ?? ["__background"];
@@ -304,7 +324,7 @@ export function launchBackground(writer: RecordWriter, options: EnsureOptions, s
       detached: true, windowsHide: true, stdio: ["ignore", logFd, logFd],
       // Never the folder `mex` ran in: on Windows a process's working folder can't be deleted or renamed.
       cwd: writer.location.home,
-      env: { ...(options.env ?? process.env), MEX_BACKGROUND: "1", ...(options.home ? { MEX_RECORD_HOME: options.home } : {}) },
+      env: launchEnvironment(options),
     });
     child.on("error", () => { /* reported through the lease never appearing */ });
     child.unref();

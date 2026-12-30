@@ -12,8 +12,8 @@ import * as checker from "../../../knowledge/check.js";
 import * as agents from "../../../model-runner/agents.js";
 import { refreshRuleFiles } from "../../../knowledge/rule-cache.js";
 import { expand } from "../../../knowledge/store.js";
-import { hosts } from "../../../learn-deeper/hosts.js";
 import { offerLearning } from "../../../learn-deeper/offer.js";
+import * as reviewRead from "../../../learn-deeper/review-read.js";
 import { Plan, reviewWindow } from "../../../learn-deeper/plan.js";
 import type { ReviewRun } from "../../../learn-deeper/review-read.js";
 import * as learningQuote from "../../../learn-deeper/quote.js";
@@ -198,7 +198,7 @@ function offerAccess() {
   vi.spyOn(learningQuote, "deepAgentStatus").mockResolvedValue([
     { id: "codex", name: "Codex" }, { id: "claude-code", name: "Claude Code" },
   ]);
-  return vi.spyOn(hosts["github.com"], "access").mockResolvedValue({ source, visibility: "private" });
+  return vi.spyOn(reviewRead, "selectReviewAccess").mockResolvedValue({ source, visibility: "private", parent: false });
 }
 
 async function offer(repo: Repo) {
@@ -437,9 +437,18 @@ describe("learning approval", () => {
     expect(preflight).toMatchObject({ state: "offered", plan: {
       agent: "codex", ceiling: "unlimited", reviewRead: true, harvest: { budget: "unlimited", source },
     } });
-    expect(shown).toMatchObject({ agent: "Codex", privateRepo: true, sources: [
+    expect(shown).toMatchObject({ agent: "Codex", privateRepo: true, checkout: repo.path,
+      branch: git(repo.path, "symbolic-ref", "--short", "HEAD"),
+      remote: { name: "origin", host: "github.com", slug: "example/setup-docs" },
+      source: { host: "github.com", slug: "example/setup-docs", parent: false }, refresh: true, partial: true,
+      sources: [
       { kind: "reviews" }, { kind: "docs", count: 1 }, { kind: "fixes", count: 0 }, { kind: "history" },
     ] });
+    expect(shown.cost).toMatch(/ChatGPT subscription or by API usage/u);
+    expect(shown.cost).toMatch(/cannot see that sign-in's permissions/u);
+    expect(shown.cost).not.toMatch(/bill you \$|tokens|ceiling/iu);
+    expect(shown.limits).toMatch(/18 months/u);
+    expect(shown.head).toBe(git(repo.path, "rev-parse", "HEAD"));
     const body = { quoteRevision: shown.revision };
     expect((await post(setupPath(repo, "learn"), { ...body, ceiling: "unlimited" })).status).toBe(400);
     expect(consent(repo)).toEqual([]);
@@ -552,7 +561,7 @@ describe("learning approval", () => {
     const shown = await quote(repo);
     const body = { quoteRevision: shown.revision };
     expect((await post(setupPath(repo, "learn"), body, undefined, {}, signIn())).status).toBe(409);
-    access.mockResolvedValue({ source, visibility: "public" });
+    access.mockResolvedValue({ source, visibility: "public", parent: false });
     const stale = await post(setupPath(repo, "learn"), body);
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ code: "REVISION_CONFLICT" });
@@ -569,7 +578,9 @@ describe("learning approval", () => {
     offerAccess();
     const shown = await quote(repo);
     git(repo.path, "commit", "--allow-empty", "-qm", "Change the checked-out revision");
-    expect((await post(setupPath(repo, "learn"), { quoteRevision: shown.revision })).status).toBe(409);
+    const stale = await post(setupPath(repo, "learn"), { quoteRevision: shown.revision });
+    expect(stale.status).toBe(409);
+    expect(await stale.json()).toMatchObject({ code: "REVISION_CONFLICT", detail: expect.stringContaining("Request a new quote") });
     expect(consent(repo)).toEqual([]);
     const refreshed = await quote(repo);
     expect(refreshed.revision).not.toBe(shown.revision);
@@ -581,6 +592,40 @@ describe("learning approval", () => {
     const replay = await post(setupPath(repo, "learn"), { quoteRevision: refreshed.revision });
     expect(await replay.json()).toMatchObject({ jobId: step.jobId });
     expect(consent(repo)).toHaveLength(1);
+  });
+
+  it("refuses a quote after the branch changes and accepts a detached checkout quote", async () => {
+    const repo = project();
+    offerAccess();
+    const branch = git(repo.path, "symbolic-ref", "--short", "HEAD");
+    const shown = await quote(repo);
+    git(repo.path, "checkout", "-qb", "topic");
+    expect((await post(setupPath(repo, "learn"), { quoteRevision: shown.revision })).status).toBe(409);
+    expect(consent(repo)).toEqual([]);
+    git(repo.path, "checkout", "-q", branch);
+    const attached = await quote(repo);
+    git(repo.path, "checkout", "-q", "--detach");
+    expect(git(repo.path, "rev-parse", "HEAD")).toBe(attached.head);
+    expect((await post(setupPath(repo, "learn"), { quoteRevision: attached.revision })).status).toBe(409);
+    expect(consent(repo)).toEqual([]);
+    const detached = await quote(repo);
+    expect(detached).toMatchObject({ detached: true, head: git(repo.path, "rev-parse", "HEAD") });
+    expect(detached.branch).toBeUndefined();
+    expect((await post(setupPath(repo, "learn"), { quoteRevision: detached.revision })).status).toBe(200);
+  });
+
+  it("quotes a single non-origin GitHub remote and refuses an ambiguous pair", async () => {
+    const renamed = project("renamed-remote");
+    git(renamed.path, "remote", "rename", "origin", "github");
+    offerAccess();
+    const shown = await quote(renamed);
+    expect(shown.remote).toEqual({ name: "github", host: "github.com", slug: "example/setup-docs" });
+    const ambiguous = project("two-remotes");
+    git(ambiguous.path, "remote", "rename", "origin", "github");
+    git(ambiguous.path, "remote", "add", "upstream", "https://github.com/example/other.git");
+    const { revision } = await offer(ambiguous);
+    const response = await post(setupPath(ambiguous, "quote"), { expectedRevision: revision, agent: "codex" });
+    expect(await response.json()).toMatchObject({ state: "unavailable", reason: expect.stringContaining("More than one GitHub or GitLab remote") });
   });
 
   it("gives plain reasons for unsupported remotes and turned-off repos", async () => {

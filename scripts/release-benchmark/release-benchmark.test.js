@@ -24,6 +24,8 @@ import {
 } from "./routes.mjs";
 import { createBenchmarkEnvironment } from "./environment.mjs";
 import {
+  copyReleaseFixture,
+  createReleaseFixture,
   fixtureInputSizes,
   initializeReleaseFixtureGit,
   RELEASE_FIXTURE_PROFILES,
@@ -126,9 +128,9 @@ describe("release benchmark contract", () => {
     expect(budgets.schemaVersion).toBe(1);
     expect(budgets.samples).toEqual({ timing: 10, idleMemory: 5 });
     expect(RELEASE_FIXTURE_PROFILES).toEqual({
-      small: { sourceFiles: 4, wikiEntities: 4, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 4 },
-      medium: { sourceFiles: 16, wikiEntities: 16, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 16 },
-      large: { sourceFiles: 48, wikiEntities: 48, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 48 },
+      small: { sourceFiles: 4, personalNotes: 4 },
+      medium: { sourceFiles: 16, personalNotes: 16 },
+      large: { sourceFiles: 48, personalNotes: 48 },
     });
     expect(Object.keys(budgets.assets.routes)).toEqual([...RELEASE_ROUTE_KEYS, "sessions", "jobs", "usage", "knowledge", "review", "agents", "settings", "storage", "health", "uninstall", "setup",
       "intro", "setupSteps", "deepOffer", "deep"]);
@@ -342,25 +344,18 @@ describe("release benchmark contract", () => {
     const generatedFixture = {
       profile: "small",
       ...RELEASE_FIXTURE_PROFILES.small,
-      input: { graphBytes: 1, graphFiles: 1, wikiBytes: 1, wikiFiles: 1 },
+      input: { graphBytes: 1, graphFiles: 1 },
     };
     expect(validateFixture(generatedFixture), JSON.stringify(validateFixture.errors)).toBe(true);
-    expect(generatedFixture).toMatchObject({
-      inboxDrafts: 1,
-      inboxProposals: 1,
-      members: 2,
-      relayDrafts: 1,
-      relays: 1,
-    });
-    const {
-      inboxDrafts: _inboxDrafts,
-      inboxProposals: _inboxProposals,
-      members: _members,
-      relayDrafts: _relayDrafts,
-      relays: _relays,
-      ...legacyFixture
-    } = generatedFixture;
+    expect(validateFixture({ ...generatedFixture, personalNotes: 0 })).toBe(false);
+    const legacyFixture = {
+      profile: "small", sourceFiles: 4, wikiEntities: 4, workstreams: 1, activityEvents: 4,
+      input: { graphBytes: 1, graphFiles: 1, wikiBytes: 1, wikiFiles: 1 },
+    };
     expect(validateFixture(legacyFixture), JSON.stringify(validateFixture.errors)).toBe(true);
+    expect(validateFixture({
+      ...legacyFixture, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1,
+    })).toBe(true);
     const validateReads = ajv.compile({
       $defs: reportSchema.$defs,
       ...reportSchema.$defs.readSummaries,
@@ -405,9 +400,14 @@ describe("release benchmark contract", () => {
       idle: { rssBytes: memory, cpuMs: memory, cpuPercent: memory, windowMs: 2_000 },
       apiLatencyMs: { session: summary, projects: summary, home: summary, jobs: summary },
       browserHeap: { routes: { home: memory, repo: memory }, outboundRequestCount: 0, observedLoopbackRequests: [] },
-      maintenance: null, database: { graph: database, wiki: database },
+      maintenance: null, database: { graph: database, wiki: null },
     };
     expect(validate(machineReport), JSON.stringify(validate.errors)).toBe(true);
+    const archived = structuredClone(machineReport);
+    archived.profiles.small.fixture = legacyFixture;
+    expect(validate(archived)).toBe(false);
+    archived.profiles.small.database.wiki = database;
+    expect(validate(archived), JSON.stringify(validate.errors)).toBe(true);
     delete machineReport.profiles.small.apiLatencyMs.projects;
     expect(validate(machineReport)).toBe(false);
 
@@ -623,6 +623,18 @@ describe("release benchmark contract", () => {
       budget: 99,
       reason: "budget_exceeded",
     });
+  });
+
+  it("keeps enforcing graph budgets without inventing a Wiki measurement", () => {
+    const profiles = { small: { ...runtimeProfile(100), database: { graph: { ratio: 100 }, wiki: null } } };
+    const candidates = candidateRuntimeBudgets(profiles);
+    expect(candidates.databaseToInputRatio.small).toEqual({ graph: 115 });
+    expect(evaluateRuntimeBudgets(profiles, candidates)).toEqual([]);
+    candidates.databaseToInputRatio.small.graph = 99;
+    expect(evaluateRuntimeBudgets(profiles, candidates)).toEqual([{
+      metric: "runtime.databaseToInputRatio.small.graph",
+      measured: 100, budget: 99, reason: "budget_exceeded",
+    }]);
   });
 
   it("fails closed when a machine API budget is missing", () => {
@@ -1263,6 +1275,30 @@ describe("release benchmark contract", () => {
     }
   });
 
+  it("builds and copies a fresh repository using only graph commands", () => {
+    const root = mkdtempSync(join(tmpdir(), "mex-release-fresh-"));
+    try {
+      const environment = createBenchmarkEnvironment(root);
+      const cliPath = join(root, "capture.mjs");
+      const calls = join(root, "calls.jsonl");
+      writeFileSync(cliPath, [
+        'import { appendFileSync } from "node:fs";',
+        'appendFileSync(new URL("./calls.jsonl", import.meta.url), JSON.stringify(process.argv.slice(2)) + "\\n");',
+      ].join("\n"));
+      const base = createReleaseFixture({ destination: join(root, "base"), profileName: "small", cliPath, environment });
+      const copy = copyReleaseFixture(base.root, join(root, "copy"), { cliPath, environment });
+      expect(base.input.graphFiles).toBe(6);
+      expect(fixtureInputSizes(copy)).toEqual(base.input);
+      expect(existsSync(join(copy, ".mex"))).toBe(false);
+      expect(readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+        ["graph", "rebuild", "--root", base.root, "--json"],
+        ["graph", "--root", copy, "--json"],
+      ]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("counts Graph configuration files in the indexed-input denominator", () => {
     const root = mkdtempSync(join(tmpdir(), "mex-release-input-size-"));
     try {
@@ -1281,8 +1317,7 @@ describe("release benchmark contract", () => {
         + Buffer.byteLength("{\"private\":true}\n")
         + Buffer.byteLength("{\"compilerOptions\":{}}\n"),
       );
-      expect(measured.wikiFiles).toBe(1);
-      expect(measured.wikiBytes).toBe(Buffer.byteLength("# Knowledge\n"));
+      expect(Object.keys(measured).sort()).toEqual(["graphBytes", "graphFiles"]);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -1363,14 +1398,14 @@ describe("release benchmark contract", () => {
       writeMinimalReleaseFixture(root);
       writeFileSync(join(root, ".gitignore"), ".mex/graph.db*\n.mex/local/\n");
       mkdirSync(join(root, ".mex", "local"), { recursive: true });
-      writeFileSync(join(root, ".mex", "local", "team.db"), "durable");
-      writeFileSync(join(root, ".mex", "local", "team.db-shm"), "reader-a");
+      writeFileSync(join(root, ".mex", "graph.db"), "durable");
+      writeFileSync(join(root, ".mex", "graph.db-shm"), "reader-a");
       writeFileSync(join(root, ".mex", "local", "cache-shm"), "durable-a");
       writeFileSync(join(root, ".mex", "local", "cache.shm"), "durable-a");
       initializeReleaseFixtureGit(root, environment);
 
       const before = snapshotReleaseReadState(root, environment);
-      writeFileSync(join(root, ".mex", "local", "team.db-shm"), "reader-b");
+      writeFileSync(join(root, ".mex", "graph.db-shm"), "reader-b");
       expect(snapshotReleaseReadState(root, environment)).toEqual(before);
 
       writeFileSync(join(root, ".mex", "local", "cache-shm"), "durable-b");
@@ -1381,7 +1416,7 @@ describe("release benchmark contract", () => {
       expect(snapshotReleaseReadState(root, environment)).not.toEqual(afterDashShm);
 
       const beforeLock = snapshotReleaseReadState(root, environment);
-      writeFileSync(join(root, ".mex", "inbox.mex-lock"), "unexpected lock");
+      writeFileSync(join(root, ".mex", "knowledge.mex-lock"), "unexpected lock");
       expect(snapshotReleaseReadState(root, environment)).not.toEqual(beforeLock);
     } finally {
       rmSync(root, { recursive: true, force: true });

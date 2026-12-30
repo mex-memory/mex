@@ -1,15 +1,9 @@
 /**
  * The one seam between the wiki and the code graph.
  *
- * Everything the wiki needs to know about code goes through this file. Two
- * interfaces live here because the wiki asks the graph two unrelated kinds of
- * question, and one widened interface would let either half reach for the
- * other's powers:
- *
- * - {@link GroundingGraph} — is this node still there, what does it look like
- *   now, and if it is gone, did it move. Resolution's surface.
- * - {@link SynthesisGraph} — what code is there at all. Enumeration, which
- *   resolution must never be able to do.
+ * Everything the wiki needs to know about code goes through this file.
+ * {@link GroundingGraph} is the resolution surface: is this node still there,
+ * what does it look like now, and if it is gone, did it move.
  *
  * One file, one import of `src/graph/`, one lint rule pinning it.
  *
@@ -237,125 +231,4 @@ export function deriveGrounding(
     ...(extra.file === undefined ? { file: node.filePath } : {}),
   };
   return asGraphDerived(grounding, { derivedFromLiveGraph: true });
-}
-
-// ----------------------------------------------------------------------------
-// The synthesis read surface
-// ----------------------------------------------------------------------------
-
-/**
- * What synthesis needs to know about code — the second surface behind this one
- * door.
- *
- * It is here rather than in `src/wiki/synthesis/` for the reason the module
- * comment gives: there is one place that binds `src/graph/`, and a second
- * module reaching for the engine would be the failure the lint rule exists to
- * catch. `GroundingGraph` answers "is this node still there"; this answers
- * "what code is there at all", which is a different question over the same
- * store and deserves its own interface rather than a widened one — nothing in
- * resolution should be able to enumerate a repository.
- *
- * Every method is read-only and every one is bounded by the caller, not here:
- * clustering is inherently whole-repository, so the honest shape is to return
- * what was asked for and let the caller say how much it asked for.
- */
-export interface SynthesisGraph {
-  /** Snapshot-bound source when composed by the repository adapter. */
-  readFileLines?(filePath: string): string[] | null;
-  /** Every indexed file, deduplicated, in path order. */
-  listFiles(): Array<{ path: string }>;
-  /** The declarations in one file. Empty for a path the graph does not know. */
-  nodesInFile(filePath: string): Array<{ id: string; kind: string }>;
-  /** Structural detail for one node, or null when the graph has no such node. */
-  describeNode(nodeId: string): SynthesisNode | null;
-  /** Ids with a `calls` edge into this node. */
-  callersOf(nodeId: string): string[];
-  /** Ids this node has a `calls` edge to. */
-  calleesOf(nodeId: string): string[];
-  /** Outgoing structural edges of any kind. */
-  outgoingEdges(nodeId: string): Array<{ source: string; target: string; kind: string }>;
-}
-
-/** One declaration, as synthesis sees it. */
-export interface SynthesisNode {
-  id: string;
-  kind: string;
-  name: string;
-  filePath: string;
-  qualifiedName?: string;
-  signature?: string;
-  docstring?: string;
-  startLine: number;
-  endLine: number;
-  /** Drives the importance ranking. mex's extractor produces both. */
-  isExported?: boolean;
-  visibility?: "public" | "private" | "protected" | "internal";
-}
-
-/**
- * Build the graph-backed synthesis reader.
- *
- * **Why the node table is read once.** `nodesInFile` is asked for every file in
- * the repository, so a per-file query would be one statement per file; one read
- * bucketed by path is a single statement instead. That is also what makes the
- * cost visible: the whole node set is materialized here, once, where a reader
- * can see it, rather than accumulating invisibly across a thousand calls.
- */
-export function createSynthesisGraph(
-  engine: Pick<GraphEngine, "getOutgoing" | "getIncoming">,
-  db: SqliteDatabase,
-): SynthesisGraph {
-  const store = new GraphStore(db);
-  let byFile: Map<string, Array<{ id: string; kind: string }>> | null = null;
-  let byId: Map<string, SynthesisNode> | null = null;
-
-  const load = (): void => {
-    if (byFile !== null && byId !== null) return;
-    byFile = new Map();
-    byId = new Map();
-    for (const node of store.getAllNodes()) {
-      const bucket = byFile.get(node.filePath) ?? [];
-      bucket.push({ id: node.id, kind: node.kind });
-      byFile.set(node.filePath, bucket);
-      byId.set(node.id, {
-        id: node.id,
-        kind: node.kind,
-        name: node.name,
-        filePath: node.filePath,
-        startLine: node.startLine,
-        endLine: node.endLine,
-        ...(node.qualifiedName === undefined ? {} : { qualifiedName: node.qualifiedName }),
-        ...(node.signature === undefined ? {} : { signature: node.signature }),
-        ...(node.docstring === undefined ? {} : { docstring: node.docstring }),
-        ...(node.isExported === undefined ? {} : { isExported: node.isExported }),
-        ...(node.visibility === undefined ? {} : { visibility: node.visibility }),
-      });
-    }
-  };
-
-  return {
-    listFiles() {
-      load();
-      return [...byFile!.keys()].sort().map((path) => ({ path }));
-    },
-    nodesInFile(filePath) {
-      load();
-      return byFile!.get(filePath) ?? [];
-    },
-    describeNode(nodeId) {
-      load();
-      return byId!.get(nodeId) ?? null;
-    },
-    callersOf(nodeId) {
-      return engine.getIncoming(nodeId, ["calls"]).map((neighbor) => neighbor.edge.source);
-    },
-    calleesOf(nodeId) {
-      return engine.getOutgoing(nodeId, ["calls"]).map((neighbor) => neighbor.edge.target);
-    },
-    outgoingEdges(nodeId) {
-      return engine
-        .getOutgoing(nodeId)
-        .map((neighbor) => ({ source: neighbor.edge.source, target: neighbor.edge.target, kind: neighbor.edge.kind }));
-    },
-  };
 }

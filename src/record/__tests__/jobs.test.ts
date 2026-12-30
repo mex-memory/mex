@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { openRecord, openRecordReadOnly, type RecordWriter, type JobState } from "../index.js";
 import {
   blockedReason, canTransition, describeJob, jobTokenDetails, enqueueJob, JOB_STATES, JOB_TRANSITIONS, listJobs, recoverInterruptedJobs,
-  registerJobKind, requestJob, requeueReadyJobs, runOneBatch, type BatchResult, type JobRow,
+  registerJobKind, requestJob, resumeApprovedJob, requeueReadyJobs, runOneBatch, type BatchResult, type JobRow,
 } from "../jobs.js";
 
 let home: string, writer: RecordWriter;
@@ -183,6 +183,59 @@ describe("batches and checkpoints", () => {
     const { job: a } = enqueueJob(writer, { kind: "test-batches", projectId: project("a") });
     expect(requestJob(writer, a.id, "pause").state).toBe("paused");
     expect(requestJob(writer, a.id, "cancel").state).toBe("cancelled");
+  });
+  it("leaves a waiting job unchanged when an approved resume snapshot is stale", async () => {
+    registerJobKind({ name: "test-approved-resume", label: "Approved resume", scope: "machine", sideEffects: "none",
+      cancel: () => 0, runBatch: () => ({ checkpoint: { step: 1 }, wait: "Waiting for approval", progress: "batch 1 of 2" }) });
+    const { job: queued } = enqueueJob(writer, { kind: "test-approved-resume", params: { ceiling: 1 } });
+    await runOneBatch(writer, "background:1:x");
+    const before = job(queued.id);
+    expect(before).toMatchObject({ state: "waiting", reason: "Waiting for approval", checkpoint: '{"step":1}', progress: "batch 1 of 2" });
+    const approved = { state: "waiting" as const, params: before.params, reason: before.reason, checkpoint: before.checkpoint };
+    const nextParams = JSON.stringify({ ceiling: 2 });
+    const nextCheckpoint = '{"step":1,"raised":true}';
+    expect(resumeApprovedJob(writer, queued.id, { ...approved, checkpoint: '{"step":0}' }, nextParams, nextCheckpoint)).toMatchObject(before);
+    expect(resumeApprovedJob(writer, queued.id, { ...approved, params: '{"ceiling":0}' }, nextParams, nextCheckpoint)).toMatchObject(before);
+    expect(resumeApprovedJob(writer, queued.id, { ...approved, reason: "Waiting for something else" }, nextParams, nextCheckpoint)).toMatchObject(before);
+    expect(job(queued.id)).toMatchObject({
+      state: "waiting", params: before.params, reason: before.reason, checkpoint: before.checkpoint, progress: before.progress, request: null,
+    });
+    expect(writer.setting("manual-job", queued.id)).toBeUndefined();
+  });
+  it("does not resume an approved waiting job that already has a cancel request", async () => {
+    registerJobKind({ name: "test-approved-cancel", label: "Approved cancel", scope: "machine", sideEffects: "none",
+      cancel: () => 0, runBatch: () => ({ checkpoint: { step: 1 }, wait: "Waiting for approval", progress: "batch 1 of 2" }) });
+    const { job: queued } = enqueueJob(writer, { kind: "test-approved-cancel", params: { ceiling: 1 } });
+    await runOneBatch(writer, "background:1:x");
+    writer.db.prepare("UPDATE jobs SET request='cancel' WHERE id=?").run(queued.id);
+    const before = job(queued.id);
+    expect(resumeApprovedJob(writer, queued.id, {
+      state: "waiting", params: before.params, reason: before.reason, checkpoint: before.checkpoint,
+    }, JSON.stringify({ ceiling: 2 }), '{"step":1,"raised":true}')).toMatchObject(before);
+    expect(job(queued.id)).toMatchObject({
+      state: "waiting", params: before.params, reason: before.reason, checkpoint: before.checkpoint,
+      progress: before.progress, request: "cancel",
+    });
+    expect(writer.setting("manual-job", queued.id)).toBeUndefined();
+  });
+  it("resumes a matching waiting snapshot with the approved params and checkpoint", async () => {
+    registerJobKind({ name: "test-approved-match", label: "Approved match", scope: "machine", sideEffects: "none",
+      runBatch: () => ({ checkpoint: { step: 1 }, wait: "Waiting for approval", progress: "batch 1 of 2" }) });
+    const { job: queued } = enqueueJob(writer, { kind: "test-approved-match", params: { ceiling: 1 } });
+    await runOneBatch(writer, "background:1:x");
+    const before = job(queued.id);
+    const nextParams = JSON.stringify({ ceiling: 2 });
+    const nextCheckpoint = '{"step":1,"raised":true}';
+    expect(resumeApprovedJob(writer, queued.id, {
+      state: "waiting", params: before.params, reason: before.reason, checkpoint: before.checkpoint,
+    }, nextParams, nextCheckpoint)).toMatchObject({
+      state: "queued", params: nextParams, checkpoint: nextCheckpoint, reason: null, failures: 0, request: null,
+      progress: before.progress, batch: before.batch, results: before.results,
+    });
+    expect(writer.setting("manual-job", queued.id)).toBe("true");
+    expect(resumeApprovedJob(writer, queued.id, {
+      state: "waiting", params: nextParams, reason: null, checkpoint: nextCheckpoint,
+    }, nextParams)).toMatchObject({ state: "queued", params: nextParams, checkpoint: nextCheckpoint });
   });
 });
 

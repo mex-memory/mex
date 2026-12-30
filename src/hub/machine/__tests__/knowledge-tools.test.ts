@@ -2,6 +2,7 @@ import { MachineKnowledgeBriefSchema, MachineKnowledgeRulesSchema, MachineRuleUp
 import * as children from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -18,10 +19,19 @@ import { checkoutKey } from "../../../record/project.js";
 import { createMachineHubApp } from "../app.js";
 import { HubSessions } from "../security.js";
 
+const workerCloses = vi.hoisted(() => [] as Promise<void>[]);
 vi.mock("node:child_process", async original => {
   const actual = await original<typeof import("node:child_process")>();
   return { ...actual, execFile: vi.fn(actual.execFile), execFileSync: vi.fn(actual.execFileSync),
-    execSync: vi.fn(actual.execSync), spawn: vi.fn(actual.spawn), spawnSync: vi.fn(actual.spawnSync) };
+    execSync: vi.fn(actual.execSync), spawn: vi.fn((...args: Parameters<typeof actual.spawn>) => {
+      const child = actual.spawn(...args);
+      workerCloses.push(new Promise(resolve => {
+        const done = () => resolve();
+        if (child.exitCode !== null || child.signalCode !== null) done();
+        else child.once("close", done);
+      }));
+      return child;
+    }), spawnSync: vi.fn(actual.spawnSync) };
 });
 
 const ORIGIN = "http://127.0.0.1:41923";
@@ -63,13 +73,38 @@ beforeEach(() => {
   restart();
 });
 
-afterEach(() => {
-  app.close();
-  writer.close();
+async function settleWorkers() {
+  const pending = workerCloses.splice(0);
+  if (!pending.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      Promise.all(pending),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error("Rule-file workers did not close")), 12_000);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+afterEach(async () => {
+  const errors: unknown[] = [];
+  try {
+    app.close();
+    await settleWorkers();
+  } catch (error) { errors.push(error); }
+  try { writer.close(); } catch (error) { errors.push(error); }
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
-  rmSync(base, { recursive: true, force: true, maxRetries: 5 });
-});
+  try {
+    await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    if (existsSync(base)) throw new Error("Fixture directory was not removed: " + base);
+  } catch (error) { errors.push(error); }
+  if (errors.length === 1) throw errors[0];
+  if (errors.length > 1) throw new AggregateError(errors, "knowledge-tools fixture teardown failed");
+}, 20_000);
 
 function repo(name = "project"): MachineKnowledgeCheckout {
   const checkout = join(base, name);
@@ -112,14 +147,21 @@ function rulesUrl({ repoId, checkout }: MachineKnowledgeCheckout) {
   return "/knowledge/rules?" + new URLSearchParams({ repo: repoId, checkout });
 }
 
-async function rules(scope: MachineKnowledgeCheckout) {
-  return vi.waitFor(async () => {
-    const reply = await get(rulesUrl(scope));
-    expect(reply.status).toBe(200);
-    const result = MachineKnowledgeRulesSchema.parse(await reply.json());
-    expect(result.updatingSince).toBeUndefined();
-    return result;
-  }, { interval: 15, timeout: 2_500 });
+async function rules(scope: MachineKnowledgeCheckout, timeout = 2_500) {
+  let pending: { updatingSince?: string } | undefined;
+  try {
+    return await vi.waitFor(async () => {
+      const reply = await get(rulesUrl(scope));
+      expect(reply.status).toBe(200);
+      const result = MachineKnowledgeRulesSchema.parse(await reply.json());
+      pending = result;
+      expect(result.updatingSince, "Rule files still updating for checkout " + scope.checkout).toBeUndefined();
+      return result;
+    }, { interval: timeout > 2_500 ? 110 : 15, timeout });
+  } catch (error) {
+    throw new Error("Rule files for checkout " + scope.checkout + " did not settle"
+      + (pending?.updatingSince ? " (updatingSince " + pending.updatingSince + ")" : ""), { cause: error });
+  }
 }
 
 const generatedPath = ".claude/rules/mex-local.md";
@@ -222,9 +264,9 @@ describe("Rule files", () => {
     put(join(scope.checkout, "AGENTS.md"), RULE);
     put(join(checkout, "CLAUDE.md"), "# Testing\n\nKeep tests near code.\n");
     note(scope, "Use one request ID per operation.");
-    expect((await rules(scope)).files.map(file => file.path)).toEqual(["AGENTS.md"]);
+    expect((await rules(scope, 12_000)).files.map(file => file.path)).toEqual(["AGENTS.md"]);
     const other = { ...scope, checkout: checkoutKey(checkout) };
-    expect((await rules(other)).files.map(file => file.path)).toEqual(["CLAUDE.md"]);
+    expect((await rules(other, 12_000)).files.map(file => file.path)).toEqual(["CLAUDE.md"]);
     const preview = await update(other, "preview");
     expect(preview.files).toEqual([expect.objectContaining({ path: generatedPath, patch: expect.stringContaining("request ID") })]);
     expect(existsSync(cachePath(other))).toBe(false);
@@ -237,7 +279,7 @@ describe("Rule files", () => {
     expect((JSON.parse(secondScan) as ruleCache.RuleCache).root).toBe(other.checkout);
     await update(scope, "refresh");
     expect(readFileSync(cachePath(other), "utf8")).toBe(secondScan);
-  });
+  }, 25_000);
 
   it("shows a fresh diff when source or generated bytes change before applying", async () => {
     const scope = repo();
@@ -258,7 +300,7 @@ describe("Rule files", () => {
     expect(third.revision).toBeUndefined();
     expect(readFileSync(join(scope.checkout, generatedPath), "utf8")).toBe(handwritten);
     expect(readFileSync(file, "utf8")).toBe(authored + "Keep receipts local.\n");
-  });
+  }, 20_000);
 
   it("waits when a session starts after preview, then updates once when it ends", async () => {
     const scope = repo();

@@ -47,6 +47,9 @@ func recallRank(stdin io.Reader, stdout io.Writer) int {
 		if e == nil || len(e.Text) > 32768 || len(e.OneLine) > 4096 {
 			return fail("invalid rank entry")
 		}
+		if e.Unsupported() {
+			continue
+		}
 		docs = append(docs, entries.RankDoc(e, req.Aids))
 	}
 	for i := range docs {

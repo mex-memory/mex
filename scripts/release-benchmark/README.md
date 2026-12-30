@@ -52,11 +52,16 @@ macOS uses `ps` and Windows uses one local PowerShell/CIM sampler, both at
 100 ms. Sampling may miss short-lived processes. Summed RSS can count shared
 pages more than once. Sampling errors fail the run.
 
-The machine Hub has no Graph or Wiki maintenance job endpoints. Current
-reports use `maintenance: null` for each profile. The previous job latency and
-RSS limits remain provisional, and historical job-stream reports still
-validate. Graph and Wiki database ratios continue to use the frozen fixtures
-and their existing limits.
+Each checkout has 4, 16, or 48 TypeScript source files. The benchmark rebuilds
+the graph once and prepares a current graph for each copy. The working sample
+pairs each source file with one personal note and one review row in the
+temporary MEX home. Startup diagnostics use the same source fixture.
+
+Graph database ratios retain their input definition and limits. The machine
+Hub has no maintenance endpoint, and a fresh 0.9 checkout has no Wiki database.
+New reports use `maintenance: null` and `database.wiki: null`. The old fixture
+shape, database measurements and maintenance limits remain valid for archived
+reports. Compare timings across fixture versions with care.
 
 Cold readiness, idle, Home heap, session, and projects retain their previous
 limits. Home, Jobs, Knowledge, Review, Agents, Settings, and Setup API latency

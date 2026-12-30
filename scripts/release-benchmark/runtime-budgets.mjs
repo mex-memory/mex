@@ -14,7 +14,9 @@ export function evaluateRuntimeBudgets(profiles, budgetsForRuntime) {
       compare(violations, `runtime.maintenancePeakRssBytes.${profileName}.${kind}`, measured.peakRssBytes.p95, budgetsForRuntime.maintenancePeakRssBytes[profileName]?.[kind]);
     }
     compare(violations, `runtime.databaseToInputRatio.${profileName}.graph`, profile.database.graph.ratio, budgetsForRuntime.databaseToInputRatio[profileName]?.graph);
-    compare(violations, `runtime.databaseToInputRatio.${profileName}.wiki`, profile.database.wiki.ratio, budgetsForRuntime.databaseToInputRatio[profileName]?.wiki);
+    if (profile.database.wiki !== null) {
+      compare(violations, `runtime.databaseToInputRatio.${profileName}.wiki`, profile.database.wiki.ratio, budgetsForRuntime.databaseToInputRatio[profileName]?.wiki);
+    }
     if (profile.browserHeap) {
       if (profile.browserHeap.outboundRequestCount !== 0) {
         violations.push({ metric: `runtime.outboundRequestCount.${profileName}`, measured: profile.browserHeap.outboundRequestCount, budget: 0, reason: "budget_exceeded" });
@@ -60,7 +62,7 @@ export function candidateRuntimeBudgets(profiles) {
     );
     databaseToInputRatio[profileName] = {
       graph: runtimeBudgetCandidate(profile.database.graph.ratio),
-      wiki: runtimeBudgetCandidate(profile.database.wiki.ratio),
+      ...(profile.database.wiki === null ? {} : { wiki: runtimeBudgetCandidate(profile.database.wiki.ratio) }),
     };
     browserHeapBytes[profileName] = Object.fromEntries(
       Object.entries(profile.browserHeap?.routes ?? {}).map(([route, measured]) => [

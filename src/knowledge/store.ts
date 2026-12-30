@@ -1,7 +1,7 @@
 import { existsSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { openRecordReadOnly } from "../record/index.js";
-import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, reviewGuidanceOnly, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
+import { ENTRY_KINDS, EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, reviewGuidanceOnly, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
 import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { references, type References } from "./references.js";
@@ -16,6 +16,7 @@ import { proposalFromEntry, proposeNote, proposeSync, type GateResult } from "./
 import { isLearned } from "./native-select.js";
 import { isAgentCaller } from "../repo-start/caller.js";
 import { producerEntryId } from "./producers.js";
+import { isUnsupportedInference } from "./unsupported.js";
 export type { KnowledgeOptions } from "./context.js";
 
 export interface PersonalEntry { level: "personal"; label: string; entry: KnowledgeEntry; }
@@ -130,11 +131,66 @@ export function expand(id: string, options: KnowledgeOptions): StoredEntry {
   if (project.retired.has(id)) throw new KnowledgeError("NOT_FOUND", "No active entry has that id in this project.");
   try { return expandPersonal(id, options, project); }
   catch (error) { if (!(error instanceof KnowledgeError) || error.code !== "NOT_FOUND") throw error; }
-  const team = expandTeam(id, options);
-  if (team) return team;
+  try {
+    const team = expandTeam(id, options);
+    if (team) return team;
+  } catch (error) {
+    // Shared mined copies can fail the team evidence gate; a person can still audit an unsupported one.
+    if (!(error instanceof KnowledgeError) || error.code !== "TEAM_EVIDENCE") throw error;
+    return auditUnsupportedTeam(id, project, error);
+  }
   const hint = readHints(options).entries.find(item => item.entry.mex.id === id);
   if (hint) return hint;
+  // Agent expand never receives a retired unsupported note; a person can still audit the gated copy.
+  if (!options.consumerAgent) {
+    const retired = retiredUnsupportedAudit(id, project);
+    if (retired) return retired;
+  }
   throw new KnowledgeError("NOT_FOUND", "No active entry has that id in this project.");
+}
+function teamLearnedFile(project: KnowledgeProject, id: string): string | undefined {
+  const learned = containedDirectory(project.root, [".mex", "learned"]);
+  if (!learned) return undefined;
+  const direct = readEntryFile(join(learned, `${id}.md`));
+  if (direct !== undefined) return direct;
+  for (const kind of ENTRY_KINDS) {
+    const folder = containedDirectory(project.root, [".mex", "learned", kind]);
+    const content = folder && readEntryFile(join(folder, `${id}.md`));
+    if (content) return content;
+  }
+  return undefined;
+}
+/** Team evidence can refuse a shared mined copy; human expand still returns the gated bytes. */
+function auditUnsupportedTeam(id: string, project: KnowledgeProject, fallback: KnowledgeError): TeamEntry {
+  const content = teamLearnedFile(project, id);
+  if (!content) throw fallback;
+  const parsed = parseEntry(content);
+  if (parsed.mex.id !== id) throw new KnowledgeError("INVALID_ENTRY", "Team entry id does not match its filename.");
+  if (parsed.mex.status !== "active" || !isUnsupportedInference(parsed)) throw fallback;
+  const entry = gateStoredEntry(parsed, references(project.root));
+  return { level: "team", label: entryLabel(entry, "team"), branch: "unknown", entry };
+}
+/** A retired unsupported note stays out of agent delivery; a person can still read the gated copy. */
+function retiredUnsupportedAudit(id: string, project: KnowledgeProject): StoredEntry | undefined {
+  const directory = readDirectory(project);
+  if (directory) {
+    const check = personalReadGuard(directory);
+    const content = readEntryFile(join(directory, `${id}.md`));
+    check();
+    if (content) {
+      const parsed = parseEntry(content);
+      if (parsed.mex.id !== id) throw new KnowledgeError("INVALID_ENTRY", "Entry id does not match its filename.");
+      if (parsed.mex.status === "retired" && isUnsupportedInference(parsed)) {
+        return display(gateStoredEntry(parsed, references(project.root)));
+      }
+    }
+  }
+  const content = teamLearnedFile(project, id);
+  if (!content) return undefined;
+  const parsed = parseEntry(content);
+  if (parsed.mex.id !== id || parsed.mex.status !== "retired" || !isUnsupportedInference(parsed)) return undefined;
+  const entry = gateStoredEntry(parsed, references(project.root));
+  return { level: "team", label: entryLabel(entry, "team"), branch: "unknown", entry };
 }
 export interface RecallItem {
   id: string; level: KnowledgeLevel; label: string; kind: EntryKind; one_line: string;
@@ -150,6 +206,8 @@ export interface RecallResult {
   entries: RecallItem[]; truncated: boolean; withheld?: number;
   /** Entries left out because the code no longer matches them (their check fails). */
   stale?: number;
+  /** Old automatic code-facts left out of recall; a person can still expand them. */
+  unsupported?: number;
   hintsPartial?: boolean; ranking?: { engine: "native" | "legacy"; reason?: string };
 }
 
@@ -157,6 +215,7 @@ export interface RecallResult {
 export function agentEntryVerdict(item: StoredEntry, options: KnowledgeOptions,
   project = knowledgeProject(options), live = () => currentVerdicts(options, project)): Verdict | undefined {
   const { mex } = item.entry;
+  if (isUnsupportedInference(item.entry)) return "broken";
   if (!mex.scope.every(scope => scopePathExists(project.root, scope))) return "broken";
   if (mex.checks.length) return live()?.get(`${item.level}/${mex.id}`) ?? "unknown";
   return undefined;
@@ -164,15 +223,19 @@ export function agentEntryVerdict(item: StoredEntry, options: KnowledgeOptions,
 
 /** People can inspect old claims. Agent search only offers current text. */
 export function gateRecall(items: RecallItem[], options: KnowledgeOptions, project: KnowledgeProject,
-  learned: ReadonlySet<string> = new Set(), entries?: ReadonlyMap<string, StoredEntry>): { kept: RecallItem[]; stale: number } {
+  learned: ReadonlySet<string> = new Set(), entries?: ReadonlyMap<string, StoredEntry>): { kept: RecallItem[]; stale: number; unsupported: number } {
   const verdicts = cachedVerdicts(options, project.projectId, project.root);
   const agent = options.consumerAgent || isAgentCaller(options.env);
   let live: ReturnType<typeof currentVerdicts> | null = null;
   const evaluate = () => live === null ? (live = currentVerdicts(options, project)) : live;
-  let stale = 0;
+  let stale = 0, unsupported = 0;
   const kept: RecallItem[] = [];
   for (const item of items) {
     const entry = entries?.get(item.id);
+    if (entry && isUnsupportedInference(entry.entry)) {
+      unsupported++;
+      continue;
+    }
     const current = agent && entry ? agentEntryVerdict(entry, options, project, evaluate) : undefined;
     const verdict = current ?? verdicts?.get(item.id);
     if (verdict === "broken" || agent && !learned.has(item.id) && (verdict === "changed" || current === "unknown")) {
@@ -190,7 +253,7 @@ export function gateRecall(items: RecallItem[], options: KnowledgeOptions, proje
     }
     kept.push(verdict === "changed" ? { ...item, verdict: "changed" } : item);
   }
-  return { kept, stale };
+  return { kept, stale, unsupported };
 }
 
 /** The cached verdict of one entry in this checkout, if the evaluator has one. */
@@ -226,7 +289,7 @@ export function recallPersonal(query: string, options: KnowledgeOptions, limit =
   } finally { handle.closeSync(); }
   names.sort();
   const matches: RecallItem[] = [];
-  let totalBytes = 0;
+  let totalBytes = 0, unsupported = 0;
   for (const id of names) {
     const content = readEntryFile(join(directory, `${id}.md`));
     if (content === undefined) continue;
@@ -240,14 +303,14 @@ export function recallPersonal(query: string, options: KnowledgeOptions, limit =
     entry = gateStoredEntry(entry, source);
     collect?.(entry);
     const searchable = new Set(recallWords([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
-    if (terms.every(term => searchable.has(term))) {
-      const { kind, one_line, scope, source, evidence, created } = entry.mex;
-      matches.push({ id, level: "personal", label: display(entry).label, kind, one_line, scope, source: { type: source.type, ref: source.ref }, evidence, created });
-    }
+    if (!terms.every(term => searchable.has(term))) continue;
+    if (isUnsupportedInference(entry)) { unsupported++; continue; }
+    const { kind, one_line, scope, source: entrySource, evidence, created } = entry.mex;
+    matches.push({ id, level: "personal", label: display(entry).label, kind, one_line, scope, source: { type: entrySource.type, ref: entrySource.ref }, evidence, created });
   }
   matches.sort((a, b) => a.created !== b.created ? (a.created > b.created ? -1 : 1) : a.id < b.id ? -1 : a.id === b.id ? 0 : 1);
   check();
-  return { entries: matches.slice(0, limit), truncated: matches.length > limit };
+  return { entries: matches.slice(0, limit), truncated: matches.length > limit, ...(unsupported ? { unsupported } : {}) };
 }
 
 /**
@@ -272,18 +335,21 @@ export function recall(query: string, options: KnowledgeOptions, limit = 20): Re
   const reader = openRecordReadOnly(options);
   let setting: string | undefined;
   try { setting = reader?.setting("global", "delivery.aliases"); } finally { reader?.close(); }
-  const ranked = rankNative(query, [...byId.values()].map(item => item.entry), aidsEnabled(options.env ?? process.env, setting));
+  const matchedUnsupported = [...byId.values()].filter(item => isUnsupportedInference(item.entry) && matchesQuery(item.entry, query)).length;
+  const ranked = rankNative(query, [...byId.values()].filter(item => !isUnsupportedInference(item.entry)).map(item => item.entry), aidsEnabled(options.env ?? process.env, setting));
   // The ranker leaves out words most entries share, so with a few notes a word
   // they all use ("staging") finds nothing; the literal match then answers.
   if (ranked.hits?.length) {
-    const { kept: found, stale } = gateRecall(ranked.hits.map(hit => ({ ...recallItem(byId.get(hit.id)!), score: hit.score, why: { matched: hit.matched, exact: hit.exact } })), options, project, learned, byId);
-    return { entries: found.slice(0, limit), truncated: found.length > limit, withheld: team.withheld + hints.withheld, ...(stale ? { stale } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "native" } };
+    const { kept: found, stale, unsupported } = gateRecall(ranked.hits.map(hit => ({ ...recallItem(byId.get(hit.id)!), score: hit.score, why: { matched: hit.matched, exact: hit.exact } })), options, project, learned, byId);
+    const hidden = unsupported + matchedUnsupported;
+    return { entries: found.slice(0, limit), truncated: found.length > limit, withheld: team.withheld + hints.withheld, ...(stale ? { stale } : {}), ...(hidden ? { unsupported: hidden } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "native" } };
   }
   const items = [...personal.entries, ...[...team.entries, ...hints.entries].filter(item => !project.retired.has(item.entry.mex.id) && matchesQuery(item.entry, query)).map(recallItem)];
   const seen = new Set<string>();
   const unique = items.filter(item => !seen.has(item.id) && !!seen.add(item.id));
   unique.sort(compareRecallItems);
-  const { kept: entries, stale } = gateRecall(unique, options, project, learned, byId);
+  const { kept: entries, stale, unsupported } = gateRecall(unique, options, project, learned, byId);
   const withheld = team.withheld + hints.withheld;
-  return { entries: entries.slice(0, limit), truncated: personal.truncated || entries.length > limit, ...(withheld ? { withheld } : {}), ...(stale ? { stale } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "legacy", reason: ranked.reason ?? "no-native-hits" } };
+  const hidden = unsupported + (personal.unsupported ?? 0);
+  return { entries: entries.slice(0, limit), truncated: personal.truncated || entries.length > limit, ...(withheld ? { withheld } : {}), ...(stale ? { stale } : {}), ...(hidden ? { unsupported: hidden } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "legacy", reason: ranked.reason ?? "no-native-hits" } };
 }

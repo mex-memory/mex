@@ -70,7 +70,9 @@ export function findConfig(startDir?: string): MexConfig {
 
   const mexDir = resolve(projectRoot, ".mex");
   if (existsSync(mexDir) && !existsSync(resolve(mexDir, "ROUTER.md"))) {
-    throw new Error("Scaffold directory exists but looks incomplete. Run: mex setup");
+    throw new Error(
+      "Scaffold directory exists but looks incomplete. Restore .mex/ROUTER.md to check a 0.8 scaffold, or run mex upgrade to import it.",
+    );
   }
 
   const scaffoldRoot = findScaffoldRoot(projectRoot);
@@ -112,7 +114,6 @@ const CONFIG_FILE = "config.json";
 
 interface MexPersistedConfig {
   aiTools?: unknown;
-  setupMode?: unknown;
   wiki?: unknown;
   staleness?: unknown;
   watch?: unknown;
@@ -132,21 +133,6 @@ function loadAiTools(raw: MexPersistedConfig | null): AiTool[] {
   return arr.filter((v): v is AiTool => typeof v === "string" && VALID_AI_TOOLS.has(v));
 }
 
-/** Read an existing setup tool selection without requiring a complete scaffold. */
-export function loadConfiguredAiTools(scaffoldRoot: string): AiTool[] {
-  return loadAiTools(loadPersistedConfig(scaffoldRoot));
-}
-
-/** Distinguish an explicit empty selection from a setup that never chose tools. */
-export function hasConfiguredAiTools(scaffoldRoot: string): boolean {
-  return Array.isArray(loadPersistedConfig(scaffoldRoot)?.aiTools);
-}
-
-/** Read setup intent without initializing config; older projects use code-repo. */
-export function loadConfiguredSetupMode(scaffoldRoot: string): "code-repo" | "agent-memory" {
-  return loadPersistedConfig(scaffoldRoot)?.setupMode === "agent-memory" ? "agent-memory" : "code-repo";
-}
-
 /**
  * Read the checkout's `wiki` settings without requiring a complete scaffold.
  *
@@ -156,11 +142,6 @@ export function loadConfiguredSetupMode(scaffoldRoot: string): "code-repo" | "ag
  */
 export function loadConfiguredWikiConfig(scaffoldRoot: string): WikiConfig {
   return loadWikiConfig(loadPersistedConfig(scaffoldRoot));
-}
-
-/** Persist setup intent using the same atomic, key-preserving config writer. */
-export function saveConfiguredSetupMode(scaffoldRoot: string, mode: "code-repo" | "agent-memory"): void {
-  mergeIntoConfig(scaffoldRoot, { setupMode: mode });
 }
 
 function loadStalenessThresholds(scaffoldRoot: string, raw: MexPersistedConfig | null): StalenessThresholds | undefined {
@@ -371,8 +352,8 @@ function loadPersistedConfig(scaffoldRoot: string): MexPersistedConfig | null {
 
 /**
  * Read config.json, shallow-merge `patch` into it, and write it back. Preserves
- * any keys not named in the patch, so independent writers (aiTools, identity,
- * …) never clobber each other.
+ * any keys not named in the patch, so identity writes never clobber unrelated
+ * keys already stored in config.json.
  */
 function mergeIntoConfig(scaffoldRoot: string, patch: Record<string, unknown>): void {
   const configPath = resolve(scaffoldRoot, CONFIG_FILE);
@@ -395,10 +376,6 @@ function mergeIntoConfig(scaffoldRoot: string, patch: Record<string, unknown>): 
   } finally {
     rmSync(stagedPath, { force: true });
   }
-}
-
-export function saveAiTools(scaffoldRoot: string, tools: AiTool[]): void {
-  mergeIntoConfig(scaffoldRoot, { aiTools: [...new Set(tools)] });
 }
 
 export function saveScaffoldIdentity(scaffoldRoot: string, identity: ScaffoldIdentity): void {
@@ -453,16 +430,4 @@ export function getScaffoldIdentity(config: MexConfig): ScaffoldIdentity {
 function findScaffoldRoot(projectRoot: string): string | null {
   const mexDir = resolve(projectRoot, ".mex");
   return existsSync(mexDir) ? mexDir : null;
-}
-
-/**
- * Read-only scaffold_id lookup. Returns the scaffold_id string if it exists
- * in config.json, or `undefined` if not. **Never mints or writes anything.**
- *
- * Used by telemetry inspect to show the payload without side-effects.
- */
-export function readScaffoldId(scaffoldRoot: string): string | undefined {
-  const raw = loadPersistedConfig(scaffoldRoot);
-  const identity = loadScaffoldIdentity(raw);
-  return identity?.scaffold_id;
 }

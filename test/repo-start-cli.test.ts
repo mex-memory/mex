@@ -101,7 +101,7 @@ describe("bare mex in a repository", () => {
     // `mex` waits for the file index and git history, then says what they found.
     expect(lines).toContainEqual(expect.stringMatching(/^ok Indexed \d+ files?$/u));
     expect(lines).toContain("ok Git history (1 commit): no files change together often enough yet");
-    expect(lines.at(-1)).toMatch(/^Done in \d+\.\d s - \$0$/u);
+    expect(lines.at(-1)).toMatch(/^Done in (?:\d\.\d|10\.0|[1-9]\d+) s - \$0$/u);
     expect(lines.join("\n")).not.toContain("in the background");
     expect(result.stdout).not.toMatch(/\x1b\[/u);
     localState(f.root);

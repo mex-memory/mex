@@ -9,6 +9,7 @@ import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { teamEntries, prepareTeamWrite, applyTeamWrite, type TeamPreview } from "./team.js";
 import { replacePersonalFields } from "./mutations.js";
 import { corpusDigest, filterAids, normalizeAid, refilterCorpus, withAids, nativeAidRanker, type AidKind, type AidRanker, type AidSource, type AidVerdict } from "./aids.js";
+import { isUnsupportedInference } from "./unsupported.js";
 
 export interface CorpusItem { level: "personal" | "team"; entry: KnowledgeEntry; }
 
@@ -116,7 +117,8 @@ export interface AidRefresh { checked: number; changed: string[]; review: string
  * goes to Review instead.
  */
 export function refreshAids(options: KnowledgeOptions, rank: AidRanker = nativeAidRanker): AidRefresh {
-  const { projectId, items } = aidCorpus(options);
+  const { projectId, items: stored } = aidCorpus(options);
+  const items = stored.filter(i => !isUnsupportedInference(i.entry));
   const corpus = items.map(i => i.entry);
   const out: AidRefresh = { checked: 0, changed: [], review: [] };
   if (!corpus.some(e => e.mex.aliases?.length || e.mex.asks?.length)) return out;
@@ -137,6 +139,7 @@ export function refreshAids(options: KnowledgeOptions, rank: AidRanker = nativeA
     }
     if (!changed) continue;
     if (team) { out.review.push(entry.mex.id); continue; }
+    if (isUnsupportedInference(entry)) continue;
     replacePersonalFields(entry.mex.id, current => withAids(current, result.aliases, result.asks), options);
     out.changed.push(entry.mex.id);
   }

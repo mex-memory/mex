@@ -12,6 +12,7 @@ import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { parseEntry, type KnowledgeEntry } from "./entry.js";
 import { readBoundedTextFile, readEntryFile } from "./files.js";
 import { teamEntries } from "./team.js";
+import { isUnsupportedInference } from "./unsupported.js";
 
 /** Keep in step with native/delivery/monitor.go. */
 export const SILENT_DAYS = 90;
@@ -47,7 +48,8 @@ function patternedEntries(options: KnowledgeOptions): KnowledgeEntry[] {
     try { out.push(parseEntry(content)); } catch { /* an unreadable note is reported elsewhere */ }
   }
   for (const team of teamEntries(options).entries) out.push(team.entry);
-  return out.filter(entry => entry.mex.status === "active" && (entry.mex.when?.some(w => w.type !== "creates" && w.type !== "hand-in") ?? false));
+  return out.filter(entry => entry.mex.status === "active" && !isUnsupportedInference(entry)
+    && (entry.mex.when?.some(w => w.type !== "creates" && w.type !== "hand-in") ?? false));
 }
 
 export function patternReport(options: KnowledgeOptions, now = new Date()): PatternReport {

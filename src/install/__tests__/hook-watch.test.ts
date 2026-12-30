@@ -57,6 +57,14 @@ it("checks hooks on a built command but leaves mex --version alone", () => {
   });
   expect(run("--version").trim()).toMatch(/^\d+\.\d+\.\d+/u);
   expect(readHookGuardRecords(f.options).activity).toEqual([]);
-  expect(() => JSON.parse(run("capabilities", "--json"))).not.toThrow();
-  expect(readHookGuardRecords(f.options).activity).toMatchObject([{ kind: "hooks-restored" }]);
+  expect(() => run("capabilities", "--json")).toThrow(expect.objectContaining({
+    status: 1, stdout: "",
+    stderr: "The 0.8 capability manifest has retired. Run mex doctor or mex --help.\n",
+  }));
+  expect(readFileSync(f.path, "utf8")).toBe("{}");
+  expect(readHookGuardRecords(f.options).activity).toEqual([]);
+  expect(JSON.parse(run("jobs", "--json"))).toEqual(expect.objectContaining({ jobs: expect.any(Array) }));
+  expect(readHookGuardRecords(f.options).activity).toEqual([
+    expect.objectContaining({ agent: f.agent, kind: "hooks-restored", cause: "settings-rewritten" }),
+  ]);
 });

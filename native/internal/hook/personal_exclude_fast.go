@@ -1,7 +1,11 @@
 package hook
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -15,18 +19,30 @@ import (
 
 // The prompt check reads the exclude file and the recorded paths. It does not
 // start Git. A bare name or a re-include hides or reveals files MEX did not
-// write, so either one is enough to ask for a repair.
+// write, so either one is enough to ask for a repair. A recorded path keeps a
+// MEX exclusion only while it is a regular contained file whose raw bytes
+// match the manifest hash and still carry the generated marker.
 
 const (
 	excludeStartMark = "# mex: local rule files (generated, personal)"
 	excludeEndMark   = "# mex: end"
+	generatedMark    = "<!-- mex:generated"
+	agentsLimit      = 1024 * 1024
+	ignoreLimit      = 64 * 1024
 )
 
 // Compiled on first use, so a hook call that never checks them pays nothing.
 var (
-	projectIDRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`) })
-	fileHashRe  = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^sha256:[a-f0-9]{64}$`) })
+	projectIDRe       = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`) })
+	fileHashRe        = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^sha256:[a-f0-9]{64}$`) })
+	generatedIgnoreRe = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`^# mex: personal rules sha256:[a-f0-9]{64}\n/AGENTS\.md\n/\.gitignore\n/\.mex-install-\*\n$`)
+	})
 )
+
+func isMissing(err error) bool {
+	return err != nil && (os.IsNotExist(err) || errors.Is(err, os.ErrNotExist))
+}
 
 // escapedByte is a byte Git would treat specially in an exclude line, or a
 // space that has to stay when it is the last character of the line.
@@ -197,9 +213,9 @@ func nativeExcludeLines(root string) ([]string, bool) {
 	return nil, false
 }
 
-func spelledPersonalPath(root, rel string) (string, bool) {
+func inspectPersonalPath(root, rel string) (string, string) {
 	if !isSafeRel(rel) {
-		return "", false
+		return "", "missing"
 	}
 	parts := strings.Split(rel, "/")
 	actual := make([]string, 0, len(parts))
@@ -207,7 +223,10 @@ func spelledPersonalPath(root, rel string) (string, bool) {
 	for i, part := range parts {
 		entries, err := os.ReadDir(current)
 		if err != nil {
-			return "", false
+			if isMissing(err) {
+				return "", "missing"
+			}
+			return "", "unknown"
 		}
 		chosen := ""
 		folded := 0
@@ -224,36 +243,183 @@ func spelledPersonalPath(root, rel string) (string, bool) {
 			}
 		}
 		if folded != 1 {
-			return "", false
+			return "", "missing"
 		}
 		full := filepath.Join(current, chosen)
 		info, err := os.Lstat(full)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
-			return "", false
+		if err != nil {
+			if isMissing(err) {
+				return "", "missing"
+			}
+			return "", "unknown"
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return "", "missing"
 		}
 		last := i == len(parts)-1
 		if last {
 			if !info.Mode().IsRegular() {
-				return "", false
+				return "", "missing"
 			}
 		} else if !info.IsDir() {
-			return "", false
+			return "", "missing"
 		}
 		actual = append(actual, chosen)
 		current = full
 	}
-	return strings.Join(actual, "/"), true
+	spelled := strings.Join(actual, "/")
+	if spelled == rel {
+		return spelled, "here"
+	}
+	return spelled, "case"
+}
+
+func spelledPersonalPath(root, rel string) (string, bool) {
+	spelled, state := inspectPersonalPath(root, rel)
+	return spelled, state == "here" || state == "case"
 }
 
 func locatePersonalFile(root, rel string) string {
-	spelled, ok := spelledPersonalPath(root, rel)
-	if !ok {
+	_, state := inspectPersonalPath(root, rel)
+	return state
+}
+
+func rawSha256(data []byte) string {
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
+func generatedScopeIgnore(root, path string) []byte {
+	return []byte("# mex: personal rules " + rawSha256([]byte(root+"\x00"+path)) + "\n/AGENTS.md\n/.gitignore\n/.mex-install-*\n")
+}
+
+func readRegularState(path string, maxBytes int64) ([]byte, string) {
+	st, err := os.Lstat(path)
+	if err != nil {
+		if isMissing(err) {
+			return nil, "missing"
+		}
+		return nil, "unknown"
+	}
+	if !st.Mode().IsRegular() || st.Mode()&os.ModeSymlink != 0 || st.Size() > maxBytes {
+		return nil, "other"
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		if isMissing(err) {
+			return nil, "missing"
+		}
+		return nil, "unknown"
+	}
+	if int64(len(body)) > maxBytes {
+		return nil, "other"
+	}
+	return body, "bytes"
+}
+
+func isGeneratedScopeIgnore(body []byte) bool {
+	return generatedIgnoreRe().Match(body)
+}
+
+func personalAgentsState(root, rel, digest string) string {
+	located := locatePersonalFile(root, rel)
+	if located == "unknown" {
+		return "unknown"
+	}
+	if located == "missing" {
+		_, err := os.Lstat(filepath.Join(root, filepath.FromSlash(rel)))
+		if err != nil && !isMissing(err) {
+			return "unknown"
+		}
+		if err == nil {
+			return "edited"
+		}
 		return "missing"
 	}
-	if spelled == rel {
-		return "here"
+	path := rel
+	if located == "case" {
+		spelled, ok := spelledPersonalPath(root, rel)
+		if !ok {
+			return "unknown"
+		}
+		path = spelled
 	}
-	return "case"
+	body, state := readRegularState(filepath.Join(root, filepath.FromSlash(path)), agentsLimit)
+	if state == "unknown" {
+		return "unknown"
+	}
+	if state != "bytes" {
+		return "edited"
+	}
+	owned := rawSha256(body) == digest && bytes.Contains(body, []byte(generatedMark))
+	if located == "case" {
+		if owned {
+			return "case"
+		}
+		return "edited"
+	}
+	if owned {
+		return "owned"
+	}
+	return "edited"
+}
+
+func generatedIgnoreHides(root, agentsRel, originalRel string) bool {
+	if !strings.HasSuffix(agentsRel, "/AGENTS.md") {
+		return false
+	}
+	ignore := filepath.Join(root, filepath.FromSlash(strings.TrimSuffix(agentsRel, "AGENTS.md")+".gitignore"))
+	body, state := readRegularState(ignore, ignoreLimit)
+	if state != "bytes" {
+		return false
+	}
+	return bytes.Equal(body, generatedScopeIgnore(root, originalRel)) || bytes.Equal(body, generatedScopeIgnore(root, agentsRel)) || isGeneratedScopeIgnore(body)
+}
+
+func generatedIgnoreUnknown(root, rel string) bool {
+	if !strings.HasSuffix(rel, "/AGENTS.md") {
+		return false
+	}
+	ignore := filepath.Join(root, filepath.FromSlash(strings.TrimSuffix(rel, "AGENTS.md")+".gitignore"))
+	_, state := readRegularState(ignore, ignoreLimit)
+	return state == "unknown"
+}
+
+func personalAgentsStillHidden(root, rel string) bool {
+	lines, ok := nativeExcludeLines(root)
+	if ok {
+		for _, line := range lines {
+			path, agents := exactAgentsRel(line)
+			if agents && path == rel {
+				return true
+			}
+		}
+	}
+	if generatedIgnoreUnknown(root, rel) {
+		return true
+	}
+	return generatedIgnoreHides(root, rel, rel)
+}
+
+func recordedFolderGone(root, rel string) bool {
+	dir := filepath.Dir(filepath.FromSlash(rel))
+	if dir == "." {
+		return false
+	}
+	st, err := os.Lstat(filepath.Join(root, dir))
+	if err != nil {
+		return isMissing(err)
+	}
+	return !st.IsDir() || st.Mode()&os.ModeSymlink != 0
+}
+
+func recordedFolderUnknown(root, rel string) bool {
+	dir := filepath.Dir(filepath.FromSlash(rel))
+	if dir == "." {
+		return false
+	}
+	_, err := os.Lstat(filepath.Join(root, dir))
+	return err != nil && !isMissing(err)
 }
 
 type localManifest struct {
@@ -274,10 +440,10 @@ func fileMap(value map[string]string) bool {
 	return true
 }
 
-// ownedAgentPaths lists this checkout's AGENTS.md files. known is false when
+// ownedAgentHashes lists this checkout's AGENTS.md hashes. known is false when
 // the manifest cannot be read; an empty map then must not be treated as
 // "nothing is missing".
-func ownedAgentPaths(root, mex, projectID string) (map[string]struct{}, bool) {
+func ownedAgentHashes(root, mex, projectID string) (map[string]string, bool) {
 	if !projectIDRe().MatchString(projectID) {
 		return nil, false
 	}
@@ -318,42 +484,74 @@ func ownedAgentPaths(root, mex, projectID string) (map[string]struct{}, bool) {
 	} else {
 		return nil, false
 	}
-	owned := map[string]struct{}{}
-	for path := range files {
+	owned := map[string]string{}
+	for path, digest := range files {
 		if (path == "AGENTS.md" || strings.HasSuffix(path, "/AGENTS.md")) && isSafeRel(path) {
-			owned[path] = struct{}{}
+			owned[path] = digest
 		}
 	}
 	return owned, true
 }
 
 // personalExcludeNeedsHeal reports whether the block hides more than MEX
-// wrote, or one of this checkout's recorded AGENTS.md files is no longer at
-// that exact path. Paths that belong to another worktree are not inspected.
+// wrote, a recorded AGENTS.md is no longer the bytes MEX wrote, or a moved
+// generated ignore still needs its new path recorded. Paths that belong to
+// another worktree are not inspected.
 func personalExcludeNeedsHeal(root, mex, projectID string) bool {
-	lines, ok := nativeExcludeLines(root)
-	if !ok {
-		return false
+	if real, err := place.RealPath(root); err == nil {
+		root = real
 	}
-	for _, line := range lines {
-		if line == "AGENTS.md" || strings.HasPrefix(line, "!") {
-			return true
+	lines, ok := nativeExcludeLines(root)
+	if ok {
+		for _, line := range lines {
+			if line == "AGENTS.md" || strings.HasPrefix(line, "!") {
+				return true
+			}
 		}
 	}
-	owned, known := ownedAgentPaths(root, mex, projectID)
+	owned, known := ownedAgentHashes(root, mex, projectID)
 	if !known {
 		return false
 	}
-	for _, line := range lines {
-		rel, agents := exactAgentsRel(line)
-		if !agents {
-			continue
-		}
-		if _, ours := owned[rel]; !ours {
-			continue
-		}
-		if locatePersonalFile(root, rel) != "here" {
+	for rel, digest := range owned {
+		state := personalAgentsState(root, rel, digest)
+		if state == "unknown" || state == "case" {
 			return true
+		}
+		if state == "owned" {
+			if !personalAgentsStillHidden(root, rel) {
+				return true
+			}
+			if generatedIgnoreUnknown(root, rel) {
+				return true
+			}
+			continue
+		}
+		if state == "edited" {
+			if personalAgentsStillHidden(root, rel) {
+				return true
+			}
+			if spelled, found := spelledPersonalPath(root, rel); found && spelled != rel && personalAgentsStillHidden(root, spelled) {
+				return true
+			}
+			continue
+		}
+		if personalAgentsStillHidden(root, rel) || recordedFolderGone(root, rel) || recordedFolderUnknown(root, rel) {
+			return true
+		}
+	}
+	if ok {
+		for _, line := range lines {
+			rel, agents := exactAgentsRel(line)
+			if !agents {
+				continue
+			}
+			if _, ours := owned[rel]; !ours {
+				continue
+			}
+			if locatePersonalFile(root, rel) != "here" {
+				return true
+			}
 		}
 	}
 	return false

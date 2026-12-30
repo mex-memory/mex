@@ -31,16 +31,8 @@ async function runCommandProgram(): Promise<void> {
   runCli();
 }
 
-let isMainModule = false;
-if (process.argv[1]) {
-  try {
-    isMainModule = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
-  } catch {
-    // Missing or synthetic argv[1] is not this executable entry point.
-  }
-}
-
-if (isMainModule) {
+/** CLI entry used by the built `mex` binary. Retired commands finish here. */
+export async function runCliBootstrap(): Promise<void> {
   const unsupported = unsupportedNodeMessage(process.versions.node);
   if (unsupported !== null) {
     console.error(unsupported);
@@ -105,8 +97,16 @@ if (isMainModule) {
     // The runtime validates cached compilation against the module's exact bytes.
     modules.enableCompileCache?.();
     if (!await openedDashboardFast(process.argv.slice(2))) await runCommandProgram();
-  } else {
-    const { checkCommandHooks } = await import("./install/hook-command-check.js");
-    await checkCommandHooks(process.argv.slice(2));
   }
 }
+
+let isMainModule = false;
+if (process.argv[1]) {
+  try {
+    isMainModule = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    // Missing or synthetic argv[1] is not this executable entry point.
+  }
+}
+
+if (isMainModule) await runCliBootstrap();

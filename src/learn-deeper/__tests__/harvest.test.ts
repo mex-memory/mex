@@ -639,6 +639,26 @@ describe("harvest", () => {
     expect(limited.gaps.join("\n")).toContain("would pass the run's limit");
   }, 120_000);
 
+  it("keeps a supplied defaultHead when origin/HEAD later points at another revision", async () => {
+    const restore = () => {
+      try { git(["update-ref", "-d", "refs/remotes/origin/HEAD"]); } catch { /* absent */ }
+      try { git(["update-ref", "-d", "refs/remotes/origin/main"]); } catch { /* absent */ }
+    };
+    restore();
+    git(["update-ref", "refs/remotes/origin/main", attempt]);
+    git(["symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"]);
+    try {
+      const { defaultHead: _approved, ...unpinned } = options();
+      const moved = await planHarvest(unpinned, { tree: pinned });
+      expect(moved.defaultHead).toBe(attempt);
+      expect(moved.defaultHead).not.toBe(head);
+      const kept = await planHarvest(options({ defaultHead: head }), { tree: pinned });
+      expect(kept.defaultHead).toBe(head);
+      expect(kept.inventory.local).toEqual((await planHarvest(options(), { tree: pinned })).inventory.local);
+      expect(kept.inventory.local.revert.map(point => point.id)).not.toEqual(moved.inventory.local.revert.map(point => point.id));
+    } finally { restore(); }
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("rejects invalid allowances and unlimited weekly plans before reading or resuming", async () => {
     const plan = await planHarvest(options({ budget: 0 }), { tree: pinned });
     expect(plan.budget).toBe(0);

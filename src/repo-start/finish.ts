@@ -45,6 +45,8 @@ export interface FinishOptions {
   interrupt?: Promise<void>;
   /** A folder that is not a git repo. An empty one is not "your code". */
   folder?: boolean;
+  /** Checkout root. When set, the finish screen can point at pull request templates for a person to review. */
+  checkout?: string;
 }
 export interface FinishResult {
   findings: Finding[];
@@ -85,11 +87,14 @@ export function resultFindings(rows: readonly JobRow[], facts: CodeFactsFile | u
     } else if (facts?.skipped === "no commits") {
       findings.push({ state: "ok", text: "Git history: no commits yet" });
     } else if (facts && !facts.skipped) {
-      const pairs = new Set(facts.change_together.map(pair => [pair.a, pair.b].sort().join("\0"))).size;
+      const together = Array.isArray(facts.change_together) ? facts.change_together : [];
+      const layers = Array.isArray(facts.layer_rules) ? facts.layer_rules : [];
+      const pairs = new Set(together.map(pair => [pair.a, pair.b].sort().join("\0"))).size;
+      const generated = declaredGeneratedCount(facts);
       const parts = [
         pairs ? `${count(pairs)} file ${pairs === 1 ? "pair changes" : "pairs change"} together` : "no files change together often enough yet",
-        ...(facts.layer_rules.length ? [`${count(facts.layer_rules.length)} layer ${facts.layer_rules.length === 1 ? "rule" : "rules"}`] : []),
-        ...(facts.generated.length ? [`${count(facts.generated.length)} generated ${facts.generated.length === 1 ? "file" : "files"}`] : []),
+        ...(layers.length ? [`${count(layers.length)} layer ${layers.length === 1 ? "rule" : "rules"}`] : []),
+        ...(generated ? [`${count(generated)} generated ${generated === 1 ? "file" : "files"}`] : []),
       ];
       const total = facts.commits_total;
       const commits = total && total > facts.commits_read
@@ -99,6 +104,49 @@ export function resultFindings(rows: readonly JobRow[], facts: CodeFactsFile | u
     }
   }
   return findings;
+}
+
+const TEMPLATE_PATH_CAP = 8;
+const TEMPLATE_PATH_LEN = 120;
+
+/**
+ * A short finish-screen pointer: template paths and checkbox counts only.
+ * Checklist text stays out of this line.
+ */
+export function templateReviewFinding(reviews: readonly { path: string; items?: readonly string[] }[]): Finding | undefined {
+  const usable = reviews.flatMap(review => {
+    const path = displayTemplatePath(review.path);
+    if (!path) return [];
+    const boxes = Array.isArray(review.items) ? review.items.length : 0;
+    return [{ path, boxes }];
+  }).slice(0, TEMPLATE_PATH_CAP);
+  if (!usable.length) return;
+  const boxes = usable.reduce((sum, item) => sum + item.boxes, 0);
+  const files = usable.length === 1 ? "Pull request template" : "Pull request templates";
+  const count = `${boxes.toLocaleString("en-US")} ${boxes === 1 ? "checkbox" : "checkboxes"}`;
+  return { state: "ok", text: `${files} for you to review: ${usable.map(item => item.path).join(", ")} (${count})` };
+}
+
+function displayTemplatePath(path: string): string | undefined {
+  const cleaned = path.replace(/[\p{Cf}\p{Cc}`]/gu, "").replace(/\\/gu, "/").trim();
+  if (!cleaned || cleaned.length > TEMPLATE_PATH_LEN) return;
+  if (cleaned.startsWith("/") || /^[A-Za-z]:/u.test(cleaned)) return;
+  if (cleaned.split("/").some(part => !part || part === "." || part === "..")) return;
+  return cleaned;
+}
+
+async function readTemplateFinding(checkout: string | undefined): Promise<Finding | undefined> {
+  if (!checkout) return;
+  try {
+    const { templateReviews } = await import("./history/follow.js");
+    return templateReviewFinding(templateReviews(checkout));
+  } catch { return; }
+}
+
+/** Marker and `.gitattributes` only. Old caches may still list history-only hints. */
+function declaredGeneratedCount(facts: CodeFactsFile): number {
+  if (!Array.isArray(facts.generated)) return 0;
+  return facts.generated.filter(item => item && (item.signal === "marker" || item.signal === "gitattributes")).length;
 }
 
 /** The bar counts every discovered file. The summary counts the ones kept, and says why the rest were left out. */
@@ -214,6 +262,8 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
   }
   if (skipped.size) later.push({ state: "ok", text: "Code map: nothing to map yet" });
   const rows = options.jobs.filter(job => !background.has(job.id) && !skipped.has(job.id)).map(job => row(job.id)).filter((item): item is JobRow => !!item);
+  const templates = await readTemplateFinding(options.checkout);
+  const review = templates ? [templates] : [];
   if (rows.some(item => !TERMINAL.has(item.state))) {
     releaseJobs(writer, self);
     const { ensureBackground } = await import("../record/background.js");
@@ -223,13 +273,13 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
     const facts = await readFacts(options);
     return {
       findings: [
-        ...resultFindings(done, facts, summaries, { folder: options.folder }), ...later,
+        ...resultFindings(done, facts, summaries, { folder: options.folder }), ...later, ...review,
         ...pending.map(item => ({ state: "background" as const, text: stillRunningLine(item.kind) })),
       ],
       handedOff: true, interrupted,
     };
   }
-  return { findings: [...resultFindings(rows, await readFacts(options), summaries, { folder: options.folder }), ...later], handedOff: false, interrupted: false };
+  return { findings: [...resultFindings(rows, await readFacts(options), summaries, { folder: options.folder }), ...later, ...review], handedOff: false, interrupted: false };
 }
 
 async function readFacts(options: FinishOptions): Promise<CodeFactsFile | undefined> {

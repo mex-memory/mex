@@ -1,14 +1,4 @@
-import simpleGit, { type DefaultLogFields, type LogResult, type SimpleGit } from "simple-git";
 import { gitMissSentence, runGit, type GitResult } from "./git-run.js";
-
-let _git: SimpleGit | null = null;
-
-export function getGit(cwd?: string): SimpleGit {
-  if (!_git || cwd) {
-    _git = simpleGit(cwd ?? process.cwd());
-  }
-  return _git;
-}
 
 /** A git read that did not produce a complete answer. The message is what to show. */
 export class GitReadError extends Error {
@@ -109,22 +99,4 @@ export async function getGitDiff(paths: string[], cwd?: string): Promise<string>
   });
   if (noRepository(read)) return "";
   return requireOk(read, "read the recent changes");
-}
-
-/** Recent commits. One bounded read; a miss throws instead of hanging or returning a short log. */
-export async function getLog(cwd?: string, maxCount = 50): Promise<LogResult> {
-  const limited = Number.isFinite(maxCount) && maxCount > 0 ? Math.floor(maxCount) : 50;
-  const stdout = requireOk(runGit({
-    args: ["log", `-n${limited}`, "--format=%H%x1f%aI%x1f%an%x1f%ae%x1f%D%x1f%B%x1e"],
-    cwd: cwd ?? process.cwd(), mode: "once", timeoutMs: 10_000, maxBuffer: 4 * 1024 * 1024,
-  }), "read the git log");
-  const all: DefaultLogFields[] = [];
-  for (const record of stdout.split("\x1e")) {
-    const text = record.replace(/^\n/u, "").replace(/\n$/u, "");
-    if (!text.trim()) continue;
-    const [hash, date, author_name, author_email, refs, body = ""] = text.split("\x1f");
-    if (!hash) continue;
-    all.push({ hash, date: date ?? "", message: body.split("\n")[0] ?? "", refs: refs ?? "", body, author_name: author_name ?? "", author_email: author_email ?? "" });
-  }
-  return { all, latest: all[0] ?? null, total: all.length };
 }

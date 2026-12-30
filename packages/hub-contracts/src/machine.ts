@@ -481,6 +481,10 @@ export const MachineDeepOfferSchema = z.object({
   run: z.string().optional(),
 });
 
+const quoteRepoSchema = z.object({
+  host: z.enum(["github.com", "gitlab.com"]),
+  slug: z.string().min(1).max(220),
+});
 export const MachineSetupQuoteSchema = z.object({
   agent: deepAgentName,
   revision: setupRevision.optional(),
@@ -489,6 +493,18 @@ export const MachineSetupQuoteSchema = z.object({
     kind: z.enum(["reviews", "docs", "fixes", "issues", "history"]),
     count: countSchema.optional(),
   })).max(5).optional(),
+  checkout: z.string().min(1).max(4096).optional(),
+  head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u).optional(),
+  branch: z.string().min(1).max(255).optional(),
+  detached: z.literal(true).optional(),
+  remote: quoteRepoSchema.extend({ name: z.string().min(1).max(255) }).optional(),
+  source: quoteRepoSchema.extend({ parent: z.boolean() }).optional(),
+  since: isoTimeSchema.optional(),
+  until: isoTimeSchema.optional(),
+  refresh: z.boolean().optional(),
+  partial: z.boolean().optional(),
+  limits: z.string().min(1).max(512).optional(),
+  cost: z.string().min(1).max(512).optional(),
 });
 
 export const MachineSetupLearningSchema = z.discriminatedUnion("state", [

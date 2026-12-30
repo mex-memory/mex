@@ -237,19 +237,26 @@ export function updateForegroundJob(writer: RecordWriter, id: string, owner: str
   });
 }
 
-type JobExpectation = Pick<JobRow, "state" | "params"> & Partial<Pick<JobRow, "reason">>;
+type JobExpectation = Pick<JobRow, "state" | "params"> & Partial<Pick<JobRow, "reason" | "checkpoint">>;
 
 function markManualJob(writer: RecordWriter, id: string): void {
   writer.db.prepare("INSERT OR IGNORE INTO settings(scope,key,value) VALUES('manual-job',?,'true')").run(id);
 }
 
+/** Queue a paused, waiting or failed job after a person asked to resume it. Learned results, position and progress stay. */
+function resumeManualJob(writer: RecordWriter, job: JobRow): JobRow {
+  markManualJob(writer, job.id);
+  return setState(writer.db, job, "queued", { failures: 0, reason: null, request: null });
+}
+
 /** Pause, cancel or resume. A view can also check its revision under the write lock. */
-export function requestJob(writer: RecordWriter, id: string, action: "pause" | "cancel" | "resume", expected?: JobExpectation | ((job: JobRow) => void), approvedParams?: string): JobRow {
+export function requestJob(writer: RecordWriter, id: string, action: "pause" | "cancel" | "resume", expected?: JobExpectation | ((job: JobRow) => void), approvedParams?: string, approvedCheckpoint?: string): JobRow {
   const requested = inJobTransaction(writer.db, () => {
     const job = getJob(writer.db, id);
     if (!job) throw new Error("That job no longer exists.");
     if (typeof expected === "function") expected(job);
-    else if (expected && (job.state !== expected.state || job.params !== expected.params || "reason" in expected && job.reason !== expected.reason)) return job;
+    else if (expected && (job.state !== expected.state || job.params !== expected.params || "reason" in expected && job.reason !== expected.reason
+      || "checkpoint" in expected && job.checkpoint !== expected.checkpoint)) return job;
     if (job.request === "cancel" && kinds.get(job.kind)?.cancel) return job;
     if (action === "resume") {
       if (job.state === "paused" || job.state === "waiting" || job.state === "failed") {
@@ -258,9 +265,9 @@ export function requestJob(writer: RecordWriter, id: string, action: "pause" | "
           if (!expected) throw new Error("Updated job parameters require the approved snapshot.");
           writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(approvedParams, id);
           job.params = approvedParams;
+          if (approvedCheckpoint !== undefined) job.checkpoint = approvedCheckpoint;
         }
-        markManualJob(writer, id);
-        return setState(writer.db, job, "queued", { failures: 0, reason: null, request: null });
+        return resumeManualJob(writer, job);
       }
       if (job.state === "running" && job.request === "pause") {
         markManualJob(writer, id);
@@ -280,6 +287,17 @@ export function requestJob(writer: RecordWriter, id: string, action: "pause" | "
   if (action !== "cancel" || requested.state !== "queued" || requested.request !== "cancel") return requested;
   const owned = claim(writer, ownerId("foreground"), new Set([id]));
   return owned ? finishCancellation(writer, owned, kinds.get(owned.kind)!) : getJob(writer.db, id) ?? requested;
+}
+
+/**
+ * Resume a waiting job with newly approved params. The locked row must still
+ * match state, params, reason and checkpoint. An optional checkpoint rewrite is
+ * applied in the same transaction.
+ */
+export function resumeApprovedJob(writer: RecordWriter, id: string, expected: {
+  state: "waiting"; params: string; reason: string | null; checkpoint: string | null;
+}, approvedParams: string, approvedCheckpoint?: string): JobRow {
+  return requestJob(writer, id, "resume", expected, approvedParams, approvedCheckpoint);
 }
 
 /**

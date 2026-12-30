@@ -148,6 +148,7 @@ export function buildKnowledgeCommands(): Command[] {
           for (const item of result.entries) console.log(`${item.id} ${item.label}${item.branch && item.branch !== "default" ? ` [${item.branch === "branch" ? "not on default branch" : "default branch unverified"}]` : ""}${item.verdict === "changed" ? " [being checked: the code it names changed]" : ""}\n${item.one_line}\nmore: mex expand ${item.id}\n`);
           if (result.truncated) console.log("More notes matched; narrow the words or increase --limit.");
           if (result.stale) console.log(`${result.stale} matching ${result.stale === 1 ? "entry was" : "entries were"} left out: the code no longer matches ${result.stale === 1 ? "it" : "them"} (see mex check).`);
+          if (result.unsupported) console.log(`${result.unsupported} matching ${result.unsupported === 1 ? "entry was" : "entries were"} withheld: ${result.unsupported === 1 ? "it is an unsupported automatic code-fact" : "they are unsupported automatic code-facts"}. A person can still expand ${result.unsupported === 1 ? "it" : "them"} by id.`);
           if (result.withheld) console.log(`${result.withheld} entries withheld by storage checks.`);
           if (result.hintsPartial) console.log("Hint source checking reached its work limit; results are partial.");
         }
@@ -161,8 +162,10 @@ export function buildKnowledgeCommands(): Command[] {
     .action(async (id, opts) => {
       await run(opts.json, async () => {
         const { agentEntryVerdict, entryVerdict, expand } = await import("./store.js");
+        const { unsupportedInferenceReason } = await import("./unsupported.js");
         const options = { projectPath: process.cwd(), consumerAgent: opts.agent };
         const item = expand(id, options);
+        const unsupported = unsupportedInferenceReason(item.entry);
         const { describeLearnedRecall, formatLearnedRecall, noteLearnedRecall } = await import("./recall-learned.js");
         const learned = describeLearnedRecall(item, options);
         if (learned) {
@@ -177,15 +180,21 @@ export function buildKnowledgeCommands(): Command[] {
         const { isAgentCaller } = await import("../repo-start/caller.js");
         const agent = opts.agent || isAgentCaller();
         const verdict = (agent ? agentEntryVerdict(item, options) : undefined) ?? entryVerdict(id, options);
+        if (agent && unsupported) {
+          if (opts.json) console.log(JSON.stringify({ ok: true, id, withheld: true, verdict: "broken", message: unsupported }));
+          else console.log(unsupported);
+          return;
+        }
         if (agent && (verdict === "broken" || verdict === "changed" || (verdict === "unknown" && item.entry.mex.checks.length))) {
           const message = `MEX withheld ${id}: its checks do not confirm it. Read the current code or run mex check for details.`;
           if (opts.json) console.log(JSON.stringify({ ok: true, id, withheld: true, verdict, message }));
           else console.log(message);
           return;
         }
-        const status = verdict === "broken" ? " [withheld from agents: the code no longer matches it]"
+        const status = unsupported ? ` [${unsupported}]`
+          : verdict === "broken" ? " [withheld from agents: the code no longer matches it]"
           : verdict === "changed" ? " [being checked: the code it names changed]" : "";
-        if (opts.json) console.log(JSON.stringify({ ok: true, ...item, ...(verdict ? { verdict } : {}) }));
+        if (opts.json) console.log(JSON.stringify({ ok: true, ...item, ...(verdict ? { verdict } : {}), ...(unsupported ? { withheld: true, message: unsupported } : {}) }));
         else {
           const { serializeEntry } = await import("./entry.js");
           console.log(`${item.label}${item.entry.mex.status === "proposed" ? " [not yet accepted]" : ""}${item.level === "team" && item.branch !== "default" ? " [not verified on default branch]" : ""}${status}\n${serializeEntry(item.entry)}`);

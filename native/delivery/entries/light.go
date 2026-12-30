@@ -23,7 +23,7 @@ import (
 // listing already carries. Text and checks are loaded with Load only when a
 // moment has found a candidate.
 
-const lightVersion = 8
+const lightVersion = 9
 
 type lightFile struct {
 	Version int    `json:"version"`
@@ -158,11 +158,14 @@ func LoadLight(directory, home, project, checkout string) (answer Snapshot, fail
 		// A file modified within 2 s of the write may share its timestamp
 		// with an edit that came after it: never trust it.
 		if lf, err := decodeLight(b); err == nil && lf.Version == lightVersion && lf.Stamp == stamp && newest < lf.Written-int64(2*time.Second) {
-			snap := Snapshot{Light: true, Items: lf.Items, Stamp: stamp}
-			for i := range snap.Items {
-				it := &snap.Items[i]
+			snap := Snapshot{Light: true, Stamp: stamp}
+			for i := range lf.Items {
+				it := lf.Items[i]
 				if it.Entry == nil {
 					return Load(directory, home, project, checkout)
+				}
+				if Usable(it.Entry, nil) == nil {
+					continue
 				}
 				for _, scope := range it.Entry.Scope {
 					sc, err := newScope(scope)
@@ -171,6 +174,7 @@ func LoadLight(directory, home, project, checkout string) (answer Snapshot, fail
 					}
 					it.Scopes = append(it.Scopes, sc)
 				}
+				snap.Items = append(snap.Items, it)
 			}
 			return snap, nil
 		}

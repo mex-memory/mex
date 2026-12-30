@@ -19,11 +19,11 @@ import { refreshOwnUsage } from "../record/own-usage.js";
 import { nativeBinary } from "../knowledge/check.js";
 import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
 import { githubRepositoryName } from "./repository-names.js";
-import { clearLearningChecks, origin, PinnedTree } from "./git.js";
+import { clearLearningChecks, PinnedTree, readRemote } from "./git.js";
 import { hosts } from "./hosts.js";
-import { DEEP_ANALYSIS, LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
+import { DEEP_ANALYSIS, LEARN_KIND, Plan, PlanFields, reviewWindow, type LearningPlan } from "./plan.js";
 import { DEFAULT_HARVEST_BUDGET, planHarvest } from "./harvest/index.js";
-import { readReviews, reviewReadNotice, savedReviewChange, savedReviewCheckedAt, type ReviewProgress } from "./review-read.js";
+import { readReviews, reviewReadNotice, savedReviewAccess, savedReviewChange, savedReviewCheckedAt, selectReviewAccess, type ReviewProgress } from "./review-read.js";
 import { REVIEW_FILL_PROGRESS, screenMetaKey, screenReview, ScreenReviewChanged } from "./screen-read.js";
 import { AgentActive, canTakeScreenRead, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, streamedRead } from "./pipeline.js";
 import { CURSOR_KEY, savedCursor } from "./harvest/cursor.js";
@@ -67,6 +67,144 @@ const defaults: Dependencies = {
 
 function checkpoint(job: { checkpoint: string | null }, gaps: string[] = []): Checkpoint {
   return job.checkpoint === null ? { gaps } : checkpointSchema.parse(JSON.parse(job.checkpoint));
+}
+
+const REAPPROVE = "This run needs approval again. Run mex learn to start it again.";
+const WEEKLY_ACCESS_CHANGED = "Source access changed. Run mex learn before weekly learning continues.";
+const WEEKLY_RESTART = "This run can't continue. Run mex learn to start it again.";
+
+/** Recheck fork/parent with the frozen selection window, not the incremental harvest interval. */
+function accessWindow(plan: LearningPlan): { since: string; until: string } {
+  if (plan.selection) return plan.selection;
+  const weekly = plan.harvest && typeof plan.harvest === "object" && (plan.harvest as { mode?: unknown }).mode === "weekly";
+  return weekly ? reviewWindow(new Date(plan.until)) : { since: plan.since, until: plan.until };
+}
+
+function harvestField(harvest: LearningPlan["harvest"], key: string): unknown {
+  return harvest && typeof harvest === "object" ? (harvest as Record<string, unknown>)[key] : undefined;
+}
+
+const isoDate = PlanFields.shape.since;
+
+/** Plan keeps the quoted ISO spelling; harvest rewrites times with toISOString. Compare instants, not text. */
+function isoInstant(value: unknown): { time: number; fraction: string } | undefined {
+  if (typeof value !== "string" || !isoDate.safeParse(value).success) return;
+  const offset = /[+-](\d{2}):?(\d{2})$/u.exec(value);
+  if (offset && (Number(offset[1]) > 23 || Number(offset[2]) > 59)) return;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return;
+  return { time, fraction: (/\.(\d+)/u.exec(value)?.[1] ?? "").slice(3).replace(/0+$/u, "") };
+}
+
+function sameIsoInstant(left: unknown, right: unknown): boolean {
+  const a = isoInstant(left), b = isoInstant(right);
+  return !!a && !!b && a.time === b.time && a.fraction === b.fraction;
+}
+
+function sameSelection(left: LearningPlan["selection"], right: LearningPlan["selection"]): boolean {
+  if (!left || !right) return left === right;
+  return sameIsoInstant(left.since, right.since) && sameIsoInstant(left.until, right.until);
+}
+
+function sameHarvestFlag(harvest: LearningPlan["harvest"], quoted: LearningPlan, key: string): boolean {
+  if (quoted.harvest === undefined) return true;
+  return (harvestField(harvest, key) === true) === (harvestField(quoted.harvest, key) === true);
+}
+
+/** Harvest may change after a deferred read; identity and paid scope stay on the quote. */
+function sameHarvest(harvest: LearningPlan["harvest"], quoted: LearningPlan): boolean {
+  if (!harvest) return true;
+  const source = harvestField(harvest, "source");
+  if (source !== undefined && !isDeepStrictEqual(source, quoted.source)) return false;
+  const checkout = harvestField(harvest, "checkout"), head = harvestField(harvest, "head"), agent = harvestField(harvest, "agent");
+  const since = harvestField(harvest, "since"), until = harvestField(harvest, "until"), budget = harvestField(harvest, "budget");
+  if (checkout !== undefined && checkout !== quoted.checkout) return false;
+  if (head !== undefined && head !== quoted.head) return false;
+  if (agent !== undefined && agent !== quoted.agent) return false;
+  if (since !== undefined && !sameIsoInstant(since, quoted.since)) return false;
+  if (until !== undefined && !sameIsoInstant(until, quoted.until)) return false;
+  // Older harvests omitted defaultHead. A known approved revision must stay put.
+  const quotedDefault = harvestField(quoted.harvest, "defaultHead");
+  if (typeof quotedDefault === "string" && harvestField(harvest, "defaultHead") !== quotedDefault) return false;
+  if (!(budget === undefined || quoted.harvest === undefined || harvestField(quoted.harvest, "budget") === undefined
+    || budget === harvestField(quoted.harvest, "budget"))) return false;
+  const quotedMode = harvestField(quoted.harvest, "mode");
+  if (quotedMode !== undefined && harvestField(harvest, "mode") !== quotedMode) return false;
+  const quotedRequest = harvestField(quoted.harvest, "requestBudget");
+  if (quotedRequest !== undefined && harvestField(harvest, "requestBudget") !== quotedRequest) return false;
+  return sameHarvestFlag(harvest, quoted, "issues") && sameHarvestFlag(harvest, quoted, "recentDecisions");
+}
+
+function approvedDefaultHead(harvest: LearningPlan["harvest"]): string | undefined {
+  const value = harvestField(harvest, "defaultHead");
+  return typeof value === "string" && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(value) ? value : undefined;
+}
+
+function approvedHarvestBudget(value: unknown): number | "unlimited" | undefined {
+  if (value === "unlimited") return value;
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}
+
+function approvedRemoteName(quoted: LearningPlan | undefined): string | undefined {
+  if (typeof quoted?.remoteName === "string" && quoted.remoteName) return quoted.remoteName;
+  const value = harvestField(quoted?.harvest, "remoteName");
+  return typeof value === "string" && value ? value : undefined;
+}
+
+function samePrepared(prepared: LearningPlan, quoted: LearningPlan): boolean {
+  return prepared.agent === quoted.agent && prepared.checkout === quoted.checkout && prepared.head === quoted.head
+    && prepared.setup === quoted.setup
+    && isDeepStrictEqual(prepared.source, quoted.source) && isDeepStrictEqual(prepared.origin, quoted.origin)
+    && prepared.remoteName === quoted.remoteName
+    && sameIsoInstant(prepared.since, quoted.since) && sameIsoInstant(prepared.until, quoted.until) && prepared.visibility === quoted.visibility
+    && sameSelection(prepared.selection, quoted.selection)
+    && prepared.ceiling === quoted.ceiling && prepared.reviewRead === quoted.reviewRead
+    && prepared.refresh === quoted.refresh && prepared.procedures === quoted.procedures
+    && prepared.branch === quoted.branch && prepared.detached === quoted.detached
+    && sameHarvest(prepared.harvest, quoted);
+}
+
+/** Weekly harvest stays incremental, but the saved plan must keep the schedule's source and harvest identity. */
+function weeklyPlanStop(schedule: { checkout: string; origin: LearningPlan["origin"]; source: LearningPlan["source"];
+  visibility: LearningPlan["visibility"]; agent: LearningPlan["agent"]; setup: LearningPlan["setup"]; preferred: readonly string[] },
+  plan: LearningPlan): string | undefined {
+  if (plan.checkout !== schedule.checkout || !isDeepStrictEqual(plan.origin, schedule.origin)
+    || !isDeepStrictEqual(plan.source, schedule.source) || plan.visibility !== schedule.visibility) {
+    return WEEKLY_ACCESS_CHANGED;
+  }
+  // Weekly resume keeps the schema/planWeekly harvest mode even when the rest of the identity matches.
+  const harvestMode = harvestField(plan.harvest, "mode");
+  if (plan.agent !== schedule.agent || plan.setup !== schedule.setup || !isDeepStrictEqual(plan.preferred, schedule.preferred)
+    || (harvestMode !== undefined && harvestMode !== "weekly")
+    || !sameHarvest(plan.harvest, plan)) {
+    return WEEKLY_RESTART;
+  }
+  return undefined;
+}
+
+/** Quoted identity is authoritative. A matching prepared plan may only supply a harvest that still fits that quote. */
+function approvedPlan(quoted: LearningPlan, prepared: LearningPlan | undefined): LearningPlan {
+  if (!prepared || !samePrepared(prepared, quoted)) return quoted;
+  return { ...quoted, harvest: prepared.harvest ?? quoted.harvest };
+}
+
+function reapprovalCheckpoint(state: Checkpoint): Checkpoint {
+  return {
+    gaps: state.gaps.includes(REAPPROVE) ? state.gaps : [REAPPROVE, ...state.gaps].slice(0, 24),
+    ...(state.recovered !== undefined ? { recovered: state.recovered } : {}),
+  };
+}
+
+/** True when saved approval, harvest source, or a continued review read no longer matches the quote. */
+function approvalMismatch(quoted: LearningPlan, state: Checkpoint, project: string, writer: RecordWriter, job: JobRow): boolean {
+  if (state.prepared && !samePrepared(state.prepared, quoted)) return true;
+  if (!sameHarvest(quoted.harvest, quoted)) return true;
+  const continuing = !!(state.v2 || state.prepared || job.progress || job.results);
+  if (continuing && quoted.reviewRead) {
+    const saved = savedReviewAccess(writer.db, project);
+    if (saved && (!isDeepStrictEqual(saved.source, quoted.source) || saved.visibility !== quoted.visibility)) return true;
+  }
+  return false;
 }
 
 function waitForIdle(state: Checkpoint, now: number): BatchResult<Checkpoint> {
@@ -329,9 +467,24 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       }
       let client: ForgeClient | undefined;
       try {
-        if (!isDeepStrictEqual(await origin(params.checkout), params.origin)) return finishGap("The checkout's source repository changed.");
+        const remote = await readRemote(params.checkout);
+        if (!remote.ok || remote.ambiguous || remote.unsupported || !isDeepStrictEqual(remote.repo, params.origin)
+          || (!weekly && quoted?.remoteName && remote.name !== quoted.remoteName)) {
+          return finishGap("The checkout's source repository changed.");
+        }
         let recentHeaders: HarvestDeps["recentHeaders"];
-        const plan = state.prepared && quoted ? { ...state.prepared, ceiling: quoted.ceiling } : quoted ?? state.weeklyPlan;
+        // Stop before any pipeline, stream, tree open, or paid call. A mismatched prepared plan,
+        // harvest identity, or continued review read needs a new approval; dropping prepared and
+        // reusing v2 would process saved content under the original quote.
+        if (quoted && approvalMismatch(quoted, state, project, writer, job)) {
+          return { checkpoint: reapprovalCheckpoint(state), done: true, gaps: true, summary: REAPPROVE, tokens: spent() };
+        }
+        const prepared = state.prepared && quoted && samePrepared(state.prepared, quoted) ? state.prepared : undefined;
+        const plan = quoted ? approvedPlan(quoted, prepared) : state.weeklyPlan;
+        if (weekly && plan) {
+          const stop = weeklyPlanStop(weekly, plan);
+          if (stop) return finishGap(stop);
+        }
         if (weekly && !plan?.harvest) {
           progress?.("Checking sources on the default branch");
           let team, tree, recountGap = false;
@@ -351,22 +504,57 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         }
         // An old plan, or a checkpoint this version cannot read, cannot continue. The person starts a new run.
         const restart = "This run can't continue. Run mex learn to start it again.";
+        // Reject an unreadable saved pipeline before tree, forge, or model work, including older jobs.
+        const decoded = PipelineState.safeParse(state.v2);
+        if (state.v2 && !decoded.success) return finishGap(restart);
         if (!plan?.harvest) return finishGap(restart);
         const tree = await PinnedTree.open(plan.checkout, plan.head);
         if (!tree) return finishGap("The approved Git revision is no longer readable in this checkout.");
-        const decoded = PipelineState.safeParse(state.v2);
-        if (state.v2 && !decoded.success) return finishGap(restart);
         const v2 = decoded.success ? decoded.data : initialState(savedCursor(writer, project, plan.source));
         let active = plan;
-        if (v2.phase === "harvest" && !streamedRead(writer, job)?.state.harvestDone) {
-          client = await deps.client(active);
+        const harvestOpen = v2.phase === "harvest" && !streamedRead(writer, job)?.state.harvestDone;
+        // Recheck live metadata on every resumed batch, including after harvest.
+        // A review-history read already checks this client, source and selection,
+        // so that same batch does not repeat the lookup first. Never load a prior
+        // harvest or review body just to confirm access.
+        client = await deps.client(plan);
+        client.signal ??= context.signal;
+        if (harvestOpen && active.reviewRead) {
+          if (client.anonymous) throw new SourceError("login");
+          const screen = screenReview(writer, project, job.id);
+          if (screen && canTakeScreenRead(v2)
+            && state.prepared?.harvest?.id === quoted?.harvest?.id && screen.checkedAt !== savedReviewCheckedAt(writer.db, project)) {
+            state.prepared = undefined;
+          }
+        }
+        const readingReviews = harvestOpen && !!active.reviewRead && !state.prepared;
+        if (!readingReviews) {
+          if (plan.reviewRead || plan.origin.host === "github.com") {
+            if (client.anonymous) throw new SourceError("login");
+            const access = await selectReviewAccess(client, accessWindow(plan));
+            if (!isDeepStrictEqual(access.source, plan.source) || access.visibility !== plan.visibility) {
+              return finishGap(weekly ? "Source access changed. Run mex learn before weekly learning continues."
+                : "Source access changed. Run mex learn to start it again.");
+            }
+          } else {
+            // Public GitLab metadata is readable without a token. Recheck source,
+            // parent and visibility on every batch, including triage/write resume.
+            // Weekly and forge-read plans still need a sign-in; local-only public
+            // GitLab quotes do not.
+            const bands = (plan.harvest as unknown as HarvestPlan).inventory?.bands.length;
+            if (client.anonymous && (weekly || bands)) throw new SourceError("login");
+            const access = await hosts[plan.origin.host].access(client);
+            if (!isDeepStrictEqual(access.source, plan.source) || access.visibility !== plan.visibility) {
+              return finishGap("Source access changed. Run mex learn to start it again.");
+            }
+          }
+        }
+        if (harvestOpen) {
+          client ??= await deps.client(active);
+          client.signal ??= context.signal;
           if (active.reviewRead) {
             if (client.anonymous) throw new SourceError("login");
             const screen = screenReview(writer, project, job.id);
-            if (screen && canTakeScreenRead(v2)
-              && state.prepared?.harvest?.id === quoted?.harvest?.id && screen.checkedAt !== savedReviewCheckedAt(writer.db, project)) {
-              state.prepared = undefined;
-            }
             if (!state.prepared) {
               progress?.("Reading review history on GitHub");
               const review: ReviewProgress = { access: { source: active.source, visibility: active.visibility } };
@@ -384,54 +572,54 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
               const interrupt = () => stop.abort();
               if (context.signal?.aborted) interrupt();
               else context.signal?.addEventListener("abort", interrupt, { once: true });
-              const read = await readReviews(writer, project, active.origin, active, client, review, stop, deps.now, { onProgress: publish })
-                .finally(() => context.signal?.removeEventListener("abort", interrupt));
+              const read = await readReviews(writer, project, active.origin, active, client, review, stop, deps.now, {
+                onProgress: publish, expected: { source: active.source, visibility: active.visibility },
+              }).finally(() => context.signal?.removeEventListener("abort", interrupt));
               // The job waits the same way for a read that ended short as for any other source problem.
               if (read.kind === "offline") throw new SourceError("offline");
               if (read.kind === "slow") throw new SourceError("timeout");
               if (read.kind === "login" || read.kind === "private") throw new SourceError("login");
               if (read.kind === "later") throw new SourceError("rate-limit", read.retryAt);
+              if (read.kind === "changed") return finishGap("Source access changed. Run mex learn to start it again.");
               if (read.kind !== "ready") {
                 return { checkpoint: { ...state, retryAt: deps.now() + 3000 }, wait: reviewReadNotice(read) ?? "Waiting for the review read", hold: holdForReviewRead(read.kind) };
               }
               const { access, items } = read.snapshot;
               recentHeaders = read.snapshot.recentHeaders;
-              // The quote names a fork's upstream. The read keeps the fork when the team's reviews are there.
-              const fork = !isDeepStrictEqual(access.source, active.source) && isDeepStrictEqual(access.source, active.origin)
-                && (access.visibility === "public" || active.visibility === "private");
-              if (fork) active = { ...active, source: access.source };
-              else if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
+              // Keep the approved source. A different fork or parent needs a new quote.
+              if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
                 return finishGap("Source access changed. Run mex learn to start it again.");
               }
               if (screen && screen.checkedAt === read.snapshot.checkedAt) state.prepared = active;
               else {
                 // A deferred GitHub inventory must retain the original approval,
-                // including the finite source budget of pre-upgrade jobs.
-                const originalBudget = quoted?.harvest?.budget;
+                // including a finite source budget, request cap (including 0),
+                // pinned defaultHead, and selected remote. An unlimited model
+                // ceiling does not widen those harvest limits. A quote that
+                // omitted requestBudget keeps planHarvest's original default.
+                const originalBudget = approvedHarvestBudget(quoted?.harvest?.budget);
+                const originalRequest = approvedHarvestBudget(harvestField(quoted?.harvest, "requestBudget"));
+                const defaultHead = approvedDefaultHead(quoted?.harvest ?? active.harvest);
+                const remoteName = approvedRemoteName(quoted);
                 const harvest = await planHarvest({
-                  budget: quoted?.ceiling === "unlimited" ? "unlimited"
-                    : typeof originalBudget === "number" ? originalBudget : DEFAULT_HARVEST_BUDGET,
+                  budget: originalBudget ?? (quoted?.ceiling === "unlimited" ? "unlimited" : DEFAULT_HARVEST_BUDGET),
                   checkout: active.checkout, head: active.head, source: active.source, agent: active.agent,
                   since: active.since, until: active.until, issues: !!active.harvest?.issues,
+                  ...(originalRequest !== undefined ? { requestBudget: originalRequest } : {}),
+                  ...(defaultHead ? { defaultHead } : {}),
+                  ...(remoteName ? { remoteName } : {}),
                   ...(active.harvest?.recentDecisions === true ? { recentDecisions: true } : {}),
                 }, { client: harvestClient(client, active.source), tree, reviewItems: items }, savedCursor(writer, project, active.source));
                 state.prepared = active = { ...active, harvest: { ...harvest } };
               }
             }
-          } else {
-            if (client.anonymous && (weekly || (active.harvest as unknown as HarvestPlan).inventory?.bands.length)) throw new SourceError("login");
-            const access = await hosts[active.origin.host].access(client);
-            const renamed = client.renamed;
-            if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
-              if (renamed && isDeepStrictEqual(access.source, renamed) && access.visibility === active.visibility && renamed.host === active.origin.host) {
-                active = { ...active, source: access.source, origin: { ...active.origin, slug: access.source.slug } };
-              } else return finishGap("Source access changed. Run mex learn to start it again.");
-            }
+          } else if (client.anonymous && (weekly || (active.harvest as unknown as HarvestPlan).inventory?.bands.length)) {
+            throw new SourceError("login");
           }
         }
         const gaps = new Set(state.gaps);
-        // Each batch closes its own connections. Later batches reopen the
-        // source only for an actual repository lookup or process-rule check.
+        // Each batch closes its own connections. Every resumed batch reopens the
+        // source to revalidate metadata; lookups and process-rule checks reuse that client.
         const openClient = async () => {
           if (context.signal?.aborted) throw new Stopped();
           client ??= await deps.client(active);

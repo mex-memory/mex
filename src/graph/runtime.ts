@@ -6,7 +6,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync, readFileSync, re
 import { isAbsolute, relative, resolve } from "node:path";
 import { globSync } from "glob";
 import type { MexConfig, Grounding } from "../types.js";
-import { extractGroundings, fillMissingFingerprints, findMexAnchors, rewriteMexAnchor, writeGroundings } from "../markdown.js";
+import { extractFrontmatter, extractGroundings, fillMissingFingerprints, findMexAnchors, rewriteMexAnchor, writeGroundings } from "../markdown.js";
 import { createGroundingChecker, type GroundingChecker, type GroundedSource } from "./grounding.js";
 import {
   committedBaselines,
@@ -423,12 +423,15 @@ export function persistMovedGroundings(
   scaffoldFiles: readonly string[],
   runtime: GroundingRuntime,
   notices: MovedByNeighborsNotice[] = [],
+  documentReader?: GroundingDocumentReader,
 ): number {
   let moved = 0;
   for (const filePath of scaffoldFiles) {
     const content = readBoundedText(filePath, GRAPH_CORPUS_LIMITS.maxSourceFileBytes);
     const groundings = extractGroundings(content);
     const scaffoldFile = relative(config.projectRoot, filePath).replaceAll("\\", "/");
+    const entityFor = documentReader?.failureEntities(content) ?? (() => null);
+    const anchorOwnerAt = groundingAnchorOwner(documentReader, content);
     let dirty = false;
     const pendingMoves = new Map<string, { previous: GroundedSource; newId: string }>();
     // Per-node migration is atomic (#128): a node grounded both in
@@ -444,6 +447,8 @@ export function persistMovedGroundings(
     // as baselines exactly as `check` does (#229).
     const committedHere = committedBaselines(groundings);
     for (const grounding of groundings) {
+      // Wiki entity metadata stays put until a person accepts a review.
+      if (entityFor(grounding.node) !== null) continue;
       const aliasedNode = runtime.graph.getNode(grounding.node);
       if (aliasedNode) {
         if (aliasedNode.id === grounding.node) continue;
@@ -482,8 +487,15 @@ export function persistMovedGroundings(
     const groundedContent = dirty ? writeGroundings(content, groundings) : content;
     let anchoredContent = groundedContent;
     const anchors = findMexAnchors(anchoredContent);
+    // Frontmatter rewrites can shift body offsets, so occurrence is judged on
+    // the same text the anchors were found in.
+    const ownedAnchorAt = dirty ? groundingAnchorOwner(documentReader, groundedContent) : anchorOwnerAt;
     const elsewhere = committedElsewhere(config.projectRoot, scaffoldFile);
     for (const anchor of [...anchors].reverse()) {
+      // Protect the occurrence, not the node id: a root entry and a block
+      // entity may share an id, and rewriting only the entity anchor would
+      // leave its metadata on the old id.
+      if (ownedAnchorAt(anchor) !== null) continue;
       const migratedId = migratedNodes.get(anchor.nodeId);
       if (migratedId !== undefined) {
         if (byNeighbors.has(anchor.nodeId)) {
@@ -773,6 +785,12 @@ export function refreshGroundingBaselines(
     const unresolvedNodes = new Set<string>();
     const reader = options.documentReader;
     const committed = committedReferenceLookup(config.projectRoot, filePath, reader);
+    const entityForOriginal = reader?.failureEntities(original) ?? (() => null);
+    // Fill node-only entries so a store is readable. Ordinary files publish
+    // those fingerprints; Wiki entity metadata is verified from the in-memory
+    // copy and left as written.
+    const ownedFrontmatter = accepted === undefined && reader !== undefined
+      && frontmatterGroundingNodes(original).some((nodeId) => entityForOriginal(nodeId) !== null);
     if (accepted === undefined) {
       const fill = fillMissingFingerprints(original, (nodeId) => graphFingerprint(runtime, nodeId));
       if (fill.unresolved.length > 0) {
@@ -800,7 +818,7 @@ export function refreshGroundingBaselines(
         if (readable.unresolved.length === 0) content = readable.content;
       } else {
         content = fill.content;
-        dirty = fill.filled > 0;
+        dirty = fill.filled > 0 && !ownedFrontmatter;
       }
     }
     const groundings = extractGroundings(content);
@@ -824,6 +842,7 @@ export function refreshGroundingBaselines(
       const acceptance = accepted?.find((entry) => entry.scaffoldFile === scaffoldFile && entry.nodeId === nodeId);
       // A selected renewal must not initialize or change any unselected entry.
       if (accepted !== undefined && acceptance === undefined) continue;
+      const owned = accepted === undefined && entityFor(nodeId) !== null;
       const grounding = groundingByNode.get(nodeId);
       const previous = runtime.fingerprints.getGroundedSource(scaffoldFile, nodeId);
       // Recorded knowledge is never an authoring mistake: a body or code hash
@@ -834,7 +853,7 @@ export function refreshGroundingBaselines(
       const kindOf = (): GroundingFailureKind => kindCache ??= grounding?.bodyHash !== undefined
         || grounding?.codeHash !== undefined || previous !== null || committed(nodeId) !== false
         ? "drift" : "new";
-      if (accepted === undefined && grounding && grounding.bodyHash === undefined && previous) {
+      if (!owned && accepted === undefined && grounding && grounding.bodyHash === undefined && previous) {
         // Legacy backfill preserves the historical baseline, even if code has changed.
         grounding.bodyHash = previous.bodyHash;
         dirty = true;
@@ -879,6 +898,9 @@ export function refreshGroundingBaselines(
         options.warn?.(`Skipped grounding baseline for non-body node ${nodeId} in ${scaffoldFile}.`);
         continue;
       }
+      // File-level Wiki entity groundings are verified here; automatic capture
+      // does not rewrite their metadata. Explicit acceptance still can.
+      if (owned) continue;
       pendingBaselines.push(baseline);
       if (grounding && acceptance && !sameFingerprint(grounding.fingerprint, serialized)) {
         grounding.fingerprint = serialized;
@@ -908,7 +930,10 @@ export function refreshGroundingBaselines(
       if (!fingerprint || node?.id !== block.node || !node.bodyHash) reason = "Node is unavailable or has no verifiable body.";
       else {
         const baselineHash = block.bodyHash ?? baseline?.bodyHash;
-        if (!sameFingerprint(block.fingerprint, serializeFingerprint(fingerprint))
+        // A node-only block entry is verified against the live graph in memory.
+        // Its bytes stay as written; the Wiki owns the recorded fingerprint.
+        const authored = block.fingerprint.length > 0 ? block.fingerprint : serializeFingerprint(fingerprint);
+        if (!sameFingerprint(authored, serializeFingerprint(fingerprint))
           || (baselineHash !== undefined && baselineHash !== node.bodyHash)) {
           reason = "Fingerprint or body baseline differs from the current graph; explicit review is required.";
         }
@@ -1081,12 +1106,48 @@ export function groundingPromptContext(
   const grounding = extractGroundings(readBoundedText(resolve(config.projectRoot, scaffoldFile), GRAPH_CORPUS_LIMITS.maxSourceFileBytes))
     .find((entry) => entry.node === nodeId);
   if (grounding?.bodyHash !== undefined && grounding.bodyHash !== baseline.bodyHash) return null;
+  // Cache rows whose body no longer matches the recorded hash are not evidence.
+  if (hashBody(baseline.source) !== baseline.bodyHash) return null;
+  if (candidateId !== undefined && current.id !== candidateId) return null;
   return {
     nodeId,
     oldBody: baseline.source,
     newBody: readNodeBody(config.projectRoot, current.filePath, current.startLine, current.endLine),
     candidateId,
   };
+}
+
+type AnchorAwareDocumentReader = GroundingDocumentReader & {
+  anchorEntity?: (content: string) => (start: number) => string | null;
+};
+
+/** Wiki entity that owns this anchor occurrence, if the reader can say. */
+function groundingAnchorOwner(
+  reader: GroundingDocumentReader | undefined,
+  content: string,
+): (anchor: { nodeId: string; start: number }) => string | null {
+  const aware = reader as AnchorAwareDocumentReader | undefined;
+  if (aware?.anchorEntity) {
+    const at = aware.anchorEntity(content);
+    return (anchor) => at(anchor.start);
+  }
+  const entityFor = reader?.failureEntities(content) ?? (() => null);
+  return (anchor) => entityFor(anchor.nodeId);
+}
+
+/** Node ids named in either frontmatter grounding store, including node-only entries. */
+function frontmatterGroundingNodes(content: string): string[] {
+  const frontmatter = extractFrontmatter(content) as { grounds_to?: unknown; mex?: { grounds_to?: unknown } } | null;
+  const ids: string[] = [];
+  for (const value of [frontmatter?.grounds_to, frontmatter?.mex?.grounds_to]) {
+    if (!Array.isArray(value)) continue;
+    for (const entry of value) {
+      if (entry !== null && typeof entry === "object" && typeof (entry as { node?: unknown }).node === "string") {
+        ids.push((entry as { node: string }).node);
+      }
+    }
+  }
+  return ids;
 }
 
 /** Stage a graph-verified cache row. The caller publishes Markdown before saving it. */

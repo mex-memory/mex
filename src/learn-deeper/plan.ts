@@ -37,6 +37,9 @@ const slug = z.object({ host: z.enum(["github.com", "gitlab.com"]), slug: z.stri
 export const PlanFields = z.object({
   checkout: z.string().min(1).max(4096), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
   origin: slug, source: slug, visibility: z.enum(["public", "private"]),
+  branch: z.string().min(1).max(255).optional(),
+  detached: z.literal(true).optional(),
+  remoteName: z.string().min(1).max(255).optional(),
   agent: z.enum(LEARNING_AGENTS), setup: z.enum(["mixed", "best-only"]), since: iso, until: iso,
   preferred: z.array(z.string().refine(repoPath)).max(12),
   pulls: z.array(z.object({ number: z.number().int().positive(), at: iso }).strict()).max(MAX_PULLS),
@@ -55,6 +58,8 @@ export const PlanFields = z.object({
   harvest: z.record(z.string(), z.unknown()).optional(),
   reviewRead: z.literal(true).optional(),
   procedures: z.literal(true).optional(),
+  /** Frozen fork/parent window. Weekly harvest since/until stay incremental. */
+  selection: z.object({ since: iso, until: iso }).strict().optional(),
 }).strict();
 
 export const Plan = PlanFields.refine(plan => plan.ceiling !== "unlimited"

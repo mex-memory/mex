@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resetGitPace } from "./git-run.js";
-import { commitsSinceLastChange, commitsTouchingPathsSinceLastChange, daysSinceLastChange, getGitDiff, getLog } from "./git.js";
+import { commitsSinceLastChange, commitsTouchingPathsSinceLastChange, daysSinceLastChange, getGitDiff } from "./git.js";
 
 const calls: Array<{ args: string[]; timeout?: number }> = [];
 const scripted = vi.hoisted(() => ({
@@ -76,9 +76,19 @@ describe("bounded git reads", () => {
     expect(calls).toHaveLength(0);
   });
 
-  it("does not return an empty log when git does not finish", async () => {
-    scripted.steps = [{ kind: "timeout" }];
-    await expect(getLog("unused")).rejects.toThrow(/didn't finish/);
-    expect(calls.map(call => call.timeout)).toEqual([10_000]);
+  it("does not count path-touching commits from a read that did not finish", async () => {
+    scripted.steps = [{ kind: "timeout" }, { kind: "timeout" }];
+    await expect(commitsTouchingPathsSinceLastChange("src/a.ts", ["src/b.ts"])).rejects.toThrow(/didn't finish/);
+    expect(calls.some(call => call.args.includes("rev-list"))).toBe(false);
+    resetGitPace();
+    calls.length = 0;
+    scripted.steps = [{ kind: "ok", stdout: "abc123\n" }, { kind: "timeout" }];
+    await expect(commitsSinceLastChange("src/a.ts")).rejects.toThrow(/didn't finish/);
+    expect(calls.map(call => call.timeout)).toEqual([1_500, 10_000]);
+    resetGitPace();
+    calls.length = 0;
+    scripted.steps = [{ kind: "ok", stdout: "abc123\n" }, { kind: "timeout" }];
+    await expect(commitsTouchingPathsSinceLastChange("src/a.ts", ["src/b.ts"])).rejects.toThrow(/didn't finish/);
+    expect(calls.map(call => call.timeout)).toEqual([1_500, 10_000]);
   });
 });

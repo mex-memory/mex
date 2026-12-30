@@ -22,7 +22,6 @@ import { createBenchmarkEnvironment } from "./environment.mjs";
 import {
   copyReleaseFixture,
   createReleaseFixture,
-  prepareReleaseFixtureTools,
   RELEASE_FIXTURE_PROFILES,
   snapshotReleaseReadState,
   sqliteFamilySize,
@@ -96,11 +95,9 @@ const report = {
 };
 
 let activeServer;
-let fixtureTools;
 try {
   if (!options.assetsOnly) {
     const benchmarkEnvironment = createBenchmarkEnvironment(workRoot);
-    fixtureTools = prepareReleaseFixtureTools({ cliPath, environment: benchmarkEnvironment });
     for (const profileName of Object.keys(RELEASE_FIXTURE_PROFILES)) {
       process.stderr.write(`Benchmarking ${profileName} release fixture...\n`);
       const baseFixture = createReleaseFixture({
@@ -108,7 +105,6 @@ try {
         profileName,
         cliPath,
         environment: benchmarkEnvironment,
-        fixtureTools,
       });
 
       const coldReadyMs = [];
@@ -151,7 +147,7 @@ try {
       activeServer = await startHub({ projectRoot, cliPath, environment: hubEnvironment });
       const auth = await authenticateHub(activeServer);
       const registered = await hubJson(activeServer, RELEASE_COMMON_READ_PATHS.projects, auth);
-      seedHubReadFixture(join(hubEnvironment.MEX_HOME, ".mex"), registered.projects[0], RELEASE_FIXTURE_PROFILES[profileName].sourceFiles);
+      seedHubReadFixture(join(hubEnvironment.MEX_HOME, ".mex"), registered.projects[0], baseFixture.profile.personalNotes);
       const beforeOrdinaryReads = snapshotReleaseReadState(projectRoot, hubEnvironment);
       const { timings: apiLatency, project } = await measureCommonReads(activeServer, auth, budgets.samples.timing);
       if (project.name !== basename(projectRoot)) throw new Error("The machine Hub returned the wrong release fixture.");
@@ -163,7 +159,6 @@ try {
         throw new Error(`${profileName} ordinary Hub reads mutated protected repository state.`);
       }
       const graphDatabaseBytes = sqliteFamilySize(currentGraphPath(projectRoot, { home: join(hubEnvironment.MEX_HOME, ".mex") }));
-      const wikiDatabaseBytes = sqliteFamilySize(join(projectRoot, ".mex", "wiki.db"));
       await activeServer.close();
       activeServer = undefined;
 
@@ -176,7 +171,6 @@ try {
         apiLatency,
         browser,
         graphDatabaseBytes,
-        wikiDatabaseBytes,
         timingSamples: budgets.samples.timing,
         memorySamples: budgets.samples.idleMemory,
       });
@@ -189,7 +183,6 @@ try {
   writeBoundedReport(reportPath, report);
 } finally {
   if (activeServer) await activeServer.close().catch(() => undefined);
-  fixtureTools?.cleanup();
   rmSync(workRoot, { recursive: true, force: true });
 }
 
@@ -255,7 +248,7 @@ function summarizeProfile(input) {
   };
   const database = {
     graph: databaseMeasurement(input.graphDatabaseBytes, input.fixture.input.graphBytes),
-    wiki: databaseMeasurement(input.wikiDatabaseBytes, input.fixture.input.wikiBytes),
+    wiki: null, // Only historical reports include a Wiki database.
   };
   return {
     fixture: {

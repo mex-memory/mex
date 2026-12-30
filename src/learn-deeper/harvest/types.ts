@@ -126,8 +126,13 @@ export interface HarvestOptions extends SourceWindow {
   issues?: boolean;
   /** Pinned upstream default branch when it differs from the checkout's HEAD. */
   defaultHead?: string;
+  /**
+   * Selected git remote name. Harvest reads `refs/remotes/<name>/HEAD`, including names with slashes.
+   * Legacy callers omit this and keep `origin`.
+   */
+  remoteName?: string;
 }
-export interface HarvestPlan extends Omit<HarvestOptions, "mode" | "budget" | "requestBudget" | "defaultHead"> {
+export interface HarvestPlan extends Omit<HarvestOptions, "mode" | "budget" | "requestBudget" | "defaultHead" | "remoteName"> {
   id: string;
   mode: "backfill" | "weekly";
   budget: HarvestBudget;

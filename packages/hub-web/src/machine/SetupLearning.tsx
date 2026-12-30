@@ -8,7 +8,7 @@ import type { ControlConnection } from "./data";
 import { knowledgeSaveError, retryKnowledgeBusy } from "./knowledge-write-state";
 import { dashboardPath } from "./routes";
 import { setupActions } from "./setup-api";
-import { useDeepOffers } from "./setup-data";
+import { useDeepOffers } from "./deep-offers";
 import { SetupFrame } from "./SetupFrame";
 import { setupAdvancing, setupBlocked } from "./setup-journey";
 import { latestSelection, useScanSelection, useSetupRuns } from "./setup-runs";
@@ -19,6 +19,7 @@ import frame from "./choose-repos.module.css";
 import styles from "./setup-learning.module.css";
 
 const browserOffline = "Deep analysis needs internet to start. It will check again when the connection returns.";
+const reviewChanged = "The analysis details changed. Review the checkout, source, and account.";
 const sourceLabels = {
   reviews: "pull requests and reviews", docs: "project guides and decisions", fixes: "fixes and reverts",
   issues: "closed issues", history: "18 months of history",
@@ -28,6 +29,72 @@ function sources(quote: MachineSetupQuote) {
   return (quote.sources ?? []).map(({ kind, count }) =>
     kind === "history" ? sourceLabels.history : [count?.toLocaleString(), sourceLabels[kind]].filter(Boolean).join(" ")
   ).join(" · ");
+}
+
+function revisionLabel(quote: MachineSetupQuote) {
+  return quote.detached ? `detached ${quote.head}` : [quote.branch, quote.head].filter(Boolean).join(" at ");
+}
+
+function sourceLabel(quote: MachineSetupQuote) {
+  return quote.source
+    ? `${quote.source.host} ${quote.source.slug}${quote.source.parent ? " · immediate parent of this fork" : ""}`
+    : undefined;
+}
+
+function refreshLabel(quote: MachineSetupQuote) {
+  return quote.refresh === undefined ? undefined
+    : quote.refresh ? "Weekly refresh stays on after this run." : "This run does not schedule a weekly refresh.";
+}
+
+function consentLines(quote: MachineSetupQuote) {
+  const remote = quote.remote ? `${quote.remote.name} · ${quote.remote.host} ${quote.remote.slug}` : undefined;
+  const history = quote.since && quote.until ? `${quote.since} to ${quote.until}` : undefined;
+  return [
+    quote.checkout && ["Checkout", quote.checkout],
+    revisionLabel(quote) && ["Revision", revisionLabel(quote)],
+    remote && ["Remote", remote],
+    sourceLabel(quote) && ["Source", sourceLabel(quote)!],
+    history && ["History", history],
+    sources(quote) && ["Sources", sources(quote)],
+    quote.limits && ["Limits", quote.limits],
+    refreshLabel(quote) && ["Refresh", refreshLabel(quote)!],
+    quote.cost && ["Cost", quote.cost],
+  ].filter((line): line is [string, string] => !!line);
+}
+
+/** Fields a person is approving. Quote revision and the sliding history window are renewed in place. */
+function approvalScope(quote: MachineSetupQuote) {
+  return JSON.stringify({
+    privateRepo: quote.privateRepo, sources: quote.sources ?? null, checkout: quote.checkout ?? null,
+    head: quote.head ?? null, branch: quote.branch ?? null, detached: quote.detached ?? null,
+    remote: quote.remote ?? null, source: quote.source ?? null, refresh: quote.refresh ?? null,
+    partial: quote.partial ?? null, limits: quote.limits ?? null, cost: quote.cost ?? null,
+  });
+}
+
+function sameApprovalScope(left: MachineSetupQuote, right: MachineSetupQuote) {
+  return approvalScope(left) === approvalScope(right);
+}
+
+function approvalSummary(quote: MachineSetupQuote) {
+  return [
+    quote.checkout && ["Checkout", quote.checkout],
+    revisionLabel(quote) && ["Revision", revisionLabel(quote)],
+    sourceLabel(quote) && ["Source", sourceLabel(quote)!],
+    quote.cost && ["Cost", quote.cost],
+    refreshLabel(quote) && ["Refresh", refreshLabel(quote)!],
+  ].filter((line): line is [string, string] => !!line);
+}
+
+function extraConsentLines(quote: MachineSetupQuote) {
+  const shown = new Set(approvalSummary(quote).map(([label]) => label));
+  return consentLines(quote).filter(([label]) => !shown.has(label));
+}
+
+/** Older quotes only listed sources. Keep that disclosure when nothing else is being approved. */
+function legacySources(quote: MachineSetupQuote) {
+  const extra = extraConsentLines(quote);
+  return !approvalSummary(quote).length && extra.length > 0 && extra.every(([label]) => label === "Sources");
 }
 
 interface OfferProps {
@@ -81,6 +148,8 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [rowNotes, setRowNotes] = useState<Record<string, string>>({});
+  const [, setReviewed] = useState(0);
+  const accepted = useRef<Record<string, MachineSetupQuote>>({});
   const inFlight = useRef(false);
   const message = useRef<HTMLParagraphElement>(null);
   const reasonId = useId();
@@ -93,10 +162,18 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
     const active = started.includes(repo.id) || !!meta?.data?.run;
     const applicable = !active && (!meta?.data?.blocked || meta.data.preparing) && offer?.state !== "no-review-remote" &&
       (offer?.state !== "unavailable" || offer.retry);
+    const incoming = !active && meta?.data && !meta.data.blocked && !meta.isError && !quote?.isError &&
+      offer?.state === "offered" && offer.quote.agent === account && offer.quote.revision ? offer.quote : undefined;
+    const held = accepted.current[repo.id];
     // Keep the last successful approval usable while it refreshes in the background.
     // Start revalidates its expiry, revision, account and sources on the server.
-    const shown = !active && meta?.data && !meta.data.blocked && !meta.isError && !quote?.isError &&
-      offer?.state === "offered" && offer.quote.agent === account && offer.quote.revision ? offer.quote : undefined;
+    // A timestamp-only renewal may replace the revision. A material change stays unsubmitted until review.
+    if (incoming && (!held || sameApprovalScope(held, incoming))) accepted.current[repo.id] = incoming;
+    const current = accepted.current[repo.id];
+    const sameScope = !!(incoming && current && sameApprovalScope(current, incoming));
+    const needsReview = !!(incoming && current && !sameScope);
+    const shown = incoming;
+    const approval = sameScope ? incoming : undefined;
     const checking = !active && !shown && (meta?.isFetching || quote?.isFetching || meta?.data?.preparing);
     const reason = active || shown ? undefined
       : meta?.data?.preparing ? meta.data.blocked ?? "Waiting for the local scan…"
@@ -108,16 +185,19 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
       : offer?.state === "no-review-remote" ? "Add a GitHub or GitLab remote to run Deep analysis."
       : offer?.state === "unavailable" ? offer.reason
       : "Couldn’t confirm the analysis details.";
-    return { repo, meta, quote, active, applicable, reason, shown, checking };
+    return { repo, meta, quote, active, applicable, reason, shown, approval, needsReview, checking };
   });
   const picked = rows.filter(row => row.applicable && !excluded.has(row.repo.id));
-  const ready = picked.filter(row => row.shown);
+  const ready = picked.filter(row => row.approval);
+  const reviewing = picked.some(row => row.needsReview);
   const privateRows = rows.filter(row => row.shown?.privateRepo && !excluded.has(row.repo.id) && !row.active);
   const single = rows.length === 1;
   const including = rows.some(row => row.active);
   const allStarted = including && rows.every(row => row.active);
   const checking = preparing || rows.some(row => row.checking && !excluded.has(row.repo.id));
   const canRecheck = !saving && !offline && !checking && (!!retry || !account || rows.some(row => row.reason && !excluded.has(row.repo.id)));
+  const weeklyOn = picked.length > 0 && picked.every(row => row.shown?.refresh === true);
+  const weeklyOff = picked.length > 0 && picked.every(row => row.shown?.refresh === false);
   const reason = saving ? "Saving your choice…" : offline ? browserOffline
     : retry ? "Refresh the repository list before starting."
     : preparing ? "Waiting for the local scan to register your repositories."
@@ -125,6 +205,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
     : picked.some(row => row.meta?.isPending) ? "Checking agent access…"
     : !account ? "Set up Claude Code or Codex, or choose Later."
     : !picked.length ? "Choose a repository that’s ready for analysis."
+    : reviewing ? "Review the updated analysis details before starting."
     : picked.length === ready.length ? ""
     : checking ? "Checking the selected repositories…" : "Review the selected repositories above.";
   const params = new URLSearchParams(search);
@@ -147,6 +228,17 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
   useEffect(() => { if (feedback) message.current?.focus(); }, [feedback]);
   const startedHref = scopedRepo ? live ? liveHref(scopedRepo) : backHref : nextHref;
 
+  function reviewQuote(repoId: string, quote: MachineSetupQuote) {
+    accepted.current[repoId] = quote;
+    setRowNotes(previous => {
+      if (!previous[repoId]) return previous;
+      const next = { ...previous };
+      delete next[repoId];
+      return next;
+    });
+    setReviewed(value => value + 1);
+  }
+
   async function choose(start: boolean) {
     if (inFlight.current || start && reason) return;
     inFlight.current = true;
@@ -158,15 +250,15 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
       const problems: Record<string, string> = {};
       let changed = false;
       for (const row of selection) {
-        const { repo, shown, meta, quote } = row;
+        const { repo, approval, meta, quote } = row;
         const key = crypto.randomUUID();
         try {
           if (preview) {
-            if (start) preview.startLearning(repo.id, shown!);
+            if (start) preview.startLearning(repo.id, approval!);
             else preview.skipLearning(repo.id);
           } else if (live) {
             const api = setupActions(repo.id, live.csrfToken);
-            if (start) await retryKnowledgeBusy(() => api.learn(shown!.revision!, key));
+            if (start) await retryKnowledgeBusy(() => api.learn(approval!.revision!, key));
             else await retryKnowledgeBusy(() => api.skip(meta!.data!.revision, key));
           }
           if (start) queued.push(repo.id);
@@ -176,7 +268,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
             changed = true;
             await meta?.refetch();
             if (start) await quote?.refetch();
-            problems[repo.id] = "The analysis details changed. Review the sources and account.";
+            problems[repo.id] = "The analysis details changed. Request a new quote and review the checkout, source, and account.";
           } else problems[repo.id] = knowledgeSaveError(error, "mex couldn’t save your choice. Try again.");
         }
       }
@@ -187,7 +279,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
       setStarted(previous => [...previous, ...queued]);
       setRowNotes(problems);
       if (Object.keys(problems).length) {
-        setFeedback(changed ? "Review the updated analysis details before starting." : "Some choices couldn’t be saved. Check the repos above.");
+        setFeedback(changed ? "Request a new quote and review the updated analysis details before starting." : "Some choices couldn’t be saved. Check the repos above.");
       } else navigate(start ? startedHref : nextHref, { replace: true, state: journey });
     } finally {
       setSaving(false);
@@ -249,7 +341,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
         <h2>Repositories</h2>
         {rows.length > 1 && <p className={styles.order}>Selected repositories run one at a time, in the order shown.</p>}
         <ul className={styles.repoList} role="list">
-          {rows.map(({ repo, shown, active, applicable, reason: rowReason }) => (
+          {rows.map(({ repo, shown, active, applicable, reason: rowReason, needsReview }) => (
             <li key={repo.id}>
               <label className={styles.repoChoice}>
                 {!single && <input type="checkbox" checked={applicable && !excluded.has(repo.id)} disabled={!applicable || saving}
@@ -262,10 +354,19 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
                 <strong>{repo.name}</strong>{shown && <span className={controls.muted}>{shown.privateRepo ? "Private" : "Public"}</span>}
               </label>
               {active ? <Link to={liveHref(repo.id)}>View Deep analysis</Link> : !single && rowReason && <p><CodeText text={rowReason} /></p>}
-              {shown && !active && shown.sources?.length ? <details className={styles.sources}>
+              {shown && !active && approvalSummary(shown).map(([label, value]) => <p key={label}>{label}: {value}</p>)}
+              {shown && !active && (legacySources(shown) ? <details className={styles.sources}>
                 <summary>Sources <ChevronDown aria-hidden="true" /></summary>
                 <p>{sources(shown)}</p>
-              </details> : null}
+              </details> : extraConsentLines(shown).length ? <details className={styles.sources} open={single || needsReview}>
+                <summary>Analysis details <ChevronDown aria-hidden="true" /></summary>
+                {extraConsentLines(shown).map(([label, value]) => <p key={label}>{label}: {value}</p>)}
+              </details> : null)}
+              {needsReview && shown && !excluded.has(repo.id) && <>
+                <p role="status">{reviewChanged}</p>
+                <button className={controls.secondary} type="button" disabled={saving}
+                  onClick={() => reviewQuote(repo.id, shown)}>I’ve reviewed these details</button>
+              </>}
               {rowNotes[repo.id] && <p>{rowNotes[repo.id]}</p>}
             </li>
           ))}
@@ -283,7 +384,11 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
       </fieldset>}
       {account && <p className={styles.disclosure}>
         Starting sends selected excerpts to your {account} account. Plan usage depends on how much history mex reads.
-        New rules go live only for you. You can pause analysis or stop it to remove what this run added.
+        mex cannot tell whether this account is billed as a subscription or by API usage.
+        {weeklyOn ? " Weekly refresh stays on after this run." : weeklyOff
+          ? " This run does not schedule a weekly refresh."
+          : " Weekly refresh follows the analysis details for each repository."} The existing GitHub or GitLab sign-in is reused; mex cannot see that sign-in's permissions.
+        mex does not bill you. New rules go live only for you. You can pause analysis or stop it to remove what this run added.
       </p>}
       {privateRows.map(({ repo, shown }) => <div className={styles.warning} role="note" key={repo.id}>
         <AlertTriangle aria-hidden="true" /><div><strong>{repo.name} is a private repo</strong>

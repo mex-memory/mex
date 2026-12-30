@@ -8,8 +8,9 @@ import { agentName, detectAgents, modelAgent, runnableAgents, type AgentStatus, 
 import { ensureBackground, markPending } from "../record/background.js";
 import { deferredHarvest, preferredFolders } from "./offer-plan.js";
 import { openRecord, openRecordReadOnly, recordLocation, type CheckoutRow, type RecordReader } from "../record/index.js";
-import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.js";
+import { ownerPid, processAlive, resumeApprovedJob, type JobRow } from "../record/jobs.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
+import { weeklyRefreshPreference } from "../settings/values.js";
 import { detectCaller } from "../repo-start/caller.js";
 import { presentAnalysisOffer, renderReviewProgress, type AnalysisAgentRow, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
 import { activityKey, reviewActivity } from "./activity.js";
@@ -22,7 +23,8 @@ import { basename } from "node:path";
 import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
-import { command, GIT_METADATA_MS, PinnedTree, readRemote, revision, type RemoteRead } from "./git.js";
+import { checkoutRef, command, GIT_METADATA_MS, PinnedTree, readRemote, type RemoteRead } from "./git.js";
+import { learningConfirm, quoteCost, STALE_LEARNING, UNSUPPORTED_ORIGIN } from "./quote.js";
 import { hosts } from "./hosts.js";
 import { LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
@@ -170,8 +172,8 @@ export function comingSoonAgent(id: string): boolean {
 }
 
 function planCost(id: "claude" | "codex"): string {
-  // The CLI uses the signed-in account. It does not say whether that account is an API key.
-  return id === "codex" ? "uses your ChatGPT plan" : "uses your Claude plan";
+  // The CLI uses the signed-in Codex or Claude Code account. Subscription or API usage depends on the client.
+  return id === "codex" ? "uses your Codex account" : "uses your Claude Code account";
 }
 
 /** Selectable rows are Claude Code and Codex. An installed one that cannot run stays, greyed. */
@@ -200,15 +202,18 @@ const RUNS_IN_BACKGROUND = "It runs in the background with your agent, so you ca
  * nothing from people. `pending`: the read is still going and the analysis finishes it first.
  */
 export function offerIntroduction(name: string, pulls: number, read: number, other: readonly string[],
-  options: { bots?: number; weekly?: boolean; omitted?: number; upstream?: string; pending?: boolean; coverage?: string } = {}): string {
+  options: { bots?: number; weekly?: boolean; omitted?: number; upstream?: string; pending?: boolean; coverage?: string; host?: string } = {}): string {
   const say = (text: string) => options.coverage ? text.replace(" Deep analysis ", ` ${options.coverage} Deep analysis `) : text;
   const where = options.upstream ? ` in the parent repo, ${options.upstream},` : "";
   const local = other.length ? ` MEX also checked ${new Intl.ListFormat("en").format(other)}.` : "";
+  const forge = options.host === "gitlab.com" ? "GitLab" : "GitHub";
+  const one = options.host === "gitlab.com" ? "merge request" : "pull request";
+  const many = options.host === "gitlab.com" ? "merge requests" : "pull requests";
   if (options.pending) {
-    return say(`If you start deep analysis, MEX will finish reading the review history${where} on GitHub in the background. Deep analysis will use what it reads to find your team's rules.`);
+    return say(`If you start deep analysis, MEX will finish reading the review history${where} on ${forge} in the background. Deep analysis will use what it reads to find your team's rules.`);
   }
   if (options.omitted !== undefined) {
-    const lead = `MEX read ${counted(read, "pull request", "pull requests")}${where} with comments or descriptions from people`;
+    const lead = `MEX read ${counted(read, one, many)}${where} with comments or descriptions from people`;
     const empty = options.omitted ? `; ${count(options.omitted)} more had only bot comments or nothing to read.` : ".";
     return say(`${lead}${empty}${local} Deep analysis turns them into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`);
   }
@@ -218,19 +223,21 @@ export function offerIntroduction(name: string, pulls: number, read: number, oth
   const people = bots > 0 ? ` from people (${counted(bots, "opened by a bot was", "opened by bots were")} skipped)` : "";
   const partial = pulls > 0 && read > 0 && read < pulls;
   const lead = partial
-    ? `MEX read the newest ${count(read)} of ${whose} pull requests${bots > 0 ? " from people" : ""}, with their reviews and discussions${extra}${bots > 0 ? `, and skipped ${counted(bots, "opened by a bot", "opened by bots")}` : ""}.`
+    ? `MEX read the newest ${count(read)} of ${whose} ${many}${bots > 0 ? " from people" : ""}, with their reviews and discussions${extra}${bots > 0 ? `, and skipped ${counted(bots, "opened by a bot", "opened by bots")}` : ""}.`
     : pulls > 0
-      ? `MEX read ${whose} ${counted(read > 0 ? read : pulls, "pull request", "pull requests")}${people}, with ${(read > 0 ? read : pulls) === 1 ? "its" : "their"} reviews and discussions${extra}.`
+      ? `MEX read ${whose} ${counted(read > 0 ? read : pulls, one, many)}${people}, with ${(read > 0 ? read : pulls) === 1 ? "its" : "their"} reviews and discussions${extra}.`
       : bots > 0
-        ? `MEX read ${whose} history${extra}, and skipped ${counted(bots, "pull request", "pull requests")} opened by bots.`
+        ? `MEX read ${whose} history${extra}, and skipped ${counted(bots, one, many)} opened by bots.`
         : `MEX read ${whose} history${extra}.`;
   if (partial) return say(`${lead} ${CONTINUE_READ} Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.`);
   return say(`${lead} Deep analysis turns them into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`);
 }
 
-export function partialReadLine(read: number, found: number, _weekly = true): string | undefined {
+export function partialReadLine(read: number, found: number, _weekly = true, host?: string): string | undefined {
   if (read > 0 && read < found) {
-    return `Read ${counted(read, "pull request", "pull requests")}. ${CONTINUE_READ}`;
+    const one = host === "gitlab.com" ? "merge request" : "pull request";
+    const many = host === "gitlab.com" ? "merge requests" : "pull requests";
+    return `Read ${counted(read, one, many)}. ${CONTINUE_READ}`;
   }
   return undefined;
 }
@@ -375,11 +382,20 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       write("Deep analysis couldn't read the Git remote. Run `mex learn` to try again.");
       return;
     }
+    if (remote.ambiguous) {
+      if (options.explicit) write("Deep analysis found more than one GitHub or GitLab remote. Keep origin or a single review remote.");
+      return;
+    }
+    if (remote.unsupported) {
+      if (options.explicit) write(`Deep analysis: ${UNSUPPORTED_ORIGIN}`);
+      return;
+    }
     if (!remote.repo) {
       if (options.explicit) write("Deep analysis needs a GitHub or GitLab remote.");
       return;
     }
     const repo = remote.repo;
+    const remoteName = remote.name ?? "origin";
     if (!options.dryRun && !options.interactive) { write(`To approve learning from reviews and docs, run \`${LEARN_COMMAND}\` in a terminal.`); return; }
     // Test suites can disable the offer without changing what scripts are told.
     // An injected confirm or key reader is the test asking to see the offer.
@@ -407,8 +423,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     }
     // A preview without an installed runner uses Codex, which has measured learning runs.
     let agent: LearningPlan["agent"] = selected?.id === "claude-code" ? "claude-code" : "codex";
-    const head = await revision(root);
-    if (!head) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
+    const checkedOut = await checkoutRef(root);
+    const head = checkedOut?.head;
+    if (!checkedOut || !head) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
     // A live window can be stamped before setup finishes. A frozen window predates the process's real start.
     const until = Date.parse(window.until);
     if (until < performance.timeOrigin) {
@@ -536,7 +553,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
           await delay(0);
         } else screen(COUNTING_LINE);
       }
-      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true, budget: "unlimited" }, harvestDeps, cursor);
+      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true, budget: "unlimited", remoteName }, harvestDeps, cursor);
       if (!deferred) await endCounting();
       if (deferred) {
         harvest = deferredHarvest(scanned);
@@ -663,9 +680,10 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ...(closedIssues ? [counted(closedIssues, "closed issue", "closed issues")] : []),
     ];
     const found = foundPulls ?? pulls;
-    const weekly = options.weekly !== false;
+    const persistedWeeklyOff = weeklyRefreshPreference(reader, projectId) === "off";
+    const weekly = options.weekly !== false && !persistedWeeklyOff;
     const coverage = current.gaps.find(gap => gap.startsWith("Analyses ") || gap.startsWith("Some pull requests with comments from people were left out"));
-    const introduction = offerIntroduction(name, found, seenPulls, otherSources, { bots: botPulls, ...(coverage ? { coverage } : {}), ...readOptions });
+    const introduction = offerIntroduction(name, found, seenPulls, otherSources, { bots: botPulls, host: repo.host, ...(coverage ? { coverage } : {}), ...readOptions });
     const screenWrite = options.screenWrite ?? write;
     const rows = analysisRows(agents);
     const reprice = (id: LearningPlan["agent"]) => {
@@ -675,13 +693,30 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ({ estimate, gaps } = forecast());
     };
     const detailRows = (): ReadonlyArray<readonly [string, string]> => {
-      const caveat = partialReadLine(seenPulls, found, weekly);
+      const caveat = partialReadLine(seenPulls, found, weekly, repo.host);
+      const requestOne = repo.host === "gitlab.com" ? "merge request" : "pull request";
+      const requestMany = repo.host === "gitlab.com" ? "merge requests" : "pull requests";
       const reads = deferred ? "review history from the last 18 months, finishing the read first"
-        : caveat ?? `${(found ? [`${counted(found, "pull request", "pull requests")} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`;
+        : caveat ?? `${(found ? [`${counted(found, requestOne, requestMany)} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`;
+      const sourceSlug = access.source.slug;
+      const parent = snapshot?.parent === true || reviewRun?.progress.parent === true;
+      const sourceLabel = parent
+        ? `${access.source.host} ${sourceSlug}, immediate parent of fork ${repo.slug} on remote ${remoteName}`
+        : `${access.source.host} ${sourceSlug} on remote ${remoteName}`;
+      const revisionLabel = checkedOut.detached ? `detached ${head}` : `${checkedOut.branch} at ${head}`;
+      const cost = quoteCost(agent === "codex" ? "codex" : "claude-code", deferred, repo.host);
       return [
+        ["Checkout", root],
+        ["Revision", revisionLabel],
+        ["Source", sourceLabel],
+        ["History", `${window.since} to ${window.until}`],
         ["What it reads", reads],
         ...(deferred ? [] : [["What it found", censusPhrase(census)] as const]),
+        ["Limits", deferred ? "History covers the last 18 months. GitHub reviews are read after you start." : "History covers the last 18 months."],
+        ["Refresh", persistedWeeklyOff ? "Weekly refresh is off for this repository."
+          : weekly ? "Weekly refresh stays on after this run." : "This run does not schedule a weekly refresh."],
         ["Agent", `${agentName(agent)} · ${planCost(agent === "codex" ? "codex" : "claude")}`],
+        ["Cost", cost],
         ["Rules", "each is checked against the code, then goes live in your sessions · rules your agents keep ignoring are dropped · nothing is shared"],
         ["Stop it", "`mex cancel` at any time"],
       ];
@@ -690,18 +725,23 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       const lines: string[] = [];
       if (gitlabUnread) lines.push("GitLab merge requests aren't read in this version.");
       if (access.visibility === "private") lines.push("Review and doc excerpts from this private repo will be sent to your selected agent account. Start only if your organization allows it.");
+      lines.push(learningConfirm(repo.host, weekly));
       return lines;
     };
     let choice: AnalysisChoice;
     if (options.confirm) {
       const notices = noticeLines();
-      choice = analysisChoice(await options.confirm([introduction, ...notices], detailRows().map(([label, value]) => `${label}: ${value}`)));
+      const consent = detailRows().filter(([label]) => label === "Checkout" || label === "Revision" || label === "Source" || label === "Refresh")
+        .map(([label, value]) => `${label}: ${value}`);
+      choice = analysisChoice(await options.confirm([introduction, ...consent, ...notices], detailRows().map(([label, value]) => `${label}: ${value}`)));
     } else {
       const preferredId = selected?.id ?? preferred;
       const picked = await presentAnalysisOffer({
         rich: options.rich, write: screenWrite, introduction, notices: noticeLines, rows, comingSoon: COMING_SOON,
         focus: Math.max(0, rows.findIndex(row => row.id === preferredId)),
         details: index => { reprice(rows[index]!.id === "codex" ? "codex" : "claude-code"); return detailRows(); },
+        consent: () => detailRows().filter(([label]) => label === "Checkout" || label === "Revision" || label === "Source" || label === "Refresh"),
+        confirmNote: learningConfirm(repo.host, weekly),
         onFocus: index => { reprice(rows[index]!.id === "codex" ? "codex" : "claude-code"); },
         ...(options.block ? { block: options.block } : {}),
         ...(options.read ? { read: options.read } : {}),
@@ -715,19 +755,28 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       if (!status || !status.runner.ok) { decline("closed", projectId, write); return; }
       selected = status as RunnableAgent;
       reprice(status.id === "codex" ? "codex" : "claude-code");
-      saveAgent(status, projectId);
       choice = "start";
     }
     if (choice !== "start") {
       decline(choice, projectId, write);
       return;
     }
+    const againRemote = await readRemote(root);
+    const again = await checkoutRef(root);
+    if (!againRemote.ok || againRemote.ambiguous || againRemote.unsupported || againRemote.repo?.host !== repo.host || againRemote.repo.slug !== repo.slug
+      || (againRemote.name ?? "origin") !== remoteName || !again || again.head !== head
+      || !!again.detached !== !!checkedOut.detached || again.branch !== checkedOut.branch) {
+      write(`${STALE_LEARNING} Run \`${LEARN_COMMAND}\` to review a new quote.`);
+      return;
+    }
+    if (!options.confirm && selected) saveAgent(selected, projectId);
     const setup = options.modelSetup ?? "mixed";
     // The job reads, or tops up, the reviews itself as soon as it starts. A finished read still holds the
     // one-reader lock for the rest of setup, so give it up here, or the job waits behind the live view.
     if (deferred && reviewRun) pendingReview = { ...reviewRun.progress };
     reviewRun?.stop();
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
+      ...(checkedOut.branch ? { branch: checkedOut.branch } : { detached: true as const }), remoteName,
       setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: weekly,
       gaps, estimate, ceiling: "unlimited", harvest: current,
       ...(github ? { reviewRead: true } : {}),
@@ -772,6 +821,22 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
   } finally { writer.close(); }
 }
 
+/** Update only prepared.ceiling when it still holds the previously authorized finite limit. */
+function checkpointWithRaisedPreparedCeiling(checkpoint: string | null, previous: number, next: number): string | undefined {
+  if (checkpoint === null) return undefined;
+  let parsed: unknown;
+  try { parsed = JSON.parse(checkpoint); }
+  catch { return undefined; }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return undefined;
+  const prepared = (parsed as { prepared?: unknown }).prepared;
+  if (!prepared || typeof prepared !== "object" || Array.isArray(prepared)) return undefined;
+  if ((prepared as { ceiling?: unknown }).ceiling !== previous) return undefined;
+  return JSON.stringify({
+    ...(parsed as Record<string, unknown>),
+    prepared: { ...(prepared as Record<string, unknown>), ceiling: next },
+  });
+}
+
 async function raiseCeiling(root: string, project: string, write: Print,
   approve?: (lines: readonly string[], details: readonly string[]) => Promise<boolean>): Promise<void> {
   const reader = openRecordReadOnly();
@@ -803,8 +868,14 @@ async function raiseCeiling(root: string, project: string, write: Print,
   try {
     if (current.checkout(root)?.project_id !== project) throw new Error(`The checkout registration changed. Run \`${LEARN_COMMAND}\` to start it again.`);
     const params = JSON.stringify({ ...plan, ceiling });
-    const resumed = requestJob(current, job.id, "resume", { state: "waiting", params: job.params, reason: CEILING_WAIT }, params);
-    if (resumed.state !== "queued" || resumed.params !== params) throw new Error("The learning job changed. Review a new ceiling.");
+    const checkpoint = checkpointWithRaisedPreparedCeiling(job.checkpoint, plan.ceiling, ceiling);
+    const resumed = resumeApprovedJob(current, job.id, {
+      state: "waiting", params: job.params, reason: CEILING_WAIT, checkpoint: job.checkpoint,
+    }, params, checkpoint);
+    if (resumed.state !== "queued" || resumed.params !== params
+      || resumed.checkpoint !== (checkpoint ?? job.checkpoint)) {
+      throw new Error("The learning job changed. Review a new ceiling.");
+    }
     markPending(current);
     ensureBackground({ home: current.location.home });
     write("Ceiling approved. See `mex jobs` for progress.");

@@ -12,7 +12,7 @@ import {
 } from "node:fs";
 import { join, basename } from "node:path";
 import { tmpdir } from "node:os";
-import { findConfig, saveAiTools, ensureScaffoldIdentity, getScaffoldIdentity } from "../src/config.js";
+import { findConfig, ensureScaffoldIdentity, getScaffoldIdentity } from "../src/config.js";
 
 const UUID_V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -40,7 +40,9 @@ describe("findConfig", () => {
   it("throws when scaffold directory exists but looks incomplete", () => {
     mkdirSync(join(tmpDir, ".git"));
     mkdirSync(join(tmpDir, ".mex"));
-    expect(() => findConfig(tmpDir)).toThrow("Scaffold directory exists but looks incomplete");
+    expect(() => findConfig(tmpDir)).toThrow(
+      "Scaffold directory exists but looks incomplete. Restore .mex/ROUTER.md to check a 0.8 scaffold, or run mex upgrade to import it.",
+    );
   });
 
   it("throws when no .mex/ scaffold found at all", () => {
@@ -91,6 +93,26 @@ describe("findConfig", () => {
     writeFileSync(join(mexPath, "config.json"), JSON.stringify({ aiTools: ["opencode", "claude"] }));
     const config = findConfig(tmpDir);
     expect(config.aiTools).toEqual(["opencode", "claude"]);
+  });
+
+  it("drops unknown configured tool names and keeps the valid selection", () => {
+    mkdirSync(join(tmpDir, ".git"));
+    const mexPath = join(tmpDir, ".mex");
+    mkdirSync(mexPath);
+    writeFileSync(join(mexPath, "ROUTER.md"), "");
+    writeFileSync(join(mexPath, "config.json"), JSON.stringify({ aiTools: ["claude", "not-a-tool", 7, "codex"] }));
+    const config = findConfig(tmpDir);
+    expect(config.aiTools).toEqual(["claude", "codex"]);
+  });
+
+  it("treats an explicit empty aiTools list as no configured tools", () => {
+    mkdirSync(join(tmpDir, ".git"));
+    const mexPath = join(tmpDir, ".mex");
+    mkdirSync(mexPath);
+    writeFileSync(join(mexPath, "ROUTER.md"), "");
+    writeFileSync(join(mexPath, "config.json"), JSON.stringify({ aiTools: [] }));
+    const config = findConfig(tmpDir);
+    expect(config.aiTools).toEqual([]);
   });
 });
 
@@ -334,49 +356,44 @@ describe("scaffold identity", () => {
   });
 });
 
-describe("saveAiTools", () => {
-  it("creates config.json with aiTools", () => {
+describe("identity writes — atomic config publish", () => {
+  it("creates config.json when minting identity", () => {
     const mexPath = join(tmpDir, ".mex");
     mkdirSync(mexPath, { recursive: true });
-    saveAiTools(mexPath, ["opencode"]);
+    const id = ensureScaffoldIdentity(mexPath, tmpDir);
     const raw = JSON.parse(readFileSync(join(mexPath, "config.json"), "utf-8"));
-    expect(raw.aiTools).toEqual(["opencode"]);
+    expect(raw.scaffold_id).toBe(id.scaffold_id);
   });
 
-  it("preserves existing config keys when saving", () => {
+  it("preserves existing config keys and configured tools when minting", () => {
+    mkdirSync(join(tmpDir, ".git"));
     const mexPath = join(tmpDir, ".mex");
     mkdirSync(mexPath, { recursive: true });
-    writeFileSync(join(mexPath, "config.json"), JSON.stringify({ someOther: true }));
-    saveAiTools(mexPath, ["codex"]);
+    writeFileSync(join(mexPath, "ROUTER.md"), "");
+    writeFileSync(join(mexPath, "config.json"), JSON.stringify({ someOther: true, aiTools: ["codex"] }));
+    const id = getScaffoldIdentity(findConfig(tmpDir));
     const raw = JSON.parse(readFileSync(join(mexPath, "config.json"), "utf-8"));
+    expect(raw.scaffold_id).toBe(id.scaffold_id);
     expect(raw.aiTools).toEqual(["codex"]);
     expect(raw.someOther).toBe(true);
-  });
-
-  it("overwrites previous aiTools value", () => {
-    const mexPath = join(tmpDir, ".mex");
-    mkdirSync(mexPath, { recursive: true });
-    saveAiTools(mexPath, ["claude"]);
-    saveAiTools(mexPath, ["opencode", "codex"]);
-    const raw = JSON.parse(readFileSync(join(mexPath, "config.json"), "utf-8"));
-    expect(raw.aiTools).toEqual(["opencode", "codex"]);
+    expect(findConfig(tmpDir).aiTools).toEqual(["codex"]);
   });
 
   it("publishes atomically without following a config symlink", () => {
     const mexPath = join(tmpDir, ".mex");
     const outside = join(tmpDir, "outside.json");
     mkdirSync(mexPath, { recursive: true });
-    writeFileSync(outside, JSON.stringify({ outside: true }));
+    writeFileSync(outside, JSON.stringify({ outside: true, aiTools: ["claude"] }));
     symlinkSync(outside, join(mexPath, "config.json"), "file");
 
-    saveAiTools(mexPath, ["codex"]);
+    const id = ensureScaffoldIdentity(mexPath, tmpDir);
 
-    expect(readFileSync(outside, "utf8")).toBe(JSON.stringify({ outside: true }));
+    expect(readFileSync(outside, "utf8")).toBe(JSON.stringify({ outside: true, aiTools: ["claude"] }));
     expect(lstatSync(join(mexPath, "config.json")).isSymbolicLink()).toBe(false);
-    expect(JSON.parse(readFileSync(join(mexPath, "config.json"), "utf8"))).toEqual({
-      outside: true,
-      aiTools: ["codex"],
-    });
+    const raw = JSON.parse(readFileSync(join(mexPath, "config.json"), "utf8"));
+    expect(raw.outside).toBe(true);
+    expect(raw.aiTools).toEqual(["claude"]);
+    expect(raw.scaffold_id).toBe(id.scaffold_id);
     expect(readdirSync(mexPath).filter((name) => name.includes("mex-stage"))).toEqual([]);
   });
 });

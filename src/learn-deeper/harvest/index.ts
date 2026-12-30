@@ -204,18 +204,33 @@ function checkBudget(mode: HarvestPlan["mode"], budget: HarvestPlan["budget"], r
   }
 }
 
+/** A selected git remote name. Always the tracking HEAD, including names with slashes. */
+function remoteHeadRef(value: string | undefined): string | undefined {
+  if (value === undefined) return "refs/remotes/origin/HEAD";
+  if (!value || value.length > 255) return undefined;
+  if (/[\u0000-\u001f\u007f ~^:?*\[\\]|\.\.|@\{|^-|\/\/|^\/|\/$/u.test(value)) return undefined;
+  if (value.split("/").some(part => !part || part === "." || part === ".." || part.startsWith(".") || part.endsWith(".lock"))) {
+    return undefined;
+  }
+  return `refs/remotes/${value}/HEAD`;
+}
+
 /** Inventory is measured at the pinned tree and forge. The token quote is a forecast. */
 export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {}, cursor?: HarvestCursor): Promise<HarvestPlan> {
   if (!Number.isFinite(Date.parse(options.since)) || !Number.isFinite(Date.parse(options.until)) || Date.parse(options.since) > Date.parse(options.until)
     || repository(options.source.host, options.source.slug)?.slug !== options.source.slug
     || safeRaw(options.source.slug) !== options.source.slug
-    || options.defaultHead !== undefined && !oid.test(options.defaultHead)) throw new Error("Invalid learning harvest window or repository.");
+    || options.defaultHead !== undefined && !oid.test(options.defaultHead)
+    || options.remoteName !== undefined && remoteHeadRef(options.remoteName) === undefined) {
+    throw new Error("Invalid learning harvest window or repository.");
+  }
   const mode = options.mode === undefined ? "backfill" : options.mode;
   const budget = options.budget === undefined
     ? (mode === "weekly" ? DEFAULT_HARVEST_BUDGET : "unlimited") : options.budget;
   const requestBudget = options.requestBudget === undefined ? "unlimited" : options.requestBudget;
   checkBudget(mode, budget, requestBudget);
-  const normalized = { ...options, since: new Date(options.since).toISOString(), until: new Date(options.until).toISOString() };
+  const { remoteName, ...selected } = options;
+  const normalized = { ...selected, since: new Date(options.since).toISOString(), until: new Date(options.until).toISOString() };
   const prior = cursor?.[mode];
   const sameWindow = prior && matchesWindow(prior, normalized);
   const gaps = new Gaps(), client = clientFor(options, deps);
@@ -224,8 +239,13 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   else if (!client) gaps.messages.add(GITHUB_SOURCE_GAP);
   else if (requestBudget === 0) gaps.messages.add(FORGE_BUDGET_GAP);
   const tree = await openTree(options, deps);
-  const remote = !options.defaultHead && (await command(options.checkout, "git", ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
-  const defaultHead = options.defaultHead ?? (remote && oid.test(remote) ? remote : options.head);
+  // A supplied defaultHead is the approved local-history revision. Looking
+  // the selected remote HEAD up again would follow a later remote move under a pinned tree.
+  const supplied = options.defaultHead;
+  const tracking = remoteHeadRef(remoteName);
+  const remote = supplied === undefined && tracking
+    && (await command(options.checkout, "git", ["rev-parse", "--verify", `${tracking}^{commit}`], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
+  const defaultHead = supplied ?? (remote && oid.test(remote) ? remote : options.head);
   const sources: ForgeSource[] = [...(deps.reviewItems ? [] : ["merged", "closed"] as const), ...(options.issues ? ["issue"] as const : [])];
   const requests = client && requestBudget !== 0 ? sources.flatMap(source => bands(normalized).flatMap(window => {
     const boundary = sameWindow ? prior.boundary[source] : cursor?.sources[source]?.[mode === "weekly" ? "newest" : "oldest"];

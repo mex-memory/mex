@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createEntryFile, readEntryFile, replaceEntryFile } from "../files.js";
+import { createEntryFile, readEntryFile, readEntryRevision, replaceEntryFile } from "../files.js";
 import { realPath } from "../../record/project.js";
 
 vi.mock("node:fs", async importOriginal => {
@@ -34,6 +34,30 @@ describe("entry replacement", () => {
     expect(() => replaceEntryFile(directory, "mx_saved1", "Old claim.\n", "Replacement.\n")).toThrow(/publication unavailable/);
     expect(readEntryFile(join(directory, "mx_saved1.md"))).toBe("Old claim.\n");
     expect(readdirSync(directory)).toEqual(["mx_saved1.md"]);
+  });
+  it("treats a BOM change as a different revision", () => {
+    createEntryFile(directory, "mx_saved1", "Old claim.\n");
+    const opened = readFileSync(join(directory, "mx_saved1.md"));
+    const changed = Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), opened]);
+    writeFileSync(join(directory, "mx_saved1.md"), changed);
+    expect(() => replaceEntryFile(directory, "mx_saved1", "Old claim.\n", "Replacement.\n")).toThrow(/changed/);
+    expect(readFileSync(join(directory, "mx_saved1.md")).equals(changed)).toBe(true);
+    const revision = readEntryRevision(join(directory, "mx_saved1.md"))!.revision;
+    expect(() => replaceEntryFile(directory, "mx_saved1", "Old claim.\n", "Replacement.\n", revision)).not.toThrow();
+    expect(readEntryFile(join(directory, "mx_saved1.md"))).toBe("Replacement.\n");
+  });
+  it("creates exact BOM bytes and refuses to replace an existing file", () => {
+    const content = "Old claim.\n";
+    createEntryFile(directory, "mx_saved1", `\uFEFF${content}`);
+    const written = readFileSync(join(directory, "mx_saved1.md"));
+    expect(written.equals(Buffer.concat([Buffer.from([0xef, 0xbb, 0xbf]), Buffer.from(content)]))).toBe(true);
+    expect(readEntryFile(join(directory, "mx_saved1.md"))).toBe(content);
+    const revision = readEntryRevision(join(directory, "mx_saved1.md"))!.revision;
+    createEntryFile(directory, "mx_saved2", content);
+    expect(revision).not.toBe(readEntryRevision(join(directory, "mx_saved2.md"))!.revision);
+    expect(() => createEntryFile(directory, "mx_saved1", "Replacement.\n")).toThrow();
+    expect(readFileSync(join(directory, "mx_saved1.md")).equals(written)).toBe(true);
+    expect(readEntryRevision(join(directory, "mx_saved1.md"))!.revision).toBe(revision);
   });
 });
 afterEach(() => { vi.clearAllMocks(); rmSync(root, { recursive: true, force: true }); });

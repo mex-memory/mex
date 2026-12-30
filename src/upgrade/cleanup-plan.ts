@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { runGit } from "../git-run.js";
 import { planManagedBlockEdit } from "../managed-block.js";
+import { MEX_ANCHOR_END, MEX_ANCHOR_START, MEX_INSTRUCTIONS_END, MEX_INSTRUCTIONS_START } from "../tool-config.js";
 import { parseDocument } from "../wiki/markdown/parse.js";
 import { readText } from "./safe-files.js";
 import type { LegacySnapshot } from "./legacy-reader.js";
@@ -56,8 +57,8 @@ export function stockObsoleteDocument(path: string, text: string): boolean {
   return allowed.includes(hash);
 }
 
-const SKILLS = { start: "<!-- mex-agent:skills:start -->", end: "<!-- mex-agent:skills:end -->" };
-const ANCHOR = { start: "<!-- mex-anchor:start -->", end: "<!-- mex-anchor:end -->" };
+const SKILLS = { start: MEX_INSTRUCTIONS_START, end: MEX_INSTRUCTIONS_END };
+const ANCHOR = { start: MEX_ANCHOR_START, end: MEX_ANCHOR_END };
 
 function instructions(markers: typeof SKILLS, eol: string): string {
   return [markers.start, "## MEX project knowledge",

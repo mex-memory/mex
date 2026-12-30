@@ -1,8 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { DriftIssue } from "../../types.js";
-import { MEX_ANCHOR_END, MEX_ANCHOR_START, MEX_SETUP_NOTICE_END, MEX_SETUP_NOTICE_START, isToolConfigCopy } from "../../tool-config.js";
-import { MEX_INSTRUCTIONS_END, MEX_INSTRUCTIONS_START } from "../../agent-skills/instructions.js";
+import { MEX_ANCHOR_END, MEX_ANCHOR_START, MEX_INSTRUCTIONS_END, MEX_INSTRUCTIONS_START, MEX_SETUP_NOTICE_END, MEX_SETUP_NOTICE_START, isToolConfigCopy } from "../../tool-config.js";
 
 /**
  * Files that setup may copy with identical content from `.tool-configs/`.

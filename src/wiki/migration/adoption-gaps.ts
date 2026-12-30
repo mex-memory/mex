@@ -3,8 +3,8 @@
  *
  * Migration runs during setup and then never again on its own. A pattern an
  * agent adds after setup, or a context file population wrote without a type,
- * therefore stays outside the Wiki — out of `wiki query`, `wiki for-code` and
- * the Hub's Context view, groundings included — and nothing said so. This is
+ * therefore stays outside the Wiki: the source file remains readable, but it
+ * is not a Wiki entity, groundings included, and nothing said so. This is
  * the one place that answers "which knowledge files are not entities", so
  * `wiki validate` and `mex check` cannot disagree about it.
  *
@@ -58,7 +58,7 @@ export function findAdoptionGaps(inventory: ScaffoldInventory): AdoptionGap[] {
         file: file.path,
         kind: "not-adopted",
         message:
-          `${file.path} is not in the Wiki: \`mex wiki migrate\` would adopt it as ` +
+          `${file.path} has no Wiki entry. Legacy classification found ` +
           `${classification.candidates.length} entit${classification.candidates.length === 1 ? "y" : "ies"} ` +
           `(${types.join(", ")}).`,
       });
@@ -74,7 +74,7 @@ export function findAdoptionGaps(inventory: ScaffoldInventory): AdoptionGap[] {
         kind: "untyped",
         message:
           `${file.path} is not in the Wiki: no rule names this context file and its frontmatter declares no \`type\`, ` +
-          "so its content and groundings are unreachable through Wiki search, `wiki for-code` and the Hub.",
+          "so its content and groundings stay in the source file and are not Wiki entities.",
       });
     }
   }

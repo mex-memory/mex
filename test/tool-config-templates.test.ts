@@ -4,11 +4,22 @@ import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { checkToolConfigSync } from "../src/drift/checkers/tool-config-sync.js";
 import { extractFrontmatter, extractGroundings, findMexAnchors } from "../src/markdown.js";
-import {
-  MEX_INSTRUCTIONS_END,
-  MEX_INSTRUCTIONS_START,
-  renderManagedInstructionBlock,
-} from "../src/agent-skills/instructions.js";
+import { MEX_INSTRUCTIONS_END, MEX_INSTRUCTIONS_START } from "../src/tool-config.js";
+
+/** Exact historical managed blocks still shipped in this checkout's instruction files. */
+const CLAUDE_MANAGED_BLOCK = [
+  "<!-- mex-agent:skills:start -->",
+  "## MEX agent skills",
+  "- At the start of every session, read `.mex/AGENTS.md` and `.mex/ROUTER.md` before project work; follow `ROUTER.md` to load only the relevant context.",
+  "- For a project-knowledge question, run `mex wiki query \"<question>\" --limit 5 --json` before broad file discovery. Inspect matched terms and cached per-grounding health; a partial match is a lead and changed means re-check. If the index is unavailable, follow `ROUTER.md` or use `mex graph scope \"<task>\"`; ordinary reads never rebuild or refresh indexes.",
+  "- When MEX context materially helps your work, mention MEX and the relevant finding naturally in your explanation. Tie the mention to what it helped you understand, decide, or verify. Avoid fixed phrases, standalone acknowledgements, repeated mentions, or narrating routine context loading. This replaces older MEX instructions requiring a fixed acknowledgement or context-loading narration.",
+  "- Do not claim an author, date, or historical event unless the retrieved data actually provides it.",
+  "- After a MEX write, say exactly what changed and its sharing boundary: a local draft is checkout-only and nothing is shared; a canonical artifact is written to the working tree and requires commit/push to share.",
+  "- Use `/mex-statechart` when asked to explain behavior with a state diagram. Generate in scratch space; show native Mermaid or readable terminal output. Hub viewing is optional; saving requires its explicit review.",
+  "- Skill activation is not approval for canonical actions.",
+  "<!-- mex-agent:skills:end -->",
+].join("\n");
+const CODEX_MANAGED_BLOCK = CLAUDE_MANAGED_BLOCK.replace("`/mex-statechart`", "`$mex-statechart`");
 
 const roots: string[] = [];
 const unsupportedEmbedded = [".cursorrules", ".windsurfrules", "copilot-instructions.md"];
@@ -90,7 +101,7 @@ describe("shipped code-graph agent guidance", () => {
     }
 
     const claude = readText("templates/.tool-configs/CLAUDE.md");
-    expect(claude).toContain(renderManagedInstructionBlock("claude"));
+    expect(claude).toContain(CLAUDE_MANAGED_BLOCK);
     expect(claude).toContain("/mex-statechart");
     expect(claude).not.toContain("$mex-statechart");
     expect(claude).not.toContain(supersededBlanketApprovalGuidance);
@@ -103,7 +114,7 @@ describe("shipped code-graph agent guidance", () => {
     expect(new Set(maintainedUnsupported).size).toBe(1);
     expect(maintainedUnsupported[0]).toContain("mex impact <symbol|file>");
     expect(readText(".mex/.tool-configs/CLAUDE.md"))
-      .toContain(renderManagedInstructionBlock("claude"));
+      .toContain(CLAUDE_MANAGED_BLOCK);
     const agents = readText("templates/AGENTS.md");
     expect(agents).toContain("mex graph query <who-calls|what-calls|where-defined> <symbol>");
     expect(agents).toContain(MEX_INSTRUCTIONS_START);
@@ -140,9 +151,9 @@ describe("shipped code-graph agent guidance", () => {
       "",
     ].join("\n");
     expect(readText("CLAUDE.md"))
-      .toBe(`${buildNote}${renderManagedInstructionBlock("claude")}\n`);
+      .toBe(`${buildNote}${CLAUDE_MANAGED_BLOCK}\n`);
     expect(readText("AGENTS.md"))
-      .toBe(`${buildNote}${renderManagedInstructionBlock("codex")}\n`);
+      .toBe(`${buildNote}${CODEX_MANAGED_BLOCK}\n`);
     expect(readText(".mex/AGENTS.md"))
       .toMatch(/^---\n[\s\S]*?\n---\n\n/u);
     const body = readText(".mex/AGENTS.md").replace(/^---\n[\s\S]*?\n---\n\n/u, "");
@@ -152,8 +163,8 @@ describe("shipped code-graph agent guidance", () => {
   it("passes tool-config-sync after installation", () => {
     const root = mkdtempSync(join(tmpdir(), "mex-tool-configs-"));
     roots.push(root);
-    writeFileSync(join(root, "CLAUDE.md"), `${renderManagedInstructionBlock("claude")}\n`);
-    writeFileSync(join(root, "AGENTS.md"), `${renderManagedInstructionBlock("codex")}\n`);
+    writeFileSync(join(root, "CLAUDE.md"), `${CLAUDE_MANAGED_BLOCK}\n`);
+    writeFileSync(join(root, "AGENTS.md"), `${CODEX_MANAGED_BLOCK}\n`);
     const content = readText("templates/.tool-configs/.cursorrules");
     for (const path of [".cursorrules", ".windsurfrules", ".github/copilot-instructions.md"]) {
       const destination = join(root, path);

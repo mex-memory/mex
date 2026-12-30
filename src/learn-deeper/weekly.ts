@@ -12,6 +12,7 @@ import { ForgeClient, object, SourceError } from "./forge.js";
 import { PinnedTree } from "./git.js";
 import { hosts } from "./hosts.js";
 import { Plan, reviewWindow, type LearningPlan } from "./plan.js";
+import { selectReviewAccess } from "./review-read.js";
 import { versionPinned } from "./practice.js";
 import type { WeeklySchedule } from "./weekly-schedule.js";
 
@@ -52,19 +53,23 @@ export async function weeklySources(client: ForgeClient, schedule: WeeklySchedul
 
 export async function planWeekly(client: ForgeClient, schedule: WeeklySchedule, tree: PinnedTree, now: number,
   cursor: HarvestCursor | undefined, issues: boolean): Promise<LearningPlan> {
-  const access = await hosts[schedule.origin.host].access(client);
+  // Fork/parent choice uses the same 18-month window as the original approval.
+  // Harvest stays incremental; later batches must reuse this frozen selection window.
+  const selection = reviewWindow(new Date(now));
+  const access = schedule.origin.host === "github.com"
+    ? await selectReviewAccess(client, selection)
+    : await hosts[schedule.origin.host].access(client);
   if (!isDeepStrictEqual(access.source, schedule.source) || access.visibility !== schedule.visibility) {
     throw new RefreshDeferred("Source access changed. Run mex learn before weekly learning continues.");
   }
-  const bounds = reviewWindow(new Date(now));
   const start = Math.min(Date.parse(schedule.since), Date.parse(cursor?.weekly?.window.since ?? schedule.since), now - 1);
-  const window = { since: new Date(Math.max(Date.parse(bounds.since), start)).toISOString(), until: bounds.until };
+  const window = { since: new Date(Math.max(Date.parse(selection.since), start)).toISOString(), until: selection.until };
   const deps = { client: harvestClient(client, schedule.source), tree };
   // Weekly work uses automatic admission per call. It needs an inventory, not a second walk to quote the price.
   const harvest = await planHarvest({ checkout: schedule.checkout, head: tree.head, defaultHead: tree.head, source: schedule.source,
     agent: schedule.agent, ...window, mode: "weekly", issues, recentDecisions: true }, deps, cursor);
   return Plan.parse({ checkout: schedule.checkout, origin: schedule.origin, source: schedule.source, visibility: schedule.visibility,
-    agent: schedule.agent, setup: schedule.setup, preferred: schedule.preferred, head: tree.head, ...window,
+    agent: schedule.agent, setup: schedule.setup, preferred: schedule.preferred, head: tree.head, ...window, selection,
     pulls: [], docs: [], gaps: harvest.gaps.slice(0, 12), estimate: Math.max(1, harvest.estimate), ceiling: Math.max(1, harvest.ceiling), harvest });
 }
 

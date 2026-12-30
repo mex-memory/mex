@@ -59,7 +59,7 @@ export const DEFAULT_SCAFFOLD_PATTERNS = [
 ] as const;
 
 /** A `<!-- mex:entity -->` block that declares code links, which the frontmatter readers do not see. */
-const ENTITY_BLOCK_GROUNDING = /<!--\s*mex:entity[^]*?grounds_to/;
+const ENTITY_BLOCK_GROUNDING = /<!--\s*mex:entity\b[^]*?grounds_to/;
 
 export interface RunDriftCheckOpts {
   verbose?: boolean;

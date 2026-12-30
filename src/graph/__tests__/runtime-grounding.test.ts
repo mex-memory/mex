@@ -1,10 +1,11 @@
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 import { expect, it } from "vitest";
 import { createFingerprint, serializeFingerprint } from "../fingerprint.js";
-import { refreshGroundingBaselines, type GroundingRuntime } from "../runtime.js";
+import { previewGroundingBaseline, refreshGroundingBaselines, type GroundingRuntime } from "../runtime.js";
 import { wikiGroundingDocumentReader } from "../../wiki/grounding/document-reader.js";
 it("retains exact bounded failure details for authored entries and links", () => {
   const root = mkdtempSync(join(tmpdir(), "grounding-detail-"));
@@ -176,3 +177,152 @@ it("treats a block grounding already in the committed file as drift", () => {
   try { expect(kinds(capture(f, runtimeWith([])))).toEqual({ [N.was_there!]: "drift", [N.added_now!]: "new" }); }
   finally { rmSync(f.root, { recursive: true, force: true }); }
 });
+
+const hashBody = (source: string) => createHash("sha256").update(source.replace(/\s+/g, " ").trim()).digest("hex");
+
+function liveRuntime(root: string, nodeId: string, body: string, fingerprint = createFingerprint(["current", "body", "tokens", "here", "now"])): GroundingRuntime {
+  mkdirSync(join(root, "src"), { recursive: true });
+  writeFileSync(join(root, "src", "live.ts"), `${body}\n`);
+  const bodyHash = hashBody(body);
+  return {
+    graph: { getNode: (id: string) => id === nodeId ? { id, bodyHash, filePath: "src/live.ts", startLine: 1, endLine: 1 } : null },
+    reconciler: {
+      getFingerprint: (id: string) => id === nodeId ? fingerprint : null,
+      getGroundedSource: () => null,
+    },
+    fingerprints: {
+      getBaseline: () => null,
+      getGroundedSource: () => null,
+      saveGroundedSource: () => {},
+    },
+  } as unknown as GroundingRuntime;
+}
+
+it("does not automatically capture or rewrite file-level Wiki entity metadata", () => {
+  const body = "function cors() { return 1; }";
+  const fingerprint = createFingerprint(["current", "body", "tokens", "here", "now"]);
+  const serialized = serializeFingerprint(fingerprint);
+  const content = `---\nmex:\n  id: e1\n  type: pattern\n  status: promoted\n  revision: 1\n  title: CORS\n  grounds_to:\n    - node: function:cors\n      fingerprint: ${serialized}\n---\n\n# CORS\n`;
+  const f = fixture(content);
+  try {
+    const before = readFileSync(f.file, "utf-8");
+    const result = capture(f, liveRuntime(f.root, "function:cors", body, fingerprint));
+    expect(readFileSync(f.file, "utf-8")).toBe(before);
+    expect(result.captured).toBe(0);
+    expect(extractHasBodyHash(before)).toBe(false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+it("still captures ordinary non-entity groundings beside Wiki entities", () => {
+  const body = "function legacy() { return 1; }";
+  const fingerprint = createFingerprint(["current", "body", "tokens", "here", "now"]);
+  const serialized = serializeFingerprint(fingerprint);
+  const content = `---\ngrounds_to:\n  - node: function:legacy\n    fingerprint: ${serialized}\n---\n\n# Doc\n\n` +
+    block("mx_01AAAAAAAAAAAAAAAAAAAAAAAA", "function:entity");
+  const f = fixture(content);
+  try {
+    const result = capture(f, liveRuntime(f.root, "function:legacy", body, fingerprint));
+    expect(result.captured).toBe(1);
+    expect(readFileSync(f.file, "utf-8")).toContain(`bodyHash: ${hashBody(body)}`);
+    expect(readFileSync(f.file, "utf-8")).toContain("function:entity");
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+it("verifies a node-only file-level Wiki entity grounding in memory without rewriting it", () => {
+  const body = "function cors() { return 1; }";
+  const fingerprint = createFingerprint(["current", "body", "tokens", "here", "now"]);
+  const content = `---\nmex:\n  id: e1\n  type: pattern\n  status: promoted\n  revision: 1\n  title: CORS\n  grounds_to:\n    - node: function:cors\n---\n\n# CORS\n`;
+  const f = fixture(content);
+  try {
+    const before = readFileSync(f.file, "utf-8");
+    const result = capture(f, liveRuntime(f.root, "function:cors", body, fingerprint));
+    expect(readFileSync(f.file, "utf-8")).toBe(before);
+    expect(result.captured).toBe(0);
+    expect(result.failures ?? []).toEqual([]);
+    expect(extractHasBodyHash(before)).toBe(false);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+it("reports a missing node-only file-level Wiki entity grounding instead of dropping the store", () => {
+  const content = `---\nmex:\n  id: e1\n  type: pattern\n  status: promoted\n  revision: 1\n  title: CORS\n  grounds_to:\n    - node: function:missing\n    - node: function:also-missing\n      fingerprint: ${fp("a")}\n---\n\n# CORS\n`;
+  const f = fixture(content);
+  try {
+    const before = readFileSync(f.file, "utf-8");
+    const result = capture(f, runtimeWith([]));
+    expect(readFileSync(f.file, "utf-8")).toBe(before);
+    expect(result.failures!.map((failure) => failure.node).sort()).toEqual(["function:also-missing", "function:missing"]);
+    expect(result.failures!.every((failure) => failure.entity === "e1")).toBe(true);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+it("still captures an ordinary node-only grounding when a Wiki reader is present", () => {
+  const body = "function legacy() { return 1; }";
+  const fingerprint = createFingerprint(["current", "body", "tokens", "here", "now"]);
+  const content = `---\ngrounds_to:\n  - node: function:legacy\n---\n\n# Doc\n`;
+  const f = fixture(content);
+  try {
+    const result = capture(f, liveRuntime(f.root, "function:legacy", body, fingerprint));
+    expect(result.captured).toBe(1);
+    expect(readFileSync(f.file, "utf-8")).toContain("fingerprint:");
+    expect(readFileSync(f.file, "utf-8")).toContain(`bodyHash: ${hashBody(body)}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+it("verifies a node-only block entity grounding without rewriting its metadata", () => {
+  const body = "function entity() { return 1; }";
+  const fingerprint = createFingerprint(["current", "body", "tokens", "here", "now"]);
+  const content = "# Doc\n\n" + `<!-- mex:entity
+id: mx_01AAAAAAAAAAAAAAAAAAAAAAAA
+type: fact
+status: promoted
+revision: 1
+grounds_to:
+  - node: function:entity
+-->
+## Title
+
+Prose.
+`;
+  const f = fixture(content);
+  try {
+    const before = readFileSync(f.file, "utf-8");
+    const result = capture(f, liveRuntime(f.root, "function:entity", body, fingerprint));
+    expect(readFileSync(f.file, "utf-8")).toBe(before);
+    expect(result.failures ?? []).toEqual([]);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+it("still renews a file-level Wiki entity grounding after explicit acceptance", () => {
+  const oldBody = "function cors() { return 1; }";
+  const newBody = "function cors() { return 2; }";
+  const fingerprint = createFingerprint(["current", "body", "tokens", "here", "now"]);
+  const serialized = serializeFingerprint(fingerprint);
+  const content = `---\nmex:\n  id: e1\n  type: pattern\n  status: promoted\n  revision: 1\n  title: CORS\n  grounds_to:\n    - node: function:cors\n      fingerprint: ${serialized}\n      bodyHash: ${hashBody(oldBody)}\n---\n\n# CORS\n`;
+  const f = fixture(content);
+  try {
+    const runtime = liveRuntime(f.root, "function:cors", newBody, fingerprint);
+    runtime.fingerprints.getGroundedSource = () => ({
+      scaffoldFile: ".mex/test.md", nodeId: "function:cors", source: oldBody,
+      bodyHash: hashBody(oldBody), fingerprint: serialized,
+    });
+    const review = previewGroundingBaseline(
+      { projectRoot: f.root, scaffoldRoot: f.scaffold, aiTools: [] },
+      ".mex/test.md",
+      "function:cors",
+      runtime,
+    );
+    expect(review).not.toBeNull();
+    const accepted = refreshGroundingBaselines(
+      { projectRoot: f.root, scaffoldRoot: f.scaffold, aiTools: [] },
+      [f.file],
+      runtime,
+      { acceptedGroundings: [review!.acceptance], documentReader: wikiGroundingDocumentReader },
+    );
+    expect(accepted.captured).toBe(1);
+    expect(readFileSync(f.file, "utf-8")).toContain(`bodyHash: ${hashBody(newBody)}`);
+  } finally { rmSync(f.root, { recursive: true, force: true }); }
+});
+
+function extractHasBodyHash(content: string): boolean {
+  return /bodyHash:/.test(content);
+}

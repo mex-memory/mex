@@ -26,10 +26,12 @@ import { pointer, record, RepoFiles, strings } from "../recipes/source.js";
 import type { CodeFactsFile } from "./job.js";
 import { answeredHandEdits } from "../questions/answers.js";
 import { followUpProposals } from "./follow.js";
-import { attributeGenerated, attributeMatcher, generatedMarker, generatorTool, historyGenerators } from "./mine.js";
+import { attributeGenerated, attributeMatcher, declaredGenerated, generatedMarker, generatorTool } from "./mine.js";
+import { cachedGenerated, newerEntriesProducer } from "./freshness.js";
+import { openRecordReadOnly } from "../../record/index.js";
 
 export const FACT_LIMITS = Object.freeze({
-  /** Below either, statistical facts (layer rules, generated files known only from history) are skipped. */
+  /** Below either, statistical facts (layer rules) are skipped. */
   commits: 50,
   sourceFiles: 30,
   /** Entries per fact type, after grouping. */
@@ -46,6 +48,11 @@ const TYPE_KINDS: Readonly<Record<FactType, readonly string[]>> = { generated: [
 const TYPE_NAMES: Readonly<Record<FactType, string>> = { generated: "generated", layer: "layer", ci: "CI", env: "env/owners" };
 
 const MAX_TRACKED = 50_000;
+/** Test-only: a lower tracked-file cap, so a fixture can prove a partial listing. */
+function maxTracked(): number {
+  const value = Number(process.env.MEX_TEST_MAX_TRACKED);
+  return process.env.MEX_TEST_MAX_TRACKED !== undefined && Number.isInteger(value) && value > 0 ? value : MAX_TRACKED;
+}
 const HEAD_BYTES = 1024;
 const TEXT_BYTES = 256 << 10;
 const SOURCE = /\.(?:[cm]?[jt]sx?|py|rs|cs|go|java|kts?|scala|rb|php|swift|c|cc|cpp|cxx|h|hh|hpp|m|mm|exs?|erl|hs|ml|fs|dart|lua|r|jl|clj|vue|svelte|zig|sol)$/iu;
@@ -55,7 +62,7 @@ export interface CodeFactEntriesInput {
   projectId: string;
   location: RecordLocation;
   facts: CodeFactsFile;
-  /** The commits the job read, newest first; history-only generated files need them. */
+  /** The commits the job read, newest first. Kept for callers; generated files no longer use them. */
   commits?: ReadonlyArray<{ files: string[] }>;
 }
 export interface CodeFactEntriesOptions {
@@ -81,8 +88,8 @@ interface Draft {
   /** Pattern checks by index: a marker must occur, a banned import must not. */
   counts?: Array<{ index: number; want: "some" | "one" | "none" }>;
 }
-interface TypeDrafts { drafts: Draft[]; skipped: Map<string, number>; capped: boolean; }
-const emptyType = (): TypeDrafts => ({ drafts: [], skipped: new Map(), capped: false });
+interface TypeDrafts { drafts: Draft[]; skipped: Map<string, number>; capped: boolean; partial: boolean; }
+const emptyType = (): TypeDrafts => ({ drafts: [], skipped: new Map(), capped: false, partial: false });
 const skip = (type: TypeDrafts, reason: string) => type.skipped.set(reason, (type.skipped.get(reason) ?? 0) + 1);
 
 const code = (text: string) => `\`${text}\``;
@@ -121,21 +128,36 @@ function readText(root: string, path: string, limit = TEXT_BYTES): string | unde
   } catch { return undefined; }
   finally { if (fd !== undefined) closeSync(fd); }
 }
-function readHead(root: string, path: string): string {
+function readHead(root: string, path: string): string | undefined {
   let fd: number | undefined;
   try {
-    fd = openSync(join(root, ...path.split("/")), "r");
+    const full = join(root, ...path.split("/"));
+    const stat = lstatSync(full);
+    if (!stat.isFile() || stat.isSymbolicLink()) return undefined;
+    fd = openSync(full, "r");
     const buffer = Buffer.alloc(HEAD_BYTES);
     return buffer.subarray(0, readSync(fd, buffer, 0, HEAD_BYTES, 0)).toString("utf8");
-  } catch { return ""; }
+  } catch { return undefined; }
   finally { if (fd !== undefined) closeSync(fd); }
 }
 const lines = (text: string) => text.replace(/\r\n/gu, "\n").split("\n");
+
+/** True when a newer entries producer already owns this project. */
+function newerProducerOwns(location: RecordLocation, projectId: string): boolean {
+  let reader: ReturnType<typeof openRecordReadOnly>;
+  try { reader = openRecordReadOnly({ home: location.home }); }
+  catch { return false; }
+  if (!reader) return false;
+  try { return newerEntriesProducer(reader, projectId); }
+  finally { reader.close(); }
+}
 
 /** Turn the job's facts into proposals and save them through the gate, one fact type at a time. */
 export async function proposeCodeFacts(input: CodeFactEntriesInput, options: CodeFactEntriesOptions = {}): Promise<CodeFactEntriesResult> {
   const { facts, checkout, projectId, location } = input;
   if (facts.skipped) return { summary: "", complete: true, results: {} };
+  // A newer producer owns the project: do not propose or sweep its entries.
+  if (newerProducerOwns(location, projectId)) return { summary: "entries: left for a newer version", complete: true, results: {} };
   const [{ nativeBinary, registerLiterals }, { propose, summarizeResults }, { readFactFile }] = await Promise.all([
     import("../../knowledge/check.js"), import("../../knowledge/gate.js"), import("../facts.js"),
   ]);
@@ -144,31 +166,57 @@ export async function proposeCodeFacts(input: CodeFactEntriesInput, options: Cod
   }
   options.progress?.("turning code facts into entries");
   let tracked: string[];
-  try { tracked = git(checkout, ["ls-files", "-z"]).split("\0").filter(path => path && !isTestDataPath(path)).slice(0, MAX_TRACKED); }
-  catch { return { summary: "entries: none saved (git ls-files failed)", complete: false, results: {} }; }
-  const generated = new Set(facts.generated.map(item => item.path));
+  let trackedPartial = false;
+  try {
+    const listed = git(checkout, ["ls-files", "-z"]).split("\0").filter(path => path && !isTestDataPath(path));
+    trackedPartial = listed.length > maxTracked();
+    tracked = listed.slice(0, maxTracked());
+  } catch { return { summary: "entries: none saved (git ls-files failed)", complete: false, results: {} }; }
+  const generatedRows = cachedGenerated(facts);
+  const generatedList = generatedRows ?? [];
+  const generated = new Set(generatedList.filter(item => declaredGenerated(item.signal)).map(item => item.path));
   const sourceFiles = tracked.filter(path => SOURCE.test(path) && !generated.has(path)).length;
   const small = facts.commits_read < FACT_LIMITS.commits || sourceFiles < FACT_LIMITS.sourceFiles;
   const recipes = readFactFile<RecipesFile>(location, projectId, "recipes.json");
   const notes: string[] = [];
   if (small) notes.push(`small repo: ${plural(facts.commits_read, "commit")}, ${plural(sourceFiles, "source file")}; mined facts skipped`);
 
+  // A prefix of the tracked list is not membership: two marked files can look like a
+  // whole folder, and CODEOWNERS/env scopes read the same prefix. Skip those drafts.
+  // The draft cap is different: the full list is in hand, so bounded proposals stay.
   const types: Record<FactType, TypeDrafts> = {
-    generated: generatedDrafts(checkout, tracked, facts, input.commits, small, answeredHandEdits(location, projectId)),
+    generated: trackedPartial ? emptyType() : generatedDrafts(checkout, tracked, { ...facts, generated: generatedList as CodeFactsFile["generated"] }, answeredHandEdits(location, projectId)),
     layer: small ? emptyType() : layerDrafts(facts, recipes),
     ci: ciDrafts(checkout, recipes),
-    env: envDrafts(checkout, tracked, recipes),
+    env: trackedPartial ? emptyType() : envDrafts(checkout, tracked, recipes),
   };
   const complete: Record<FactType, boolean> = { generated: true, layer: true, ci: true, env: true };
+  // A truncated tracked listing cannot prove an unseen file stopped matching, so nothing is swept.
+  if (trackedPartial) {
+    complete.generated = complete.layer = complete.ci = complete.env = false;
+    notes.push("tracked file list incomplete");
+  }
   // Layer rules need the file index's imports; without them there is nothing to judge a sweep by.
-  if (!small && facts.layers_skipped) complete.layer = false;
+  if (!small && (facts.layers_skipped || !Array.isArray(facts.layer_rules))) complete.layer = false;
   // Package names and setup recipes come from recipes.json; until `mex` writes it, keep what exists.
   if (!recipes) {
     complete.layer = complete.ci = complete.env = false;
     notes.push("no recipes.json yet");
+  } else if (recipes.partial) {
+    complete.layer = complete.ci = complete.env = false;
+    notes.push("recipes.json is partial");
   }
   // The generated list is capped in the facts file; a full list can't prove an entry's file stopped being generated.
-  if (facts.generated.length >= 5000) complete.generated = false;
+  if (generatedList.length >= 5000) complete.generated = false;
+  // A missing or malformed generated list is not a complete observation, so the sweep stays off.
+  if (!generatedRows) complete.generated = false;
+  // Old caches may still carry history-only generated hints; they are ignored, and the list is not a complete observation.
+  if (generatedList.some(item => item.signal === "history")) complete.generated = false;
+  // Unreadable headers or .gitattributes are not proof those generated files are gone.
+  if (facts.generated_partial) {
+    complete.generated = false;
+    notes.push("generated sources incomplete");
+  }
 
   // Pattern checks need the file index to count their literal, in this run: register the
   // literals, refresh the index (only the counts are redone when just the literals changed),
@@ -186,6 +234,9 @@ export async function proposeCodeFacts(input: CodeFactEntriesInput, options: Cod
         if (!draft.counts?.length) { kept.push(draft); continue; }
         if (!counted) { complete[type] = false; continue; }
         const reason = applyCounts(draft, counted);
+        // A missing count, incomplete index coverage, or a zero that contradicts a
+        // marker we just read is not proof the fact is gone: keep the sweep off.
+        if (reason === "pattern not counted" || reason === "pattern reading incomplete") { complete[type] = false; continue; }
         if (reason) skip(types[type], reason);
         else kept.push(draft);
       }
@@ -198,11 +249,18 @@ export async function proposeCodeFacts(input: CodeFactEntriesInput, options: Cod
   const results: Partial<Record<FactType, GateResult[]>> = {};
   const parts: string[] = [];
   for (const type of FACT_TYPES) {
-    const { drafts, skipped, capped } = types[type];
+    const { drafts, skipped, capped, partial } = types[type];
+    if (capped || partial) complete[type] = false;
+    if (partial && type === "generated" && !notes.includes("generated sources incomplete")) notes.push("generated sources incomplete");
+    if (partial && type === "env" && !notes.includes("declared sources incomplete")) notes.push("declared sources incomplete");
     const sweep = complete[type] ? { producer: "code-facts" as const, includes: (entry: { mex: { kind: string } }) => TYPE_KINDS[type].includes(entry.mex.kind) } : undefined;
     if (drafts.length || sweep) {
       results[type] = await propose(drafts.map(draft => draft.proposal), {
-        projectPath: checkout, home: location.home, env: options.env, now: options.now, validate: options.validate,
+        projectPath: checkout, home: location.home, env: options.env, now: options.now,
+        validate: writer => {
+          options.validate?.(writer);
+          if (newerEntriesProducer(writer, projectId)) throw new Error("A newer entries version owns this project.");
+        },
         observeChecks: options.observeChecks, observeVerdicts: options.observeVerdicts, sweep,
       });
     }
@@ -216,7 +274,11 @@ export async function proposeCodeFacts(input: CodeFactEntriesInput, options: Cod
   };
 }
 
-interface Counter { counts(scope: string, literal: string): number | undefined; close(): void; }
+interface Counter {
+  counts(scope: string, literal: string): number | undefined;
+  coverage(scope: string): { files: number; indexed: number };
+  close(): void;
+}
 async function countedIndex(checkout: string, projectId: string, location: RecordLocation, literals: string[],
   registerLiterals: (directory: string, projectId: string, literals: readonly string[]) => boolean): Promise<Counter | undefined> {
   const [{ openIndex }, { buildIndex }, { patternId }] = await Promise.all([
@@ -234,8 +296,15 @@ async function countedIndex(checkout: string, projectId: string, location: Recor
   if (!index) return undefined;
   return {
     counts: (scope, literal) => { const id = patternId(literal); return index.patternCounts(scope, [id])[id]; },
+    coverage: scope => index.coverage(scope),
     close: () => index.close(),
   };
+}
+
+/** The index skipped some files in scope, so a count is not a complete observation. */
+function coverageIncomplete(counter: Counter, scope: string): boolean {
+  const coverage = counter.coverage(scope);
+  return coverage.files === 0 || coverage.indexed < coverage.files;
 }
 
 /** Fill in each pattern check's count, or say why the draft can't be proposed. */
@@ -246,10 +315,15 @@ function applyCounts(draft: Draft, counter: Counter): string | undefined {
     if (check.kind !== "pattern") continue;
     const count = counter.counts(check.target.scope, check.target.pattern);
     if (count === undefined) return "pattern not counted";
-    if (want === "some" && count === 0) return "marker not in the file index";
-    // A literal that also occurs inside another line can't say which line it holds.
-    if (want === "one" && count !== 1) return count ? "literal not unique" : "marker not in the file index";
+    // A found banned import is a real negative even if other files in scope were skipped.
     if (want === "none" && count > 0) return "import literal already in use";
+    // patternCounts pre-fills 0 and skips unindexed files, so a parse failure or
+    // a file over the 4 MiB index limit reads as absence. Check coverage, and
+    // treat a zero that contradicts a marker we observed as incomplete.
+    if (coverageIncomplete(counter, check.target.scope)) return "pattern reading incomplete";
+    if ((want === "some" || want === "one") && count === 0) return "pattern reading incomplete";
+    // A literal that also occurs inside another line can't say which line it holds.
+    if (want === "one" && count !== 1) return "literal not unique";
     checks[index] = { ...check, saw: { count } };
   }
   return undefined;
@@ -275,14 +349,16 @@ export function ignoreStyleGlob(raw: string, directoryContents: boolean): string
 }
 const repoWide = (glob: string) => /^(?:\*\*\/)*(?:\*\*|\*|\*\*\/\*)$/u.test(glob);
 
-function generatedDrafts(checkout: string, tracked: string[], facts: CodeFactsFile, commits: CodeFactEntriesInput["commits"], small: boolean,
+function generatedDrafts(checkout: string, tracked: string[], facts: CodeFactsFile,
   handEditsAllowed: ReadonlySet<string> = new Set()): TypeDrafts {
   const out = emptyType();
   const covered = new Set<string>();
   const add = (draft: Draft) => { if (out.drafts.length < FACT_LIMITS.generated) out.drafts.push(draft); else out.capped = true; };
 
   // Declared in .gitattributes: one entry per line, scoped by the line's own pattern.
+  // A tracked file we cannot read is unavailable, not absent.
   const attributes = tracked.includes(".gitattributes") ? readText(checkout, ".gitattributes") : undefined;
+  if (tracked.includes(".gitattributes") && attributes === undefined) out.partial = true;
   if (attributes !== undefined) {
     const marked = new Set(attributeGenerated(attributes, tracked));
     for (const line of lines(attributes)) {
@@ -315,6 +391,7 @@ function generatedDrafts(checkout: string, tracked: string[], facts: CodeFactsFi
     // A person said this file is edited by hand (setup questions): no pitfall says otherwise.
     if (item.signal !== "marker" || covered.has(item.path) || !trackedSet.has(item.path) || handEditsAllowed.has(item.path)) continue;
     const head = readHead(checkout, item.path);
+    if (head === undefined) { out.partial = true; continue; }
     const literal = generatedMarker(head);
     if (literal) markers.set(item.path, { literal, tool: generatorTool(head) });
   }
@@ -341,29 +418,6 @@ function generatedDrafts(checkout: string, tracked: string[], facts: CodeFactsFi
       }),
       counts: [{ index: 0, want: "some" }],
     });
-  }
-
-  // Known only from history: a statistical fact, and only with one generator that changed every time.
-  if (!small && commits) {
-    const history = facts.generated.filter(item => item.signal === "history" && !covered.has(item.path) && trackedSet.has(item.path)).map(item => item.path);
-    const found = historyGenerators(commits, new Set(history));
-    for (const path of history) {
-      const row = found.get(path);
-      const generator = row?.generators.length === 1 ? row.generators[0]! : undefined;
-      if (!row || !generator || !trackedSet.has(generator) || row.commits < 2) { skip(out, "no single generator in history"); continue; }
-      add({
-        proposal: proposal({
-          key: `generated\nhistory\n${path}`, kind: "pitfall", anchors: { scope: [path] },
-          text: `${code(path)} is generated from ${code(generator)}: each of the last ${plural(row.commits, "commit")} that changed it also changed ${code(generator)}. Edit ${code(generator)} and regenerate instead of editing it by hand.`,
-          oneLine: `${code(path)} is generated from ${code(generator)}; edit that and regenerate.`,
-          label: label(`mined from code, ${row.commits} of ${row.commits} changes came with ${base(generator)}`, `mined from code, ${row.commits} of ${row.commits} changes came with its generator`),
-          source: { type: "mined", ref: path }, checks: [
-            { kind: "source", role: "complete", target: { file: path } },
-            { kind: "source", role: "supporting", target: { file: generator } },
-          ],
-        }),
-      });
-    }
   }
   return out;
 }
@@ -428,7 +482,7 @@ export const preciseName = (name: string) => /^@[a-z0-9][\w.-]*\/[\w.-]+$/iu.tes
 function layerDrafts(facts: CodeFactsFile, recipes: RecipesFile | undefined): TypeDrafts {
   const out = emptyType();
   const packages = recipes?.packages ?? [];
-  for (const rule of facts.layer_rules) {
+  for (const rule of Array.isArray(facts.layer_rules) ? facts.layer_rules : []) {
     const target = packages.find(pkg => pkg.path === rule.to && pkg.kind === "node" && pkg.name);
     if (!target || !preciseName(target.name)) {
       // A folder reached by relative paths has no literal that names only it, but the file
@@ -971,11 +1025,12 @@ function ciDrafts(checkout: string, recipes: RecipesFile | undefined): TypeDraft
     });
   }
   // Required files the repo already states. They share this sweep, so a removed
-  // config or template retires the entry on the next refresh. CI keeps the cap.
+  // changeset config retires the entry on the next refresh. CI keeps the cap.
   for (const proposal of followUpProposals(checkout, recipes?.packages ?? [])) {
     if (out.drafts.length >= FACT_LIMITS.ci) { out.capped = true; break; }
     out.drafts.push({ proposal });
   }
+  if (files.truncated) out.partial = true;
   return out;
 }
 
@@ -1323,7 +1378,7 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
   // which env file is loaded, so the entry names no destination (see oldEnvTemplate).
   for (const file of byDepth(tracked.filter(path => /(?:^|\/)\.env\.(?:example|sample)$/u.test(path))).slice(0, 10)) {
     const text = readText(checkout, file);
-    if (text === undefined) continue;
+    if (text === undefined) { out.partial = true; continue; }
     const names = [...new Set(lines(text).flatMap(line => /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/u.exec(line)?.[1] ?? []))];
     if (!names.length) { skip(out, "env file without variables"); continue; }
     const dir = folder(file);
@@ -1342,7 +1397,7 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
   // Dockerfiles: the runtime images they build on, with their versions.
   for (const file of byDepth(tracked.filter(path => /(?:^|\/)(?:Dockerfile(?:\.[\w.-]+)?|[\w.-]+\.Dockerfile)$/u.test(path))).slice(0, 10)) {
     const text = readText(checkout, file);
-    if (text === undefined) continue;
+    if (text === undefined) { out.partial = true; continue; }
     const stages = new Set<string>();
     const found: Array<{ line: string; runtime: string; version: string; image: string }> = [];
     let total = 0;
@@ -1403,8 +1458,9 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
   // A dev container that runs a setup recipe after it is created.
   for (const file of [".devcontainer/devcontainer.json", ".devcontainer.json"].filter(path => tracked.includes(path))) {
     const text = readText(checkout, file);
+    if (text === undefined) { out.partial = true; continue; }
     let command: unknown;
-    try { command = text === undefined ? undefined : record(parseJsonc(text))?.postCreateCommand; } catch { command = undefined; }
+    try { command = record(parseJsonc(text))?.postCreateCommand; } catch { command = undefined; }
     if (typeof command !== "string") continue;
     const recipe = recipes?.recipes.find(item => item.local === "yes" && item.entry.mex.source.type === "config" && item.command === command.trim());
     const origin = recipe?.origin[0];
@@ -1427,6 +1483,7 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
   // CODEOWNERS: one fact per owned area. Personal handles never reach the text.
   const owners = [".github/CODEOWNERS", "CODEOWNERS", "docs/CODEOWNERS"].find(path => tracked.includes(path));
   const ownersText = owners ? readText(checkout, owners) : undefined;
+  if (owners && ownersText === undefined) out.partial = true;
   if (owners && ownersText !== undefined) {
     const { rules, total } = ownerRules(ownersText);
     const kept: Array<OwnerRule & { glob: string }> = [];
@@ -1458,6 +1515,7 @@ function envDrafts(checkout: string, tracked: string[], recipes: RecipesFile | u
       });
     }
   }
+  if (files.truncated) out.partial = true;
   return out;
 }
 

@@ -170,9 +170,9 @@ const PATTERN_ROLE: Role = {
  * Entity types a file may declare for itself with a root `type` key (#227).
  *
  * Every type the Wiki authors, except the Spec family: specs, requirements,
- * constraints and acceptance criteria are created only through governed Inbox
- * authoring (`src/wiki/cli/spec-authoring-boundary.ts`), and a frontmatter
- * key must not be a way round that. Team-readable types are never Wiki types.
+ * constraints and acceptance criteria are not adopted by migration, and a
+ * frontmatter key must not be a way round that. Team-readable types are never
+ * Wiki types.
  */
 export const DECLARABLE_FILE_TYPES: readonly WikiEntityType[] = WIKI_ENTITY_TYPES.filter(
   (type) => !["spec", "requirement", "constraint", "acceptance_criterion"].includes(type),
@@ -347,7 +347,7 @@ export function classifyFile(file: InventoryFile): FileClassification {
         `No classification rule determines the type of ${file.path}. ` +
         "A file's location does not establish what kind of knowledge it holds; the context directory alone holds several. " +
         `Declare the type in the file's frontmatter, for example \`type: component\` (one of ${DECLARABLE_FILE_TYPES.join(", ")}), ` +
-        "then run `mex wiki migrate`. Migration leaves this file unchanged.",
+        "then run `mex upgrade`. Migration leaves this file unchanged.",
     });
     return result;
   }
@@ -481,7 +481,7 @@ function declarationRefusal(path: string, declared: string | null, role: Role | 
   if (declared === null || !(DECLARABLE_FILE_TYPES as readonly string[]).includes(declared)) {
     const shown = declared === null ? "a value that is not a type name" : `\`${declared}\``;
     return `${path} declares \`type\` as ${shown}, which is not a type migration can adopt. ` +
-      `Use one of ${allowed}. Spec-family types are created through \`mex inbox\`. Migration leaves this file unchanged.`;
+      `Use one of ${allowed}. Spec-family types are not adopted by migration. Migration leaves this file unchanged.`;
   }
   if (role === null) return null;
   if (role.fileType === null) {
@@ -515,7 +515,7 @@ export function fileEntityTypeFor(
   if (isTeamOwnedReadOnlyPath(path)) return { refusal: `${path} is a Team-owned path, which the Wiki never writes.` };
   const nonKnowledge = NON_KNOWLEDGE_FILES[path];
   if (nonKnowledge !== undefined) return { refusal: `${path} is never a Wiki entity: ${nonKnowledge}.` };
-  if (/^specs\//.test(path)) return { refusal: `${path} is under specs/, which only governed Inbox authoring writes.` };
+  if (/^specs\//.test(path)) return { refusal: `${path} is under specs/, which migration does not write.` };
   const role = roleFor(path);
   if (declared !== undefined) {
     const refusal = declarationRefusal(path, declared, role);

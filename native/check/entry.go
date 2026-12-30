@@ -32,6 +32,7 @@ type Entry struct {
 	When         []entries.Trigger `yaml:"when"`
 	Fix          *entries.Fix      `yaml:"fix"`
 	Source       entries.Source    `yaml:"source"`
+	Evidence     string            `yaml:"evidence"`
 }
 
 // Check is one stored check: {kind, role, target, saw, files}.
