@@ -5,7 +5,7 @@ import { makePlan, packagesFor, authorize } from './plan.mjs';
 import { installNpm, run } from './commands.mjs';
 import { packBundle } from './bundle.mjs';
 import { smokeBundle } from './smoke.mjs';
-import { checkRegistryPrerequisites, publishBundle, githubRelease, releaseNotesForPlan } from './publish.mjs';
+import { checkRegistryPrerequisites, publishBundle, githubRelease, releaseNotesForPlan, isPullRequestRehearsal, dryRunSummary } from './publish.mjs';
 
 const root = process.cwd(), action = process.argv[2];
 const summary = (text) => { console.log(text); if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, text + '\n'); };
@@ -29,7 +29,7 @@ try {
     const warning = await checkRegistryPrerequisites(plan);
     if (warning) summary(warning);
     output('json', JSON.stringify(plan)); output('dry_run', plan.dryRun); output('require_gates', plan.requireGates); output('release', plan.release);
-    summary(`${plan.dryRun ? 'DRY RUN' : 'REAL RELEASE'} ${plan.version} at ${commit} to npmjs.org, dist-tag ${plan.distTag}.\nPublish order:\n` + plan.packages.map((entry, i) => `${i + 1}. ${entry.name}@${plan.version}`).join('\n'));
+    summary(`${plan.dryRun ? 'DRY RUN' : 'REAL RELEASE'} ${plan.version} at ${commit} to ${isPullRequestRehearsal(plan) ? 'an empty read-only loopback registry (PR rehearsal)' : 'npmjs.org'}, dist-tag ${plan.distTag}.\nPublish order:\n` + plan.packages.map((entry, i) => `${i + 1}. ${entry.name}@${plan.version}`).join('\n'));
   } else {
     const plan = JSON.parse(process.env.RELEASE_PLAN);
     // Bind the trusted job plan to this checkout; bundle validation matches it exactly.
@@ -50,7 +50,7 @@ try {
       else if (action === 'dry-publish') {
         if (!plan.dryRun) throw new Error('Expected a dry run');
         await publishBundle(directory, plan, evidence); await githubRelease(directory, plan, evidence);
-        summary(verdict + '\nDry run completed. Nothing was published to npm or GitHub.\n' + plan.packages.map((entry) => `${entry.name}@${plan.version} -> https://registry.npmjs.org/ (tag ${plan.distTag})`).join('\n'));
+        summary(dryRunSummary(plan, verdict));
       } else if (action === 'publish') {
         if (plan.dryRun) throw new Error('Real publish step cannot accept a rehearsal plan');
         await publishBundle(directory, plan, evidence);

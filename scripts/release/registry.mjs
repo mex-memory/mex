@@ -4,6 +4,20 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { packedManifest } from './bundle.mjs';
 
+async function listenLoopback(server) {
+  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
+  return { origin: `http://127.0.0.1:${server.address().port}`, close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
+}
+
+// An empty read-only registry for pull-request publish rehearsals. Every read
+// is a 404 and every write is refused. It never proxies or handles credentials.
+export function emptyRegistry() {
+  return listenLoopback(createServer((request, response) => {
+    request.resume();
+    response.writeHead(['GET', 'HEAD'].includes(request.method) ? 404 : 405).end();
+  }));
+}
+
 // A read-only npm registry fixture: real packuments and original tarballs for
 // this bundle, public npm metadata for other dependencies. npm itself applies
 // os/cpu selection. No accounts, publishing protocol or registry dependency.
@@ -40,7 +54,7 @@ export async function localRegistry(directory, plan) {
       response.writeHead(upstream.status, { 'content-type': upstream.headers.get('content-type') || (tarball ? 'application/octet-stream' : 'application/json') }).end(bytes);
     } catch { if (!response.headersSent) response.writeHead(502); response.end('Registry fixture could not serve dependency'); }
   });
-  await new Promise((resolve, reject) => { server.once('error', reject); server.listen(0, '127.0.0.1', resolve); });
-  origin = `http://127.0.0.1:${server.address().port}`;
-  return { origin, close: () => new Promise((resolve) => { server.close(resolve); server.closeAllConnections(); }) };
+  const registry = await listenLoopback(server);
+  origin = registry.origin;
+  return registry;
 }

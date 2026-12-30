@@ -81,7 +81,10 @@ packages, run `npm publish --dry-run` in order, then print the GitHub release
 command. No credentials or environment approval are needed. A rehearsal also
 looks up every package name with an anonymous request. A missing name, or a
 lookup that does not succeed, is a warning in the summary. The rehearsal
-continues.
+continues. Only PR rehearsals run `npm publish --dry-run` against a temporary,
+empty, read-only loopback registry, because npm 11.6.1 refuses a dry run for an
+already published version. Manual rehearsals and the package-name lookup still
+use the public npm registry.
 
 The final profile requires six gates, including compiler call graph and overlay
 replay. A strict Windows timing failure can still block a real release. Pull

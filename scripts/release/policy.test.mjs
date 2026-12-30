@@ -10,7 +10,7 @@ import { makePlan, authorize, requireEvidence, optionalFor, packagesFor, GRAPH_T
 import { platformPackageName } from '../../src/hooks/shim/binary.ts';
 import { graphPlatformPackage } from '../../src/graph/engine-platform.ts';
 import { checkManifest, verifyBundle } from './bundle.mjs';
-import { checkRegistryPrerequisites, publishBundle, githubReleaseArgs } from './publish.mjs';
+import { checkRegistryPrerequisites, publishBundle, githubReleaseArgs, isPullRequestRehearsal, dryRunSummary } from './publish.mjs';
 import { localRegistry } from './registry.mjs';
 import { npm, run, npmEnvironment } from './commands.mjs';
 import { executePromotion, planPromotion, promoteCli } from './promote.mjs';
@@ -272,16 +272,138 @@ async function rejectRealPublish(t, invoke, failedName, extra) {
   return fixtures;
 }
 
+// Rehearsal tests always pass env, so a CI parent's GITHUB_EVENT_NAME cannot leak in.
+const manualRehearsalEnv = { GITHUB_EVENT_NAME: 'workflow_dispatch' };
+const pullRequestEnv = { GITHUB_EVENT_NAME: 'pull_request' };
+
 test('publication rehearses all packages in order with no credentials and no registry views', async () => {
   const calls = [];
   const invoke = async (args, options) => { calls.push({ args, options }); return ''; };
-  await publishBundle('/bundle', plan, {}, { invoke, log: () => {}, verify: async () => {} });
+  await publishBundle('/bundle', plan, {}, { invoke, log: () => {}, verify: async () => {}, env: manualRehearsalEnv });
   assert.equal(calls.length, plan.packages.length);
   calls.forEach(({ args, options }, index) => {
     assert.equal(args[0], 'publish');
     assert.ok(args.includes('--dry-run')); assert.ok(args.includes('--provenance')); assert.ok(args.includes(plan.packages[index].file) || args.some((arg) => arg.endsWith(plan.packages[index].file)));
     assert.equal(args[args.indexOf('--tag') + 1], 'latest'); assert.equal(options.env.NODE_AUTH_TOKEN, '');
   });
+});
+
+function rehearsalArgs(entry, target, registryUrl) {
+  return ['publish', join('/bundle', entry.file), '--tag', target.distTag, '--provenance', '--access', 'public', `--registry=${registryUrl}`, '--ignore-scripts', '--dry-run'];
+}
+
+function loopbackRegistryOf(args) {
+  const url = args.find((arg) => arg.startsWith('--registry='))?.slice('--registry='.length);
+  assert.match(url ?? '', /^http:\/\/127\.0\.0\.1:[1-9]\d*\/$/);
+  return url;
+}
+
+async function loopbackStatus(url, method = 'GET') {
+  const body = ['PUT', 'POST', 'PATCH'].includes(method) ? '{}' : undefined;
+  const response = await fetch(url, { method, body, redirect: 'error' });
+  await response.arrayBuffer();
+  assert.equal(response.headers.has('www-authenticate'), false);
+  return response.status;
+}
+
+async function assertLoopbackClosed(url) {
+  assert.match(url ?? '', /^http:\/\/127\.0\.0\.1:[1-9]\d*\/$/);
+  await assert.rejects(fetch(url + 'mex-agent'), TypeError);
+}
+
+test('a pull-request rehearsal dry-runs every tarball against an empty read-only loopback registry', async () => {
+  const calls = [], lines = [], verified = [];
+  let url;
+  await publishBundle('/bundle', plan, {}, {
+    env: pullRequestEnv, log: (line) => lines.push(line), verify: async (...args) => { verified.push(args); },
+    invoke: async (args, options) => {
+      assert.equal(verified.length, 1);
+      url ??= loopbackRegistryOf(args);
+      const entry = plan.packages[calls.length];
+      calls.push(args);
+      assert.equal(options.env.NODE_AUTH_TOKEN, '');
+      assert.equal(options.env.NPM_TOKEN, '');
+      assert.equal(await loopbackStatus(url + entry.name), 404);
+      assert.equal(await loopbackStatus(url + entry.name, 'HEAD'), 404);
+      assert.equal(await loopbackStatus(`${url}${entry.name}/${plan.version}`), 404);
+      if (calls.length === 1) {
+        for (const method of ['PUT', 'POST', 'PATCH', 'DELETE']) assert.equal(await loopbackStatus(url + entry.name, method), 405);
+      }
+      return '';
+    },
+  });
+  assert.deepEqual(verified, [['/bundle', plan]]);
+  assert.deepEqual(calls, plan.packages.map((entry) => rehearsalArgs(entry, plan, url)));
+  await assertLoopbackClosed(url);
+  const announcements = lines.filter(Boolean);
+  assert.deepEqual(announcements, plan.packages.map((entry) => `PR rehearsal: dry-running ${entry.name}@${version} against empty read-only loopback registry ${url} with tag latest`));
+  const summary = dryRunSummary(plan, 'verdict', pullRequestEnv);
+  assert.match(summary, /^verdict\nDry run completed\. Nothing was published to npm or GitHub\.\nPR rehearsal ran npm publish --dry-run against an empty read-only loopback registry/);
+  for (const entry of plan.packages) assert.ok(summary.includes(`${entry.name}@${version} -> empty read-only loopback registry (PR rehearsal) (tag latest)`));
+  assert.doesNotMatch(summary, /npmjs\.org/);
+  const cli = readFileSync(new URL('./cli.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /summary\(dryRunSummary\(plan, verdict\)\)/);
+  assert.match(cli, /isPullRequestRehearsal\(plan\) \? 'an empty read-only loopback registry \(PR rehearsal\)' : 'npmjs\.org'/);
+});
+
+test('a pull-request rehearsal propagates npm failures and closes its loopback registry', async () => {
+  const failure = Object.assign(new Error('npm publish failed'), { stderr: 'npm error code E403\n' });
+  const calls = [];
+  let url;
+  await assert.rejects(publishBundle('/bundle', plan, {}, {
+    env: pullRequestEnv, log: () => {}, verify: async () => {},
+    invoke: async (args) => {
+      calls.push(args);
+      url = loopbackRegistryOf(args);
+      assert.equal(await loopbackStatus(url + 'mex-agent'), 404);
+      if (calls.length === 3) throw failure;
+      return '';
+    },
+  }), (error) => error === failure);
+  assert.equal(calls.length, 3);
+  await assertLoopbackClosed(url);
+  await assert.rejects(publishBundle('/bundle', plan, {}, {
+    env: pullRequestEnv, log: () => {}, verify: async () => { throw new Error('Tarball checksum mismatch'); },
+    invoke: async () => assert.fail('published an unverified bundle'),
+  }), /checksum mismatch/);
+});
+
+test('manual and other non-PR rehearsals keep the public npm registry', async (t) => {
+  const parentEvent = process.env.GITHUB_EVENT_NAME;
+  process.env.GITHUB_EVENT_NAME = 'pull_request';
+  t.after(() => {
+    if (parentEvent === undefined) delete process.env.GITHUB_EVENT_NAME;
+    else process.env.GITHUB_EVENT_NAME = parentEvent;
+  });
+  const manual = makePlan(input({ event: 'workflow_dispatch' }));
+  const ungated = makePlan(input({ event: 'workflow_dispatch', requireGates: false }));
+  for (const [target, evidence, env] of [
+    [manual, passing, manualRehearsalEnv],
+    [ungated, {}, manualRehearsalEnv],
+    [plan, {}, {}],
+    [plan, {}, { GITHUB_EVENT_NAME: 'push' }],
+    [plan, {}, { GITHUB_EVENT_NAME: 'pull_request_target' }],
+    [{ ...plan, event: 'pull_request' }, {}, { ...manualRehearsalEnv, RELEASE_EVENT: 'pull_request' }],
+  ]) {
+    const calls = [], lines = [];
+    await publishBundle('/bundle', target, evidence, {
+      env, log: (line) => lines.push(line), verify: async () => {},
+      invoke: async (args) => { calls.push(args); return ''; },
+    });
+    assert.deepEqual(calls, target.packages.map((entry) => rehearsalArgs(entry, target, registryPrefix)));
+    assert.deepEqual(lines.filter(Boolean), target.packages.map((entry) => `Would publish ${entry.name}@${version} to npmjs.org with tag latest`));
+    assert.equal(dryRunSummary(target, 'verdict', env), 'verdict\nDry run completed. Nothing was published to npm or GitHub.\n'
+      + target.packages.map((entry) => `${entry.name}@${version} -> https://registry.npmjs.org/ (tag latest)`).join('\n'));
+  }
+  const failure = new Error('You cannot publish over the previously published versions');
+  await assert.rejects(publishBundle('/bundle', manual, passing, {
+    env: manualRehearsalEnv, log: () => {}, verify: async () => {}, invoke: async () => { throw failure; },
+  }), (error) => error === failure);
+  const pullRequestReal = { ...realPublishEnv, ...pullRequestEnv };
+  assert.equal(isPullRequestRehearsal(realPlanForPublish, pullRequestReal), false);
+  await assert.rejects(publishBundle('/bundle', realPlanForPublish, passing, {
+    env: pullRequestReal, log: () => {}, verify: async () => {}, invoke: async () => assert.fail('published from a pull request'),
+  }), /only in the protected release workflow/);
 });
 
 test('a real publish preflights every package and skips only identical name, version and SHA512 integrity', async (t) => {
