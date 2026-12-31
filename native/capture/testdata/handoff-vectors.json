@@ -1,0 +1,61 @@
+{
+  "about": "Shared by native/capture/handoff_test.go and src/knowledge/__tests__/handoff-format.test.ts. scalars and badScalars replace the value of branch, from and to in turn. accept and refuse replace the first occurrence of one text in base.",
+  "base": "---\nmex: handoff\nversion: 1\nbranch: feat/billing\nfrom: alex\nto: sam\ncreated: 2026-11-15\n---\nbody\n",
+  "fields": { "branch": "feat/billing", "from": "alex", "to": "sam", "created": "2026-11-15" },
+  "scalars": [
+    ["release/1.2_rc-3", "release/1.2_rc-3"],
+    ["a teammate", "a teammate"],
+    ["nullable", "nullable"],
+    ["'Alex Smith'", "Alex Smith"],
+    ["\"Alex \\\"Al\\\" Smith\"", "Alex \"Al\" Smith"],
+    ["\"\\\"Al\\\"\"", "\"Al\""],
+    ["\"Alex\\\\\"", "Alex\\"],
+    ["\"[Alex]: #1, {x} 'y'\"", "[Alex]: #1, {x} 'y'"],
+    ["\"null\"", "null"],
+    ["\"feat/\\ud83d\\ude80\"", "feat/\ud83d\ude80"],
+    ["\"a\\u2028b\"", "a\u2028b"]
+  ],
+  "badScalars": [
+    "", "\"\"", "''", "\"abc", "\"abc\" ", "\"a\"b\"", "\"a\\x41\"",
+    "'", "'abc", "'a'b'", "'a''b'", "'a\"b'", "'a\\b'", "a'b", "a\"b", "a\\b",
+    "[a", "]a", "{a", "}a", ",a", "&a", "*a", "!a", "|a", ">a", "%a", "@a", "`a", "#a",
+    "-", "- a", "?", "? a", ":", ": a", "a: b", "a:", "a #b",
+    "~", "null", "Null", "NULL", "nUlL",
+    " a", "a ", "' a'", "'a '", "\" a\"", "\"a \"",
+    "a\u00a0", "\"a\u00a0\"", "'\u3000a'", "\"\\u00a0a\"",
+    "\"\ufeffa\"", "\"a\\ufeff\"", "'a\ufeff'", "\"a\u2028\"", "\"\u2029a\"", "a\u0085", "\"a\u0085\"",
+    "a\u2028b", "a\u2029b", "a\ufeffb",
+    "a\tb", "a\u001fb", "a\u007fb", "'a\u0085b'", "\"a\u009fb\"", "\"a\\nb\"", "\"a\\u0000b\"", "\"a\\u0085b\"",
+    "a\ufffdb", "'a\ufffdb'", "\"a\\ufffdb\"", "\"a\\ud800b\"", "\"a\\udc00b\""
+  ],
+  "accept": [
+    ["created: 2026-11-15", "created: 2024-02-29", "created", "2024-02-29"],
+    ["to: sam\n", "", "to", ""],
+    ["body", "\ufeff body \u0085\n---\nmore", "", ""]
+  ],
+  "refuse": [
+    ["---", "\ufeff---"],
+    ["---\nbody", "---\nbo\rdy"],
+    ["---\nbody", "---\nbo\u0000dy"],
+    ["---\nbody", "----\nbody"],
+    ["body", " \t"],
+    ["body", "\ufeff"],
+    ["body", "\u0085"],
+    ["body", "\u00a0\u2028\u3000\ufeff\u0085"],
+    ["mex: handoff", "mex: \"handoff\""],
+    ["mex: handoff", "mex: 'handoff'"],
+    ["mex: handoff", "mex: handoff "],
+    ["version: 1", "version: \"1\""],
+    ["version: 1", "version: '1'"],
+    ["version: 1", "version: 01"],
+    ["version: 1\n", ""],
+    ["created: 2026-11-15", "created: \"2026-11-15\""],
+    ["created: 2026-11-15", "created: '2026-11-15'"],
+    ["created: 2026-11-15", "created: 2026-02-29"],
+    ["created: 2026-11-15", "created: 2026-11-5"],
+    ["created: 2026-11-15", "created: 2026-1-15"],
+    ["to: sam", "to: sam\nto: sam"],
+    ["to: sam", "owner: sam"],
+    ["to: sam", "to:sam"]
+  ]
+}

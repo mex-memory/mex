@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,11 @@ const recoveryCallers = 8
 
 func TestRecoveryStress(t *testing.T) {
 	rounds := 1
+	// The race between an opener and the replacement journal surfaced
+	// intermittently on macOS runners. Exercise multiple interleavings.
+	if runtime.GOOS == "darwin" {
+		rounds = 12
+	}
 	if value := os.Getenv("MEX_RECOVERY_STRESS_ROUNDS"); value != "" {
 		var err error
 		rounds, err = strconv.Atoi(value)

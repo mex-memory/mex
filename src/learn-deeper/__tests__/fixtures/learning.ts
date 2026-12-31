@@ -79,7 +79,8 @@ type FixturePull = { number: number; at: string; comments?: { nodes?: Array<Reco
   reviews?: { nodes?: Array<Record<string, unknown>> };
   reviewThreads?: { nodes?: Array<{ comments?: { nodes?: Array<Record<string, unknown>> } }> } };
 
-export function mockGithub(options: { head?: () => string; at?: string; pull?: { number: number }; pulls?: FixturePull[]; fetches?: string[] } = {}) {
+export function mockGithub(options: { head?: () => string; at?: string; pull?: { number: number }; pulls?: FixturePull[]; fetches?: string[];
+  listedDescription?: { login: string; body: string; association: string } } = {}) {
   const pulls: FixturePull[] = options.pulls ?? (options.at ? [{ number: 1, ...options.pull, at: options.at }] : []);
   const byNumber = new Map(pulls.map(pull => [pull.number, pull]));
   const lines = (pull?: FixturePull) => pull?.reviewThreads?.nodes?.flatMap(thread => thread.comments?.nodes ?? []) ?? [];
@@ -93,7 +94,9 @@ export function mockGithub(options: { head?: () => string; at?: string; pull?: {
     // The review read at setup: one merged pull request when the fixture has one, with nothing from people.
     if (url.pathname === "/repos/example/memory/issues") {
       return Response.json(url.searchParams.get("page") === "1" ? pulls.map(({ number, at }) => ({
-        number, pull_request: { merged_at: at }, closed_at: at, updated_at: at, user: { type: "User", login: "author" }, body: " ",
+        number, pull_request: { merged_at: at }, closed_at: at, updated_at: at,
+        user: { type: "User", login: options.listedDescription?.login ?? "author" },
+        body: options.listedDescription?.body ?? " ", author_association: options.listedDescription?.association,
       })) : []);
     }
     if (url.pathname === "/graphql") {

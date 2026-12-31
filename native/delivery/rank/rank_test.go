@@ -2,9 +2,28 @@ package rank
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
+
+func TestConnectedPairsKeepRankingTermsAndStopAtBoundaries(t *testing.T) {
+	const sample = "sharedDefinitions(épée_value); delayed = payment\nrequests / records"
+	want := [][2]string{}
+	for _, words := range []string{"sharedDefinitions", "épée_value", "requests / records"} {
+		terms := Tokens(words)
+		want = append(want, [2]string{terms[0], terms[1]})
+	}
+	if got := slices.Collect(ConnectedPairs(sample)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for pair := range ConnectedPairs(sample) {
+		if pair != want[0] {
+			t.Fatal(pair)
+		}
+		break
+	}
+}
 
 func TestIdentifiersWeightsAndDeterminism(t *testing.T) {
 	docs := []Doc{{ID: "a", Title: "Use shared connections", Text: "The connection pool stays alive.", Targets: []string{"src/db/pool.ts", "getPool"}}, {ID: "b", Title: "Build service", Text: "Compile the service."}}

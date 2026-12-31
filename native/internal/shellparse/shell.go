@@ -6,6 +6,7 @@
 package shellparse
 
 import (
+	"math"
 	"path"
 	"regexp"
 	"strconv"
@@ -72,23 +73,37 @@ const TruncatedPart = "# [command truncated]"
 // quotes. A command longer than maxCommand keeps its tail and starts
 // with TruncatedPart.
 func CommandParts(command string) []string {
+	var texts []string
+	for _, part := range OrderedParts(command) {
+		texts = append(texts, part.Text)
+	}
+	return texts
+}
+
+// Part is a simple command and the operator immediately before it.
+type Part struct {
+	Text   string
+	Before string
+}
+
+// OrderedParts keeps the operators and uses the same numbering as IndexedWrites.
+func OrderedParts(command string) []Part {
 	skeleton := CompactCommand(command)
 	truncated := false
 	if len(skeleton) > maxCommand {
 		truncated = true
 		skeleton = tailAfterBreak(skeleton, maxCommand)
 	}
-	parts := Segments(skeleton)
-	if truncated && (len(parts) == 0 || strings.TrimSpace(parts[0]) != TruncatedPart) {
-		parts = append([]string{TruncatedPart}, parts...)
+	parts := splitParts(skeleton)
+	if truncated && (len(parts) == 0 || parts[0].Text != TruncatedPart) {
+		parts = append([]Part{{Text: TruncatedPart}}, parts...)
 	}
 	return parts
 }
 
 // CompactCommand drops heredoc and here-string bodies so the commands
-// around a long script still fit in a journal row. The operators are
-// removed too: a later parse must not treat the rest of the line as a
-// body. A command with no such body is returned unchanged.
+// around a long script still fit in a journal row. Heredoc placeholders
+// don't start another heredoc when the stored command is parsed again.
 func CompactCommand(command string) string {
 	skeleton, docs := stripHeredocs(command)
 	var hers []hereString
@@ -96,13 +111,60 @@ func CompactCommand(command string) string {
 	if len(docs) == 0 && len(hers) == 0 {
 		return command
 	}
-	// The closer's newline belongs to the body, so the next command was
-	// left glued to the placeholder. A break keeps it a part of its own.
-	skeleton = strings.ReplaceAll(skeleton, "<<__DOC_", "__DOC_")
-	return markerBreak().ReplaceAllString(skeleton, "$0\n")
+	return strings.ReplaceAll(skeleton, "<<__DOC_", "__DOC_")
 }
 
-var markerBreak = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`__(?:DOC|HS)_\d+__`) })
+func splitParts(command string) []Part {
+	var out []Part
+	var quote byte
+	var escaped bool
+	start, before := 0, ""
+	add := func(end int) bool {
+		if s := strings.TrimSpace(command[start:end]); s != "" {
+			out = append(out, Part{Text: s, Before: before})
+			return true
+		}
+		return false
+	}
+	for i := 0; i < len(command); i++ {
+		c := command[i]
+		switch {
+		case escaped:
+			escaped = false
+		case c == '\\' && quote != '\'':
+			escaped = true
+		case quote != 0:
+			if c == quote {
+				quote = 0
+			}
+		case c == '\'' || c == '"':
+			quote = c
+		case c == '&' && ((i > 0 && strings.ContainsRune("><", rune(command[i-1]))) ||
+			(i+1 < len(command) && command[i+1] == '>')):
+			// Shell fd duplication (2>&1) and combined output (&>).
+		case strings.ContainsRune("|;&\n", rune(c)):
+			end := i + 1
+			if end < len(command) && ((c == '|' || c == '&') && command[end] == c || c == '|' && command[end] == '&') {
+				end++
+			}
+			if add(i) || c != '\n' {
+				before = command[i:end]
+			}
+			start, i = end, end-1
+		}
+	}
+	add(len(command))
+	return out
+}
+
+// WithoutRedirects gives a command matcher the executable and arguments,
+// separately from the shell's output destinations.
+func WithoutRedirects(text string) string {
+	if !strings.Contains(text, ">") {
+		return text
+	}
+	return strings.TrimSpace(blankRedirects(text))
+}
 
 func tailAfterBreak(s string, max int) string {
 	if len(s) <= max || max <= 0 {
@@ -416,6 +478,36 @@ var psCount = lazyRegexp(`(?i)^-(?:TotalCount|Head|First|Tail)$`)
 var psSelect = lazyRegexp(`(?i)^Select-Object\s+-(First|Last)\s+(\d+)$`)
 var psSelectAny = lazyRegexp(`(?i)^Select-Object\b`)
 
+// Only a single literal, line-oriented reader can give this exact range.
+// Raw, indexed, pre-limited or multi-file input changes what Skip counts.
+// Match the original pipeline so splitting cannot hide an empty stage.
+const psLiteralPipe = `(?i)^(?:Get-Content|gc|cat|type)[ \t]+(?:-(?:Path|LiteralPath)[ \t]+)?` +
+	`(?:'[^'\r\n]+'|"[^"\r\n]+"|[^\s'",;|&<>(){}@#]+)[ \t]*\|[ \t]*` +
+	`Select-Object[ \t]+`
+
+var psSelectSlice = lazyRegexp(psLiteralPipe + `-(Skip|First)[ \t]+(\d+)[ \t]+-(Skip|First)[ \t]+(\d+)$`)
+var psSingleSlice = lazyRegexp(psLiteralPipe + `-(?:First|Last)[ \t]+\d+$`)
+
+func psSkipFirst(command string) (offset, limit int, ok bool) {
+	if len(command) >= maxCommand {
+		return 0, 0, false // The command might have been truncated mid-option.
+	}
+	m := psSelectSlice().FindStringSubmatch(strings.TrimSpace(command))
+	if m == nil || strings.EqualFold(m[1], m[3]) {
+		return 0, 0, false
+	}
+	if strings.EqualFold(m[1], "First") {
+		m[2], m[4] = m[4], m[2]
+	}
+	// PowerShell counts are Int32. Bound the inclusive last line as well.
+	skip, err1 := strconv.ParseInt(m[2], 10, 32)
+	first, err2 := strconv.ParseInt(m[4], 10, 32)
+	if err1 != nil || err2 != nil || first == 0 || skip+first > math.MaxInt32 {
+		return 0, 0, false
+	}
+	return int(skip) + 1, int(first), true
+}
+
 // powershellReads handles literal PowerShell reads only: no expansion,
 // script blocks or globs. ok is false when the command isn't PowerShell-like.
 func powershellReads(command, cwd string) ([]Read, bool) {
@@ -423,9 +515,9 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 		return nil, false
 	}
 	out := []Read{}
-	segs := Segments(command)
+	segs := splitParts(command)
 	for s := 0; s < len(segs) && len(out) < maxReads; s++ {
-		seg := segs[s]
+		seg := segs[s].Text
 		if stdoutRedirected(seg) || strings.Contains(seg, "$(") || strings.Contains(seg, "`") {
 			continue
 		}
@@ -498,12 +590,21 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 			}
 		}
 		if s+1 < len(segs) {
-			if m := psSelect().FindStringSubmatch(segs[s+1]); m != nil {
+			next := segs[s+1]
+			// A second filter can change or discard any apparent slice.
+			if next.Before == "|" && s+2 < len(segs) && segs[s+2].Before == "|" {
+				continue
+			}
+			if psSelectAny().MatchString(next.Text) && next.Before != "|" {
+				continue
+			}
+			if m := psSelect().FindStringSubmatch(next.Text); m != nil {
 				s++
-				n, _ := strconv.Atoi(m[2])
+				count, err := strconv.ParseInt(m[2], 10, 32)
+				n := int(count)
 				last := strings.EqualFold(m[1], "last")
 				switch {
-				case n <= 0 || tail != 0:
+				case err != nil || n <= 0 || tail != 0:
 					valid = false
 				case offset != 0 && limit != 0:
 					if last && limit > n {
@@ -517,8 +618,8 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 				default:
 					tail = n
 				}
-			} else if psSelectAny().MatchString(segs[s+1]) {
-				valid = false
+			} else if valid && psSelectAny().MatchString(next.Text) {
+				offset, limit, valid = psSkipFirst(command)
 			}
 		}
 		if !valid {

@@ -1,11 +1,13 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { knowledgeProject } from "../context.js";
-import { serializeEntry } from "../entry.js";
+import { serializeEntry, type KnowledgeEntry } from "../entry.js";
 import { formatPatternReport, patternReport } from "../pattern-report.js";
+import { producerEntryId } from "../producers.js";
+import { isUnsupportedInference } from "../unsupported.js";
 import { entry } from "./fixtures.js";
 
 const roots: string[] = [];
@@ -28,7 +30,16 @@ function repo() {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "pattern-monitor.json"), JSON.stringify({ version: 1, entries }));
   };
-  return { options, team, monitor };
+  const personal = (note: KnowledgeEntry) => {
+    const project = knowledgeProject(options);
+    const dir = join(project.location.home, "projects", project.projectId, "notes");
+    mkdirSync(dir, { recursive: true });
+    const path = join(dir, `${note.mex.id}.md`);
+    const raw = serializeEntry(note);
+    writeFileSync(path, raw);
+    return { path, raw };
+  };
+  return { options, team, monitor, personal };
 }
 
 // Team entries pass the secret and evidence gates, which call git per
@@ -41,6 +52,8 @@ describe("pattern monitoring in mex report", () => {
     team("mx_firedx", { created: "2026-06-01", when: anti("moment(") }, "Use date-fns, because moment is unmaintained.");
     team("mx_younger", { created: "2026-10-01", when: anti("oldApi(") }, "Use newApi, because oldApi is gone.");
     team("mx_nopatt", { created: "2026-06-01" }, "Keep handlers small, because they are hard to test.");
+    // A hand-in marker is not a code pattern, so it is not a silent pattern.
+    team("mx_handin", { created: "2026-06-01", when: [{ type: "hand-in", match: "structural", pattern: "hand-in" }] }, "Start commit messages with a conventional prefix.");
     team("mx_digest", { created: "2026-06-01", when: anti("console.log(") }, "Log through the logger, because logs are shipped.");
     team("mx_oldfire", { created: "2026-01-01", when: anti("var ") }, "Use const, because var hoists.");
     monitor({
@@ -67,5 +80,103 @@ describe("pattern monitoring in mex report", () => {
     const report = patternReport(options, new Date("2026-11-19T12:00:00Z"));
     expect(report).toEqual({ silent: [], digest: [] });
     expect(formatPatternReport(report)).toEqual([]);
+  }, 60_000);
+
+  it("keeps legacy template and history inferences out of silent and digest lists without a publication receipt", () => {
+    const { options, monitor, personal } = repo();
+    const now = new Date("2026-11-19T12:00:00Z");
+    const template = ".github/pull_request_template.md", generated = "out/api.ts";
+    const followId = producerEntryId("code-facts", `follow\n${template}\nCHANGELOG.md`);
+    const historyId = producerEntryId("code-facts", `generated\nhistory\n${generated}`);
+    const changesetId = producerEntryId("code-facts", "follow\nchangeset");
+    const docsId = producerEntryId("code-facts", `follow\nCONTRIBUTING.md\nCHANGELOG.md`);
+    const follow: KnowledgeEntry = {
+      mex: {
+        id: followId, kind: "procedure", scope: ["**"], evidence: "mined",
+        source: { type: "docs", ref: template, producer: "code-facts" },
+        one_line: "LEGACY_TEMPLATE_FOLLOW this pull request must update the changelog",
+        when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }],
+        checks: [], status: "active", created: "2026-06-01",
+      },
+      text: "LEGACY_TEMPLATE_FOLLOW_TEXT update CHANGELOG.md from the pull request template.",
+    };
+    const history: KnowledgeEntry = {
+      mex: {
+        id: historyId, kind: "pitfall", scope: [generated], evidence: "mined",
+        source: { type: "mined", ref: generated, producer: "code-facts" },
+        one_line: "LEGACY_HISTORY_PITFALL out/api.ts is generated from history",
+        when: [{ type: "file", match: "literal", pattern: generated }],
+        checks: [], status: "active", created: "2026-06-01",
+      },
+      text: "LEGACY_HISTORY_PITFALL_TEXT out/api.ts is generated from history.",
+    };
+    const changeset: KnowledgeEntry = {
+      mex: {
+        id: changesetId, kind: "procedure", scope: ["packages/**"], evidence: "mined",
+        source: { type: "config", ref: ".changeset/config.json", producer: "code-facts" },
+        one_line: "This repo adds a changeset for changes there",
+        when: [{ type: "file", match: "literal", pattern: ".changeset/*.md" }],
+        checks: [], status: "active", created: "2026-06-01",
+      },
+      text: "Changes under the packages need a changeset.",
+    };
+    const docs: KnowledgeEntry = {
+      mex: {
+        id: docsId, kind: "procedure", scope: ["**"], evidence: "docs",
+        source: { type: "docs", ref: "CONTRIBUTING.md", producer: "code-facts" },
+        one_line: "CONTRIBUTING.md asks for a changelog update",
+        when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }],
+        checks: [], status: "active", created: "2026-06-01",
+      },
+      text: "CONTRIBUTING.md asks for a changelog update.",
+    };
+    const person = entry("mx_keepchangelog1", {
+      created: "2026-06-01", when: anti("legacyCall("),
+      one_line: "Keep the changelog with every user-facing change.",
+    }, "Keep the changelog with every user-facing change.");
+    expect(followId).toMatch(/^mx_fact[a-f0-9]{32}$/u);
+    expect(historyId).toMatch(/^mx_fact[a-f0-9]{32}$/u);
+    expect(isUnsupportedInference(follow)).toBe(true);
+    expect(isUnsupportedInference(history)).toBe(true);
+    expect(isUnsupportedInference(changeset)).toBe(false);
+    expect(isUnsupportedInference(docs)).toBe(false);
+    expect(isUnsupportedInference(person)).toBe(false);
+    const stored = [follow, history, changeset, docs, person].map(personal);
+    monitor({
+      [historyId]: { last_fired: "2026-11-18", window: "2026-11-01", fired: 12, violations: 0 },
+      [person.mex.id]: { last_fired: "2026-11-18", window: "2026-11-01", fired: 12, violations: 0 },
+    });
+    const report = patternReport(options, now);
+    expect(report.silent.map(row => row.id).sort()).toEqual([changesetId, docsId].sort());
+    expect(report.digest.map(row => row.id)).toEqual([person.mex.id]);
+    const lines = formatPatternReport(report).join("\n");
+    expect(lines).not.toContain(followId);
+    expect(lines).not.toContain(historyId);
+    expect(lines).not.toContain("LEGACY_TEMPLATE_FOLLOW");
+    expect(lines).not.toContain("LEGACY_HISTORY_PITFALL");
+    expect(lines).toContain(changesetId);
+    expect(lines).toContain(docsId);
+    expect(lines).toContain(person.mex.id);
+    for (const file of stored) expect(readFileSync(file.path, "utf8")).toBe(file.raw);
+  }, 60_000);
+
+  it("still lists a person edit of the same follow id", () => {
+    const { options, personal } = repo();
+    const template = ".github/pull_request_template.md";
+    const followId = producerEntryId("code-facts", `follow\n${template}\nCHANGELOG.md`);
+    const edited: KnowledgeEntry = {
+      mex: {
+        id: followId, kind: "rule", scope: ["**"], evidence: "person",
+        source: { type: "person", ref: "mex edit 2026-12-01T00:00:00.000Z", quote: "Update CHANGELOG.md for user-facing API changes." },
+        one_line: "Update CHANGELOG.md for user-facing API changes.",
+        when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }],
+        checks: [], status: "active", created: "2026-06-01",
+      },
+      text: "Update CHANGELOG.md for user-facing API changes.",
+    };
+    expect(isUnsupportedInference(edited)).toBe(false);
+    personal(edited);
+    const report = patternReport(options, new Date("2026-11-19T12:00:00Z"));
+    expect(report.silent.map(row => row.id)).toEqual([followId]);
   }, 60_000);
 });

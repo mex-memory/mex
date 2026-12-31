@@ -19,9 +19,40 @@ import (
 // the line, so the agent can tell which one to drop, and says what is true now.
 const correctionHead = "Correction: these lines in MEX's rule files no longer match the code. Don't follow them:"
 
-// nativeUnchecked follows named corrections when the rest of the rule files
-// could not be checked in time or room.
+// nativeUnchecked follows named corrections when a rule file MEX wrote no
+// longer reads as MEX wrote it, so its lines can't be matched to notes.
 const nativeUnchecked = "Correction: other lines in MEX's rule files may be out of date too. Check the current code before following them."
+
+// overflowRoom is kept for the line that counts stale lines past the room,
+// as the general line it replaces was.
+const overflowRoom = 40
+
+// overflowCorrection counts the stale lines that did not fit, and names them
+// by the id each carries in the file while room lasts. It says nothing of any
+// other line: every other line was checked and still holds.
+func overflowCorrection(ids []string, room int) string {
+	head := fmt.Sprintf("Correction: %d more lines in MEX's rule files no longer match the code; MEX is rebuilding those files.", len(ids))
+	line := head + " Don't follow the lines marked "
+	shown := 0
+	for _, id := range ids {
+		next := line
+		if shown > 0 {
+			next += ", "
+		}
+		next += "mex:" + id
+		if TokenBound("\n"+next+fmt.Sprintf(" and %d more.", len(ids))) > room {
+			break
+		}
+		line, shown = next, shown+1
+	}
+	if shown == 0 {
+		return head
+	}
+	if shown < len(ids) {
+		line += fmt.Sprintf(" and %d more", len(ids)-shown)
+	}
+	return line + "."
+}
 
 // quoteRunes bounds a quoted line. The quote only has to identify a line
 // the agent already has, so a long note is cut at a word.

@@ -5,8 +5,7 @@
  * contract. See COMPATIBILITY.md at the repo root for the versioning policy
  * and what counts as a breaking change.
  *
- * Internal modules (`src/cli.ts`, `src/sync/`, `src/scanner/`, `src/setup/`,
- * `src/tui.ts`, `src/watch.ts`, `src/doctor.ts`, etc.) are NOT part of the
+ * Internal modules such as `src/cli.ts` and `src/sync/` are outside this
  * contract and may change without notice. Import only from `"mex-agent"`.
  */
 

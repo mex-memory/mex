@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, dirname } from "node:path";
 import { inventoryScaffold, fileAt, type InventoryFile } from "../inventory.js";
@@ -16,8 +16,7 @@ import {
 } from "../classify.js";
 import { parseWikiMarkdown } from "../../markdown/codec.js";
 import { parseDocument } from "../../markdown/parse.js";
-import { applyOperation } from "../../operations/apply.js";
-import { readFileSync } from "node:fs";
+import { createEntityTypeRegistry } from "../../model/entity.js";
 
 const CORPUS = resolve(__dirname, "..", "..", "..", "..", "test", "fixtures", "wiki-migration", "tier1");
 
@@ -56,6 +55,51 @@ describe("inventory", () => {
     });
     expect(result.files.length).toBe(24);
     expect(result.diagnostics.map((entry) => entry.code)).toEqual(["WIKI_PARSE_ERROR"]);
+  });
+
+  it("parses entities with the Markdown codec and keeps parse diagnostics on the file", () => {
+    const root = mkdtempSync(join(tmpdir(), "mig-parse-"));
+    mkdirSync(join(root, "context"), { recursive: true });
+    const adopted =
+      "---\nname: architecture\nmex:\n  id: mx_01K4FAM7W8N9R3T5Y6Q2ZBCHJD\n  type: architecture\n"
+      + "  status: promoted\n  revision: 1\n  title: architecture\n---\n\n# Architecture\n\nProse.\n";
+    writeFileSync(join(root, "context/architecture.md"), adopted, "utf-8");
+    writeFileSync(
+      join(root, "context/broken.md"),
+      "---\nmex:\n  id: not-an-id\n  type: architecture\n---\n\n# Broken\n",
+      "utf-8",
+    );
+
+    const result = inventoryScaffold({ scaffoldRoot: root });
+    const architecture = fileAt(result, "context/architecture.md");
+    const broken = fileAt(result, "context/broken.md");
+    expect(architecture?.parsed.entities.map((entry) => entry.entity.id)).toEqual(["mx_01K4FAM7W8N9R3T5Y6Q2ZBCHJD"]);
+    expect(architecture?.headings).toEqual(parseDocument(adopted).headings);
+    expect(broken?.parsed.entities).toEqual([]);
+    expect(broken?.parsed.diagnostics.map((entry) => entry.code)).toContain("WIKI_PARSE_ERROR");
+    expect(result.diagnostics).toEqual([]);
+  });
+
+  it("honours a caller-supplied entity type registry", () => {
+    const root = mkdtempSync(join(tmpdir(), "mig-registry-"));
+    mkdirSync(join(root, "context"), { recursive: true });
+    writeFileSync(
+      join(root, "context/runbook.md"),
+      "---\nname: runbook\nmex:\n  id: mx_01K4FAM7W8N9R3T5Y6Q2ZBCHJD\n  type: runbook\n"
+        + "  status: promoted\n  revision: 1\n  title: runbook\n---\n\n# Runbook\n\nSteps.\n",
+      "utf-8",
+    );
+
+    const denied = inventoryScaffold({ scaffoldRoot: root });
+    expect(fileAt(denied, "context/runbook.md")?.parsed.entities).toEqual([]);
+    expect(fileAt(denied, "context/runbook.md")?.parsed.diagnostics.map((entry) => entry.message).join(" "))
+      .toContain("Unknown entity type");
+
+    const allowed = inventoryScaffold({
+      scaffoldRoot: root,
+      registry: createEntityTypeRegistry(["runbook"]),
+    });
+    expect(fileAt(allowed, "context/runbook.md")?.parsed.entities.map((entry) => entry.entity.type)).toEqual(["runbook"]);
   });
 });
 
@@ -173,7 +217,7 @@ describe("classification over the corpus", () => {
       kind: "untyped",
       reason: expect.stringContaining("Declare the type in the file's frontmatter"),
     }]);
-    expect(result.abstentions[0]?.reason).toContain("mex wiki migrate");
+    expect(result.abstentions[0]?.reason).toContain("mex upgrade");
     expect(roleFor(path)).toBeNull();
   });
 
@@ -295,6 +339,28 @@ describe("scaffold walking", () => {
     const result = inventoryScaffold({ scaffoldRoot: root, exclude: ["vendor/**"] });
     expect(result.files.map((file) => file.path)).toEqual(["context/architecture.md"]);
   });
+
+  it("does not inventory a symlink that escapes the scaffold", () => {
+    const root = mkdtempSync(join(tmpdir(), "mig-symlink-"));
+    mkdirSync(join(root, "context"), { recursive: true });
+    writeFileSync(join(root, "context/architecture.md"), "# Architecture\n", "utf-8");
+    const outside = join(root, "..", `outside-${process.pid}.md`);
+    writeFileSync(outside, "# Outside\n", "utf-8");
+    let linked = true;
+    try {
+      symlinkSync(outside, join(root, "escape.md"), "file");
+    } catch {
+      // Windows refuses symlinks without developer mode. Contained files must
+      // still inventory; the escape rule is asserted when the link exists.
+      linked = false;
+    }
+    const result = inventoryScaffold({ scaffoldRoot: root });
+    expect(result.files.map((file) => file.path)).toContain("context/architecture.md");
+    if (linked) {
+      expect(result.files.map((file) => file.path)).toEqual(["context/architecture.md"]);
+      expect(result.diagnostics.map((entry) => entry.code)).toEqual(["PATH_OUTSIDE_SCAFFOLD"]);
+    }
+  });
 });
 
 describe("section extents", () => {
@@ -308,24 +374,7 @@ describe("section extents", () => {
   });
 });
 
-describe("why the adoption order is what it is", () => {
-  /**
-   * The order is a correctness property, and this is the test that provokes it.
-   *
-   * Pinning `orderForAdoption`'s output is a regression detector; it does not
-   * assert the *reason*. What follows adopts a parent and then its child
-   * through the real pipeline and asserts P5 refuses the second — and then
-   * adopts them in the other order and asserts both land. Without this the
-   * constraint is a preference with a passing test in front of it, which is
-   * finding 44's shape exactly.
-   */
-  function scaffoldWith(text: string): string {
-    const root = mkdtempSync(join(tmpdir(), "mig-order-"));
-    mkdirSync(join(root, "context"), { recursive: true });
-    writeFileSync(join(root, "context", "decisions.md"), text, "utf-8");
-    return root;
-  }
-
+describe("nested decision log entities", () => {
   const SOURCE = [
     "---",
     "name: decisions",
@@ -346,57 +395,41 @@ describe("why the adoption order is what it is", () => {
     "",
   ].join("\n");
 
-  function adopt(root: string, ordinal: number, text: string, type: string, opId: string) {
-    return applyOperation(
-      {
-        opId,
-        type: "create-entry",
-        actor: { kind: "human", id: "test" },
-        timestamp: "2026-08-24T00:00:00.000Z",
-        payload: {
-          file: "context/decisions.md",
-          adopt: { at: "heading", ordinal, text },
-          type,
-          title: text,
-        },
-      },
-      { scaffoldRoot: root, unconditional: true },
-    );
-  }
+  const withDecision = SOURCE.replace("### One queue owns a ticket", [
+    "<!-- mex:entity",
+    "id: mx_01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    "type: decision",
+    "revision: 1",
+    "status: promoted",
+    "title: One queue owns a ticket",
+    "-->",
+    "### One queue owns a ticket",
+  ].join("\n"));
 
-  it("refuses the child once its parent is already an entity", () => {
-    const root = scaffoldWith(SOURCE);
-    // Parent first — the wrong order.
-    const parent = adopt(root, 1, "Decision Log", "architecture", "op-parent");
-    expect(parent.ok, parent.diagnostics.map((entry) => entry.message).join(" | ")).toBe(true);
-
-    const child = adopt(root, 2, "One queue owns a ticket", "decision", "op-child");
-    expect(child.ok).toBe(false);
-    expect(child.diagnostics.map((entry) => entry.code)).toContain("WRITE_SCOPE_VIOLATION");
-    // And it says which entity it would have disturbed, rather than failing vaguely.
-    expect(child.diagnostics.map((entry) => entry.message).join(" ")).toContain("which it does not name");
-    // Refused means refused: the file is what the parent adoption left.
-    expect(readFileSync(join(root, "context", "decisions.md"), "utf-8")).not.toContain("type: decision");
+  it("recognizes an existing child without proposing it a second time", () => {
+    const file = inline(withDecision, "context/decisions.md");
+    expect(file.parsed.diagnostics).toEqual([]);
+    expect(file.parsed.entities).toHaveLength(1);
+    expect(classifyFile(file).candidates.map((item) => item.title)).toEqual(["decisions"]);
   });
 
-  it("accepts both when the child is adopted first", () => {
-    const root = scaffoldWith(SOURCE);
-    const child = adopt(root, 2, "One queue owns a ticket", "decision", "op-child");
-    expect(child.ok, child.diagnostics.map((entry) => entry.message).join(" | ")).toBe(true);
-
-    const parent = adopt(root, 1, "Decision Log", "architecture", "op-parent");
-    expect(parent.ok, parent.diagnostics.map((entry) => entry.message).join(" | ")).toBe(true);
-
-    const final = readFileSync(join(root, "context", "decisions.md"), "utf-8");
-    const parsed = parseWikiMarkdown({ path: "context/decisions.md", text: final });
-    expect(parsed.entities.length).toBe(2);
-    expect(parsed.diagnostics).toEqual([]);
-    // The prose survived both insertions, character for character.
-    expect(final).toContain("**Decision:** a ticket has exactly one owning queue.");
-    expect(final).toContain("Prose belonging to the log itself, long enough to be a section of substance.");
+  it("skips a log with both a file entity and an existing child", () => {
+    const complete = withDecision.replace("name: decisions", [
+      "name: decisions",
+      "mex:",
+      "  id: mx_01ARZ3NDEKTSV4RRFFQ69G5FAW",
+      "  type: architecture",
+      "  revision: 1",
+      "  status: promoted",
+      "  title: Decisions",
+    ].join("\n"));
+    const file = inline(complete, "context/decisions.md");
+    expect(file.parsed.diagnostics).toEqual([]);
+    expect(file.parsed.entities).toHaveLength(2);
+    expect(classifyFile(file)).toMatchObject({ skipped: true, candidates: [] });
   });
 
-  it("and orderForAdoption is what produces the accepted order", () => {
+  it("orders the decision before the container and the file", () => {
     const file = inline(SOURCE, "context/decisions.md");
     const container: Candidate = {
       file: "context/decisions.md",
@@ -445,7 +478,7 @@ describe("a declared type (#227)", () => {
   it.each([
     ["an unknown type", "type: subsystem\n", "`subsystem`"],
     ["a Team-owned type", "type: relay\n", "`relay`"],
-    ["a Spec-family type, which only governed Inbox authoring creates", "type: requirement\n", "mex inbox"],
+    ["a Spec-family type, which migration does not adopt", "type: requirement\n", "Spec-family"],
     ["a value that is not a string", "type: [component]\n", "not a type name"],
     ["an empty value", "type: \"\"\n", "not a type name"],
     ["an explicit null", "type: null\n", "not a type name"],

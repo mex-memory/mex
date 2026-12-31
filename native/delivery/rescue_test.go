@@ -54,8 +54,15 @@ CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;`
 	if _, err = snap.Exec(`CREATE TABLE paths(path TEXT PRIMARY KEY, hash TEXT, lang TEXT, is_test INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns TEXT NOT NULL, reason TEXT, name TEXT NOT NULL) WITHOUT ROWID`); err != nil {
 		t.Fatal(err)
 	}
+	// Parsed well before the test: a change written on the same clock tick as
+	// the parse, or backdated before it, would not count as one.
+	parsedAt := time.Now().Add(-2 * time.Hour)
 	for file, symbols := range files {
-		info, err := os.Stat(filepath.FromSlash(f.file(file, "x\n")))
+		p := filepath.FromSlash(f.file(file, "x\n"))
+		if err := os.Chtimes(p, parsedAt, parsedAt); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(p)
 		if err != nil {
 			t.Fatal(err)
 		}

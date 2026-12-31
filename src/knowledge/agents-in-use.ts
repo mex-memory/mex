@@ -55,19 +55,23 @@ function inside(root: string, path: string): boolean {
 
 /** Agents with files in the repo, or whose hooks ran in it on this machine. */
 export function agentsInUse(root: string, mexHome?: string): NativeAgent[] {
+  // Only agents this release writes for count as seen. A sign of one that is
+  // not released yet (a Copilot file) must not stop the installed agents from
+  // being added below, or the repo would get no rule files at all.
+  const released = NATIVE_AGENTS.filter(agent => releaseAgent(agent));
   const seen = new Set<NativeAgent>();
-  for (const agent of NATIVE_AGENTS) if (SIGNS[agent].some(name => existsSync(join(root, name)))) seen.add(agent);
+  for (const agent of released) if (SIGNS[agent].some(name => existsSync(join(root, name)))) seen.add(agent);
   if (mexHome) {
     const realRoot = realPath(root);
     for (const beat of heartbeats(mexHome)) {
-      if ((NATIVE_AGENTS as readonly string[]).includes(beat.agent) && inside(realRoot, beat.cwd)) seen.add(beat.agent as NativeAgent);
+      if ((released as readonly string[]).includes(beat.agent) && inside(realRoot, beat.cwd)) seen.add(beat.agent as NativeAgent);
     }
     // A fresh repo shows no sign yet: the agents MEX installed hooks for on
     // this machine are the ones its sessions will use, so a note written
     // before the first session is already in their rule files.
-    if (!seen.size) for (const agent of installedAgents(mexHome)) seen.add(agent);
+    if (!seen.size) for (const agent of installedAgents(mexHome)) if (released.includes(agent)) seen.add(agent);
   }
-  return NATIVE_AGENTS.filter(agent => seen.has(agent) && releaseAgent(agent));
+  return released.filter(agent => seen.has(agent));
 }
 
 /** Agents with MEX hooks installed on this machine, from the install record. Never throws. */

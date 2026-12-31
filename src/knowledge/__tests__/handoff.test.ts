@@ -21,11 +21,13 @@ function snapshot(value: Record<string, unknown>): void {
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mex-handoff-")); repo = join(root, "Repo"); home = join(root, "user", ".mex");
   mkdirSync(repo); mkdirSync(home, { recursive: true });
+  // runHandoff takes no home; MEX_HOME is the base above .mex, so this resolves to `home`.
+  vi.stubEnv("MEX_HOME", join(root, "user"));
   git(repo, "init", "-b", "main"); git(repo, "config", "user.name", "Alex"); git(repo, "config", "user.email", "alex@example.test");
   writeFileSync(join(repo, "README.md"), "# Billing\nDeploys go to api.example.com.\n"); git(repo, "add", "README.md"); git(repo, "commit", "-m", "init");
   git(repo, "checkout", "-b", "feat/billing");
 });
-afterEach(() => rmSync(root, { recursive: true, force: true }));
+afterEach(() => { vi.unstubAllEnvs(); rmSync(root, { recursive: true, force: true }); });
 
 describe("mex handoff", () => {
   it("names files the same way the hook reads them", () => {

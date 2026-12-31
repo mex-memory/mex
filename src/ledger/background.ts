@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { existsSync, opendirSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
 import { basename, join } from "node:path";
 import { z } from "zod";
+import { offsetDateTime } from "../offset-datetime.js";
 import { filterSession } from "../filter/input.js";
 import { transcriptTail } from "../filter/transcript.js";
 import { binaryFileName } from "../hooks/shim/binary.js";
@@ -24,7 +25,7 @@ const SETTLE_DELAY = 2_000;
 const finish = z.object({
   version: z.literal(1), agent: z.enum(["claude-code", "codex"]),
   project: z.string().regex(/^[gf]-[0-9a-f]{24}$/u), checkout: z.string().min(1).max(4096),
-  session: z.string().min(1).max(256), ended: z.string().datetime({ offset: true }),
+  session: z.string().min(1).max(256), ended: offsetDateTime,
   trial: z.string().regex(/^(?:[0-9a-f]{32})?$/u).default(""),
 }).strict();
 type Finish = z.infer<typeof finish>;

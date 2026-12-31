@@ -27,6 +27,7 @@ on:
       - 'native/**'
       - 'package.json'
       - 'package-lock.json'
+      - 'RELEASE_NOTES.md'
       - 'src/hooks/shim/**'
       - 'src/graph/**'
 

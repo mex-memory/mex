@@ -193,7 +193,7 @@ jobs:
       - name: Run evaluator tests
         run: npm run eval:test
       - run: npm run build
-      - name: Smoke test packed Project Hub
+      - name: Smoke test the packed install
         run: npm run test:hub:package
       - name: Smoke test packed graph CLI
         shell: bash
@@ -221,7 +221,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        # macos-15 arm64 had repeated host acquisition cancellations; Intel
+        # macos-15-intel failed TestNoOpTiming and TestNoOpTimingWithCounters.
+        # Go stays on Apple Silicon via the official macos-26 arm64 runner.
+        os: [ubuntu-24.04, macos-26, windows-2022]
     defaults:
       run:
         working-directory: native
@@ -313,7 +316,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, macos-15, windows-2022]
+        # macOS 15 arm64 hosted runners failed to acquire; CI uses macos-15-intel.
+        os: [ubuntu-24.04, macos-15-intel, windows-2022]
     defaults:
       run:
         working-directory: native/engine
@@ -354,15 +358,14 @@ jobs:
     if: needs.changes.outputs.docs_only != 'true'
     # Filesystem containment, SQLite migration/locking, and packed-install
     # behavior must remain portable whenever local Team state or personal knowledge changes.
-    # Apple silicon runners (macos-15). The Intel pool took 5-11 minutes per part
-    # on the same commit; if arm64 capacity runs short again, route back to
-    # macos-15-intel here.
+    # macOS 15 arm64 hosted runners failed to acquire; both parts use
+    # macos-15-intel. The Intel pool previously took 5-11 minutes per part.
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-2022]
+        os: [macos-15-intel, windows-2022]
         part: [contract, storage-package]
     steps:
       - uses: actions/checkout@v5
@@ -385,13 +388,12 @@ jobs:
           node-version: 22.22.0
           cache: npm
       - run: npm ci --prefer-offline --no-audit --no-fund
-      - name: Run the authoring contract and selected portability tests
+      - name: Run knowledge and delivery portability tests
         if: matrix.part == 'contract'
         run: >-
           npx vitest run --maxWorkers=1
-          test/team-inbox-spec-authoring-real.contract.test.ts
+          test/setup-cli-routing.test.ts
           src/knowledge/__tests__/hints.test.ts
-          src/team/activity/__tests__/repository.test.ts
           test/knowledge-cli.test.ts
           src/knowledge/__tests__/team.test.ts
           src/judge/__tests__/routing.test.ts
@@ -409,35 +411,19 @@ jobs:
           src/knowledge/__tests__/mutations.test.ts
           src/knowledge/__tests__/gates.test.ts
           src/upgrade
-          src/team/local-state/__tests__/team-local-state.test.ts
           src/team/artifacts/__tests__/filesystem.test.ts
           src/team/artifacts/__tests__/filesystem-identity.test.ts
           src/team/artifacts/__tests__/filesystem-publish-failure.test.ts
-          src/team/artifacts/__tests__/workflow-repositories.test.ts
-          src/team/identity/__tests__/member-repository.test.ts
-          src/team/activity/__tests__/legacy.test.ts
-          src/team/relay/cli/__tests__/local-preview.test.ts
-          src/team/workflow/__tests__/repository-team-workflow-port.test.ts
-          test/capabilities.test.ts
           test/telemetry.test.ts
           test/telemetry-context-schema.test.ts
           test/telemetry-project-context.test.ts
           test/telemetry-project-capture.test.ts
-          src/logging/__tests__/policy.test.ts
-          src/setup/__tests__/contact.test.ts
-          src/setup/__tests__/global-install.test.ts
-          src/setup/__tests__/global-install-process.test.ts
           src/controls/__tests__/controls.test.ts
           src/model-runner/__tests__/runner.test.ts
           src/model-runner/__tests__/budget-policy.test.ts
           src/model-runner/__tests__/budget-queue.test.ts
           src/model-runner/__tests__/budget-process.test.ts
-          src/setup/__tests__/headless-population.test.ts
           src/record/__tests__/background.test.ts
-          src/wiki/operations/__tests__/durability.test.ts
-          src/wiki/operations/__tests__/identity-precision.test.ts
-          src/wiki/operations/__tests__/integrity.test.ts
-          src/wiki/index/__tests__/maintenance.test.ts
           src/graph/__tests__/candidate-process.test.ts
           src/graph/__tests__/fingerprint-store-transactions.test.ts
           src/graph/__tests__/store-statements.test.ts
@@ -445,21 +431,6 @@ jobs:
           src/statechart/__tests__/contract.test.ts
           src/statechart/__tests__/repository.test.ts
           src/statechart/__tests__/checker.test.ts
-          test/hub-diagrams-integration.test.ts
-      - name: Run platform-sensitive setup end-to-end tests
-        if: matrix.part == 'contract'
-        # The full interruption matrix runs on Linux in `npm run test`; here only the
-        # cases that touch process launching, line endings and killing a process tree.
-        run: >-
-          npx vitest run --maxWorkers=1 test/setup-e2e-matrix.test.ts
-          -t "populates through the real launcher|fresh clone|setup process is killed|second setup"
-      - name: Run terminal setup acceptance in a Windows console
-        # node-pty is not a project dependency (#311): only this job needs it.
-        if: runner.os == 'Windows' && matrix.part == 'storage-package'
-        shell: bash
-        run: |
-          npm install --no-save --package-lock=false --no-audit --no-fund node-pty@1.1.0
-          npx vitest run --maxWorkers=1 test/setup-terminal-conpty.test.ts
       - run: npm run build
         if: matrix.part == 'storage-package'
       - name: Check controls through the built CLI
@@ -468,9 +439,20 @@ jobs:
       - name: Smoke test the packed install
         if: matrix.part == 'storage-package'
         run: npm run test:hub:package
+      # Exercise the same keyboard, accessibility and recovery flows on macOS
+      # without comparing platform-dependent screenshots to Linux baselines.
+      - name: Check setup, review cards and uninstall in Chromium
+        if: runner.os == 'macOS' && matrix.part == 'storage-package'
+        run: |
+          npx playwright install --only-shell chromium
+          npx playwright test setup-fixture.spec.ts step5-review.spec.ts step7-settings.spec.ts
 
   hub-browser:
     needs: changes
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     if: needs.changes.outputs.docs_only != 'true'
     # Visual baselines are exact for this runner image; do not float with ubuntu-latest.
     runs-on: ubuntu-24.04
@@ -495,13 +477,15 @@ jobs:
           # Chrome apt source so unrelated metadata errors cannot block setup.
           sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources
           npx playwright install --with-deps chromium
-      - run: npm run test:hub:web
-      - run: npm run test:hub:e2e
+      # Unit tests run once. Both browser shards build the same production app.
+      - if: matrix.shard == 1
+        run: npm run test:hub:web
+      - run: npm run test:hub:e2e -- --shard=${{ matrix.shard }}/2
       - name: Upload browser failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: hub-browser-failure-${{ github.run_attempt }}
+          name: hub-browser-failure-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
             playwright-report/
             test-results/

@@ -1,6 +1,7 @@
 import { lstatSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { offsetDateTime } from "../offset-datetime.js";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import { shortHash } from "../record/project.js";
@@ -8,6 +9,7 @@ import { containedDirectory, readBoundedTextFile, readEntryFile, personalReadGua
 import { parseEntry, type KnowledgeEntry } from "../knowledge/entry.js";
 import { repoFile } from "../knowledge/references.js";
 import { assertNoSecrets } from "../knowledge/gates.js";
+import { isUnsupportedInference } from "../knowledge/unsupported.js";
 import { hash } from "../judge/evidence.js";
 import { replyContexts } from "./transcript.js";
 import { sessionWorkEnabled } from "../judge/session.js";
@@ -23,8 +25,8 @@ export interface FilterInput { messages: Message[]; notes: NoteInput[]; files: A
 export interface ScanWindow { after: number; carry?: number[]; deferred?: number[]; through?: number; more?: boolean; }
 interface Journal { id: number; session_id: string; ts: string; text: string; marks: string; last_seen_at: string; paused: number; agent: string; }
 const Metadata = z.object({ version: z.literal(1), project_id: z.string(), checkout: z.string(), agent: z.string(),
-  session_id: z.string(), seen_at: z.string().datetime({ offset: true }), finished: z.boolean(), transcript: z.string().max(4096),
-  branch: z.string().min(1).max(1024).optional(), head: z.string().regex(/^[a-f0-9]{40,64}$/u).optional(), position_at: z.string().datetime({ offset: true }).optional() }).strict();
+  session_id: z.string(), seen_at: offsetDateTime, finished: z.boolean(), transcript: z.string().max(4096),
+  branch: z.string().min(1).max(1024).optional(), head: z.string().regex(/^[a-f0-9]{40,64}$/u).optional(), position_at: offsetDateTime.optional() }).strict();
 export const ackKey = (session: string) => `filter.session.${shortHash(session)}`;
 export function acknowledged(writer: RecordWriter, project: string, session: string): number {
   const n = Number(writer.setting(project, ackKey(session)) ?? 0);
@@ -47,10 +49,21 @@ export function filterSession(writer: Pick<RecordWriter, "location">, project: s
   const parsed = Metadata.safeParse(value);
   return parsed.success && parsed.data.project_id === project && parsed.data.checkout === checkout && parsed.data.session_id === session ? parsed.data : undefined;
 }
+/** Personal copy first, then the tracked team file. Identity is the stored entry, never the id alone. */
+function readDeliveredEntry(personal: string | undefined, checkout: string, id: string): KnowledgeEntry | undefined {
+  if (!/^mx_[a-z0-9]{6,64}$/u.test(id)) return undefined;
+  if (personal) {
+    const raw = readEntryFile(join(personal, `${id}.md`));
+    if (raw) return parseEntry(raw);
+  }
+  const file = repoFile(checkout, `.mex/learned/${id}.md`);
+  const raw = file && readEntryFile(file);
+  return raw ? parseEntry(raw) : undefined;
+}
 export function timestampNs(value: string): bigint | undefined {
   const milliseconds = Date.parse(value);
   if (!Number.isFinite(milliseconds)) return undefined;
-  const fraction = (value.match(/\.(\d+)(?:Z|[+-]\d{2}:\d{2})$/u)?.[1] ?? "").padEnd(9, "0").slice(3, 9);
+  const fraction = (value.match(/\.(\d+)(?:Z|[+-]\d{2}:?\d{2})$/u)?.[1] ?? "").padEnd(9, "0").slice(3, 9);
   return BigInt(milliseconds) * 1_000_000n + BigInt(fraction || "0");
 }
 function heartbeat(writer: RecordWriter, agent: string, session: string): bigint | undefined {
@@ -87,6 +100,7 @@ function personalNotes(writer: RecordWriter, project: string): NoteInput[] {
     if (raw === undefined) continue;
     const entry = parseEntry(raw);
     if (`${entry.mex.id}.md` !== name || entry.mex.status !== "active" || entry.mex.checks.length
+      || entry.mex.source.type !== "person" || entry.mex.evidence !== "person" || !entry.mex.source.quote?.trim()
       || writer.setting(project, `knowledge.retired.${entry.mex.id}`)
       || writer.setting(project, `filter.note.${entry.mex.id}`) === hash(raw)) continue;
     notes.push({ id: entry.mex.id, path, hash: hash(raw), entry });
@@ -120,11 +134,16 @@ export function filterInput(writer: RecordWriter, project: string, params: Filte
     if (hooks?.diagnostic) throw new Error("The filter needs a compatible capture journal.");
     const after = Math.max(scan?.after ?? 0, Number(writer.setting(project, "journal.consumed") ?? 0));
     const carry = (scan?.carry ?? []).filter(n => Number.isSafeInteger(n) && n > 0).slice(0, 19);
-    const rows = hooks?.all<Journal>(`SELECT j.id,j.session_id,j.ts,j.text,j.marks,s.last_seen_at,s.paused,s.agent FROM journal j
+    // Opt-out scans still advance by row ID, without loading typed content or looking up transcripts.
+    const statements = statementsOn(writer);
+    const window = `FROM journal j
       JOIN sessions s ON s.session_id=j.session_id WHERE s.project_id=? AND s.checkout=? AND j.kind='typed' AND (j.id>? ${carry.length ? `OR j.id IN (${carry.map(() => "?").join(",")})` : ""})
-      ORDER BY j.id LIMIT ?`, project, params.checkout, after, ...carry, FILTER_LIMITS.rows + carry.length) ?? [];
+      ORDER BY j.id LIMIT ?`;
+    const args = [project, params.checkout, after, ...carry, FILTER_LIMITS.rows + carry.length];
+    const rows = statements ? hooks?.all<Journal>(`SELECT j.id,j.session_id,j.ts,j.text,j.marks,s.last_seen_at,s.paused,s.agent ${window}`, ...args) ?? [] : [];
     if (scan) {
-      const page = rows.filter(r => r.id > after);
+      const ids = statements ? rows : hooks?.all<{ id: number }>(`SELECT j.id ${window}`, ...args) ?? [];
+      const page = ids.filter(r => r.id > after);
       scan.through = page.at(-1)?.id ?? scan.after; scan.more = page.length >= FILTER_LIMITS.rows;
     }
     const eligible = rows.filter(row => {
@@ -139,9 +158,6 @@ export function filterInput(writer: RecordWriter, project: string, params: Filte
       if (meta?.transcript) transcripts.set(row.session_id, { path: meta.transcript, agent: meta.agent === "claude-code" ? "claude" : "codex" });
       return true;
     });
-    // Learning from typed statements is opt-in: while it is off the filter
-    // only gives explicit notes their checks, and typed text never reaches it.
-    if (!statementsOn(writer)) eligible.length = 0;
     if (scan) scan.deferred = !cheap && eligible.length < 20 ? eligible.map(r => r.id).slice(0, 19) : [];
     const notes = personalNotes(writer, project);
     if (!notes.length && (!eligible.length || (!cheap && eligible.length < 20 && Date.parse(eligible[0]!.ts) > now - FILTER_LIMITS.ageMs))) return undefined;
@@ -156,17 +172,13 @@ export function filterInput(writer: RecordWriter, project: string, params: Filte
     }
     // Replies are transient context only and can never satisfy quote validation.
     for (const [session, transcript] of transcripts) replyContexts(transcript.path, transcript.agent, messages.filter(m => m.session === session));
-    const known = new Map<string, string>();
-    const personal = containedDirectory(writer.location.home, ["projects", project, "notes"]);
+    const known = new Map<string, string | null>();
     // A delivered id is retained even when its original text is no longer available.
-    if (personal) for (const id of delivered) if (/^mx_[a-z0-9]{6,64}$/u.test(id)) {
-      const raw = readEntryFile(join(personal, `${id}.md`));
-      if (raw) known.set(id, parseEntry(raw).text);
-    }
-    for (const id of delivered) if (!known.has(id) && /^mx_[a-z0-9]{6,64}$/u.test(id)) {
-      const file = repoFile(params.checkout, `.mex/learned/${id}.md`);
-      const raw = file && readEntryFile(file);
-      if (raw) known.set(id, parseEntry(raw).text);
+    // Unsupported inferences, including retired copies, keep the id and withhold the text.
+    const personal = containedDirectory(writer.location.home, ["projects", project, "notes"]);
+    for (const id of delivered) {
+      const entry = readDeliveredEntry(personal, params.checkout, id);
+      if (entry) known.set(id, isUnsupportedInference(entry) ? null : entry.text);
     }
     let deliveredBytes = 0;
     const input = { messages, notes, files: contextFiles(params.checkout, messages, notes),

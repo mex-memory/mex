@@ -19,12 +19,13 @@ import { handoffLeftovers } from "./handoff.js";
 import { hasSecret, ownWords, sanitizeText, stripHidden } from "./gates.js";
 import { references, type References } from "./references.js";
 import { claimHash } from "./state.js";
+import { isUnsupportedInference, UNSUPPORTED_INFERENCE_REASON } from "./unsupported.js";
 
 export type Verdict = "held" | "changed" | "broken" | "unknown";
 type Level = "team" | "personal" | "hint";
 
-export interface CheckResult { index: number; kind: string; role: string; status: "pass" | "fail" | "gone" | "floor"; reason?: string; now?: unknown; files_changed?: string[]; }
-export interface NativeItem { id: string; level: Level; path: string; kind: string; status: string; verdict: Verdict; entry_hash?: string; rule_evidence?: string[]; rule_evidence_pending?: boolean; label?: "checked by model"; }
+export interface CheckResult { index: number; kind: string; role: string; status: "pass" | "fail" | "gone" | "floor"; reason?: string; missing_direct_call?: boolean; now?: unknown; files_changed?: string[]; }
+export interface NativeItem { conflict?: string; id: string; level: Level; path: string; kind: string; status: string; verdict: Verdict; entry_hash?: string; rule_evidence?: string[]; rule_evidence_pending?: boolean; label?: "checked by model"; }
 export interface NativeReport {
   ok: true; stored: boolean; items: NativeItem[] | null;
   results: Array<{ entry_id: string; verdict: Verdict; checks: CheckResult[]; inputs?: Record<string, string>; evaluation_hash?: string }> | null;
@@ -32,6 +33,7 @@ export interface NativeReport {
 }
 
 export interface CheckedEntry {
+  conflict?: string;
   id: string; level: Level; path: string; kind: string; verdict: Verdict; one_line: string;
   checks: CheckResult[];
 }
@@ -221,7 +223,7 @@ function conformance(recordDirectory: string, projectId: string, root: string, e
   });
   try {
     for (const { entry, path } of entries) {
-      if (entry.mex.status !== "active") continue;
+      if (entry.mex.status !== "active" || isUnsupportedInference(entry)) continue;
       for (const when of entry.mex.when ?? []) {
         if (when.type !== "anti" || when.match !== "literal") continue;
         const id = patternId(when.pattern);
@@ -284,7 +286,9 @@ export function runCheck(options: CheckOptions): CheckReport {
   if (binary) {
     const native = runNative(binary, {
       action: "evaluate", checkout: root, project_id: project.projectId, mex_home: project.location.home,
-      record_directory: project.location.directory, store: !diff && homeExists && existsSync(project.location.hooks), team_only: !!diff,
+      record_directory: project.location.directory, team_only: !!diff,
+      // The first local check can precede the first session. Never provision a store for CI or a standalone repo.
+      store: !diff && homeExists && (project.registered || existsSync(project.location.hooks)),
     });
     report.source = "native";
     const checks = new Map((native.results ?? []).map(r => [r.entry_id, r.checks]));
@@ -301,6 +305,7 @@ export function runCheck(options: CheckOptions): CheckReport {
       report.entries.push({ id: entry.mex.id, level: f.level, path: f.path, kind: entry.mex.kind, verdict: cached?.get(entry.mex.id) ?? "unknown", one_line: entry.mex.one_line, checks: [] });
     }
   }
+  withholdUnsupported(report, parsed, files);
   for (const e of report.entries) report.counts[e.verdict]++;
 
   // A broken team entry is a proven problem: a complete check failed. With
@@ -310,7 +315,8 @@ export function runCheck(options: CheckOptions): CheckReport {
     || !!entry?.mex.checks.some(c => Object.keys(c.files).some(f => touched.has(f)) || ("file" in c.target && touched.has(String(c.target.file))));
   for (const e of report.entries) {
     const parsedEntry = parsed.get(e.path);
-    if (e.verdict === "broken" && e.level === "team" && parsedEntry?.mex.status === "active" && touches(e.path, parsedEntry)) {
+    if (e.verdict === "broken" && e.level === "team" && parsedEntry?.mex.status === "active" && touches(e.path, parsedEntry)
+      && parsedEntry && !isUnsupportedInference(parsedEntry)) {
       const why = e.checks.find(c => c.role === "complete" && (c.status === "fail" || c.status === "gone"))?.reason;
       report.findings.push({ kind: diff ? "diff" : "store", id: e.id, path: e.path, message: `no longer true${why ? `: ${why}` : ""}`, proven: true });
     }
@@ -318,13 +324,14 @@ export function runCheck(options: CheckOptions): CheckReport {
   const source = references(root);
   report.findings.push(...storeGates(files, source));
   for (const gap of source.gaps) report.findings.push({ kind: "store", path: root, message: gap, proven: false });
-  const withEntries = [...parsed.entries()].map(([path, entry]) => ({ path, entry }));
+  // Unsupported automatic facts have no check authority, including a preceding anti trigger.
+  const withEntries = [...parsed.entries()].filter(([, entry]) => !isUnsupportedInference(entry)).map(([path, entry]) => ({ path, entry }));
   if (!diff && homeExists) report.findings.push(...conformance(project.location.directory, project.projectId, root, withEntries, files.filter(f => f.level === "team").map(f => f.path)));
   if (diff) report.findings.push(...diffConformance(root, diff, withEntries));
   // A handoff closes before its branch merges; one left in a pull request to
   // the default branch would reach everyone.
   if (diff) for (const left of handoffLeftovers(root, diff)) {
-    report.findings.push({ kind: "diff", path: join(root, left.path), message: `a handoff is still in this branch; run \`mex handoff done\` and commit the deletion before merging`, proven: left.proven });
+    report.findings.push({ kind: "diff", path: join(root, left.path), message: `a handoff is still in this branch; inspect the file to find its owner branch, only use \`mex handoff done --branch <name>\` for the correct owner, and commit the deletion before merging`, proven: left.proven });
   }
 
   report.problems = report.findings.filter(f => f.proven).length;
@@ -337,7 +344,7 @@ function diffConformance(root: string, base: string, entries: Array<{ entry: Kno
   const added = addedLines(root, base);
   const findings: Finding[] = [];
   for (const { entry, path } of entries) {
-    if (entry.mex.status !== "active") continue;
+    if (entry.mex.status !== "active" || isUnsupportedInference(entry)) continue;
     for (const when of entry.mex.when ?? []) {
       if (when.type !== "anti" || when.match !== "literal") continue;
       for (const [file, lines] of added) {
@@ -348,6 +355,29 @@ function diffConformance(root: string, base: string, entries: Array<{ entry: Kno
     }
   }
   return findings;
+}
+
+/** Mark old automatic code-facts withheld even when a cached or native check held.
+ * Keep the id for audit; drop the instruction and check content so they have no authority. */
+function withholdUnsupported(report: CheckReport, parsed: Map<string, KnowledgeEntry>, files: Array<{ path: string; level: Level }>): void {
+  const byId = new Map([...parsed.values()].map(entry => [entry.mex.id, entry]));
+  const seen = new Set(report.entries.map(entry => entry.id));
+  for (const item of report.entries) {
+    const entry = parsed.get(item.path) ?? byId.get(item.id);
+    if (!entry || !isUnsupportedInference(entry)) continue;
+    item.verdict = "broken";
+    item.conflict = UNSUPPORTED_INFERENCE_REASON;
+    item.one_line = "";
+    item.checks = [];
+  }
+  for (const file of files) {
+    const entry = parsed.get(file.path);
+    if (!entry || seen.has(entry.mex.id) || !isUnsupportedInference(entry)) continue;
+    report.entries.push({
+      id: entry.mex.id, level: file.level, path: file.path, kind: entry.mex.kind, verdict: "broken",
+      one_line: "", checks: [], conflict: UNSUPPORTED_INFERENCE_REASON,
+    });
+  }
 }
 
 /** Verdicts the evaluator last saved for this checkout, read-only. */
@@ -372,9 +402,12 @@ export function formatCheck(report: CheckReport, root: string): string {
   if (!report.entries.length) lines.push("No knowledge entries here yet.");
   else lines.push(`${report.counts.held} held, ${report.counts.changed} being checked, ${report.counts.broken} withheld, ${report.counts.unknown} unknown`);
   for (const e of report.entries.filter(e => e.verdict !== "held").sort((a, b) => a.verdict.localeCompare(b.verdict))) {
+    const withheld = e.conflict === UNSUPPORTED_INFERENCE_REASON;
     // 0.8 notes link symbols as [`name()`](mex://function:<hash>): show the name, not the hash.
-    lines.push(`  ${MARK[e.verdict].padEnd(13)} ${e.id} [${e.level}] ${e.one_line.replace(/\[([^\]\n]*)\]\(mex:\/\/[^)\s]*\)/gu, "$1")}`);
-    for (const c of e.checks.filter(c => c.status !== "pass" && c.reason)) lines.push(`      ${c.role} ${c.kind}: ${c.reason}`);
+    const claim = withheld ? "" : e.one_line.replace(/\[([^\]\n]*)\]\(mex:\/\/[^)\s]*\)/gu, "$1");
+    lines.push(`  ${MARK[e.verdict].padEnd(13)} ${e.id} [${e.level}]${claim ? ` ${claim}` : ""}`);
+    if (e.conflict) lines.push(`      ${e.conflict}`);
+    if (!withheld) for (const c of e.checks.filter(c => c.status !== "pass" && c.reason)) lines.push(`      ${c.role} ${c.kind}: ${c.reason}`);
   }
   for (const kind of ["store", "conformance", "diff"] as const) {
     const items = report.findings.filter(f => f.kind === kind);

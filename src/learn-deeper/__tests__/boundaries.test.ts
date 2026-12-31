@@ -4,10 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { rebaselineFailedCheck } from "../../judge/replies.js";
+import type { Dropped, Proposal } from "../../knowledge/gate-types.js";
 import { openRecord } from "../../record/index.js";
 import { clearLearningRows, learningRunPrefix } from "../../record/learning-rows.js";
 import { dispositionKey, mergeDispositions, readDispositions } from "../dispositions.js";
 import { linterRuleEnabled } from "../linter-config.js";
+import { publicationDropsKey, readPublicationDrops, recordPublicationDrops } from "../publication-drops.js";
 import { reviewBoundaryNotes } from "../review-policy.js";
 import { learnedStatus } from "../route.js";
 import { trialFollowCounts } from "../trial-outcomes.js";
@@ -46,6 +48,28 @@ it("keeps per-candidate dispositions after the run's raw rows are deleted", () =
     clearLearningRows(writer.db, project, job);
     expect(writer.setting(project, rawKey)).toBeUndefined();
     expect(readDispositions(writer.setting(project, dispositionKey(job)))).toEqual([{ id: "gh:pr:1", disposition: "interrupted" }]);
+  } finally { writer.close(); }
+});
+
+it("bounds publication diagnostics and omits arbitrary evaluator text", () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "mex-publication-drops-")));
+  roots.push(root);
+  const checkout = join(root, "repo");
+  mkdirSync(checkout);
+  const writer = openRecord({ projectPath: checkout, home: join(root, "home"), create: true });
+  try {
+    const project = writer.checkout(checkout)!.project_id, job = "job-1";
+    const proposals: Proposal[] = Array.from({ length: 40 }, (_, i) => ({
+      id: "mx_example" + i, producer: "learn-deeper", kind: "rule", text: "Use the stable renderer.",
+      model: "none", source: { type: "review", ref: "https://example.invalid/pull/1" },
+    }));
+    const drop: Dropped = { status: "dropped", reason: "check-fails", detail: "This contains private source text." };
+    recordPublicationDrops(writer, project, job, proposals, proposals.map(() => drop));
+    const stored = writer.setting(project, publicationDropsKey(job));
+    expect(stored).not.toContain(drop.detail);
+    expect(readPublicationDrops(stored)).toEqual(proposals.slice(0, 32).map(({ id }) => ({
+      entryId: id, reason: "check-fails", detail: "A check did not pass.",
+    })));
   } finally { writer.close(); }
 });
 

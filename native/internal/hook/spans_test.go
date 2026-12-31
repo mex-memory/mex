@@ -42,7 +42,8 @@ func TestCodexSearchSpanThroughHook(t *testing.T) {
 			}
 			payload["cwd"] = root
 			payload["session_id"] = tc.name
-			delete(payload, "transcript_path")
+			// A person's thread always names a rollout; this one is not there.
+			payload["transcript_path"] = filepath.Join(t.TempDir(), "rollout-"+tc.name+".jsonl")
 			if tc.output != "" {
 				payload["tool_input"] = map[string]string{"command": "rg -n -H add math.js"}
 				payload["tool_response"] = tc.output

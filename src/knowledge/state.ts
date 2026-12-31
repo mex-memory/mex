@@ -1,8 +1,15 @@
 import { createHash } from "node:crypto";
 import { RecordReader, type RecordWriter } from "../record/index.js";
-import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, validateEntry, type KnowledgeEntry } from "./entry.js";
+import { EntryIdSchema, isLearnedEntry, KNOWLEDGE_LIMITS, KnowledgeError, serializeEntry, validateEntry, type KnowledgeEntry } from "./entry.js";
+import { LEARNED_TRIAL_LABEL } from "../learn-deeper/trial-outcomes.js";
 
 const RETIRED = "knowledge.retired.";
+export const KEPT_PREFIX = "knowledge.kept.";
+/**
+ * What MEX keeps of an item when it's retired: its one line for the Forgotten
+ * list, and for a trial the whole entry as it was, so the person can restore it.
+ */
+export interface KeptItem { one_line: string; kind: string; trial?: true; raw?: string }
 export type Retirement = NonNullable<KnowledgeEntry["mex"]["retired"]>;
 export interface Tombstone { id: string; retired: Retirement; claim_hash: string; }
 
@@ -62,11 +69,37 @@ export function tombstone(writer: RecordWriter, projectId: string, id: string): 
   } catch { throw new KnowledgeError("INVALID_STATE", "The entry's local retirement record is invalid; it remains hidden."); }
 }
 
-/** Must be called in the writer's transaction. There is no resurrection operation. */
+/** Must be called in the writer's transaction. Only a dropped trial can come back, through restoreDropped. */
 export function saveTombstone(writer: RecordWriter, projectId: string, entry: KnowledgeEntry, retired: Retirement): Tombstone {
   if (!EntryIdSchema.safeParse(entry.mex.id).success) throw new KnowledgeError("INVALID_ID", "Invalid entry id.");
   validateEntry({ ...entry, mex: { ...entry.mex, status: "retired", retired } });
-  return saveHashedTombstone(writer, projectId, { id: entry.mex.id, retired, claim_hash: claimHash(entry.text) });
+  const fresh = writer.setting(projectId, RETIRED + entry.mex.id) === undefined;
+  const marker = saveHashedTombstone(writer, projectId, { id: entry.mex.id, retired, claim_hash: claimHash(entry.text) });
+  if (fresh) saveKept(writer, projectId, entry);
+  return marker;
+}
+
+function saveKept(writer: RecordWriter, projectId: string, entry: KnowledgeEntry): void {
+  const trial = entry.mex.status === "active" && isLearnedEntry(entry.mex) && Boolean(entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL));
+  const kept: KeptItem = { one_line: entry.mex.one_line, kind: entry.mex.kind, ...(trial ? { trial: true as const, raw: serializeEntry(entry) } : {}) };
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
+    .run(projectId, KEPT_PREFIX + entry.mex.id, JSON.stringify(kept));
+}
+
+/** A trial the person dropped (not one they marked wrong) that MEX kept whole. */
+export function restorableTrial(kept: KeptItem | undefined, marker: { retired?: { by?: unknown } } | undefined): kept is KeptItem & { raw: string } {
+  return Boolean(kept?.trial && kept.raw && marker?.retired?.by === "mex forget");
+}
+
+/** The kept copy of a retired item, or undefined when none was kept or it can't be read. */
+export function readKept(value: string | undefined | null): KeptItem | undefined {
+  if (!value || Buffer.byteLength(value) > KNOWLEDGE_LIMITS.entryBytes + 4096) return undefined;
+  try {
+    const parsed = JSON.parse(value) as KeptItem;
+    if (typeof parsed?.one_line !== "string" || typeof parsed.kind !== "string") return undefined;
+    if (parsed.raw !== undefined && (typeof parsed.raw !== "string" || parsed.trial !== true)) return undefined;
+    return parsed;
+  } catch { return undefined; }
 }
 /** Hint expiry can finish even if the disposable hint copy is already missing. */
 export function saveHashedTombstone(writer: RecordWriter, projectId: string, marker: Tombstone): Tombstone {

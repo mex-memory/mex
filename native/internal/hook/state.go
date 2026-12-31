@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,13 +13,18 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/rapid"
+	"github.com/mex-memory/mex/native/internal/startup"
+	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
 
 // home is where the shim looks for the person's files. Tests point it at a
 // temp folder through the environment.
 type home struct {
+	prepared      *startup.Snapshot
 	afterOutput   func(func()) // receipt callbacks run only after a complete stdout write
+	afterRun      func(func()) // release resources even when stdout fails
 	deliveryError func(error)  // explicit diagnostic mode only; never model context
 	deliveryTrace func(string, time.Duration)
 	scorer        string // MEX_DELIVERY_SCORER override; no I/O
@@ -35,7 +41,16 @@ type home struct {
 	levers        leverOptions
 	// getenv is the hook's environment, for marks such as a scripted prompt.
 	getenv Env
+	// giveUp is when this call stops so the host does not kill it.
+	// Zero means this agent has no installed timeout to beat.
+	giveUp time.Time
+	gaveUp bool
+	// guard is this call's clock and step; nil outside Run.
+	guard *runGuard
 }
+
+// at names the step this call is in, for a slow call's mark.
+func (h home) at(step string) { h.guard.at(step) }
 
 func homeFrom(getenv Env) home {
 	user := getenv("HOME")
@@ -51,11 +66,7 @@ func homeFrom(getenv Env) home {
 	if h.claude == "" && user != "" {
 		h.claude = filepath.Join(user, ".claude")
 	}
-	if base := strings.TrimSpace(getenv("MEX_HOME")); base != "" {
-		h.mex = filepath.Join(base, ".mex")
-	} else if user != "" {
-		h.mex = filepath.Join(user, ".mex")
-	}
+	h.mex = startup.Home(getenv)
 	if codex := strings.TrimSpace(getenv("CODEX_HOME")); codex != "" {
 		h.codex = codex
 	} else if user != "" {
@@ -66,6 +77,9 @@ func homeFrom(getenv Env) home {
 
 // mexInstalled reports whether MEX's folder exists. The shim never creates it.
 func (h home) mexInstalled() bool {
+	if h.prepared != nil && h.prepared.Ready {
+		return true
+	}
 	if h.mex == "" {
 		return false
 	}
@@ -88,56 +102,18 @@ func (h home) claudeDirectory() string {
 const heartbeatMaxAge = 7 * 24 * time.Hour
 
 // safeName keeps a name usable as one file name on every OS.
-func safeName(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
-		if !ok {
-			b[i] = '_'
-		}
-	}
-	if len(b) == 0 || string(b) == "." || string(b) == ".." {
-		return "_"
-	}
-	return string(b)
-}
-
+func safeName(s string) string { return rapid.SafeName(s) }
 func (h home) heartbeatDir(agent string) string {
 	return filepath.Join(h.mex, "heartbeats", safeName(agent))
 }
 
-type heartbeatFile struct {
-	Agent     string `json:"agent"`
-	SessionID string `json:"session_id"`
-	Cwd       string `json:"cwd"`
-	Started   string `json:"started"`
-	// Ended is set by SessionEnd: MEX's rule files may be rebuilt now. The
-	// file stays, so a resumed session keeps its once-per-session state.
-	Ended string `json:"ended,omitempty"`
-}
+type heartbeatFile = rapid.HeartbeatFile
 
 // beat records that a session's hooks ran. The file's modification time is the
 // last call; its contents say which session it is. Errors are ignored. Callers
 // check that MEX is installed first: this would create its folder otherwise.
-func (h home) beat(agent, sessionID, cwd string, sessionStart bool, now time.Time) {
-	if sessionID == "" {
-		return
-	}
-	dir := h.heartbeatDir(agent)
-	file := filepath.Join(dir, safeName(sessionID))
-	// A (re)starting session rewrites its file, clearing an earlier end.
-	if !sessionStart && os.Chtimes(file, now, now) == nil {
-		return
-	}
-	if os.MkdirAll(dir, 0o700) != nil {
-		return
-	}
-	body, _ := json.Marshal(heartbeatFile{Agent: agent, SessionID: sessionID, Cwd: cwd, Started: now.UTC().Format(time.RFC3339)})
-	_ = os.WriteFile(file, body, 0o600)
-	_ = os.Chtimes(file, now, now)
-	if sessionStart {
-		h.pruneHeartbeats(dir, now)
-	}
+func (h home) beat(agent, session, cwd string, start bool, now time.Time) {
+	rapid.Beat(h.heartbeatDir(agent), agent, session, cwd, start, now, h.pruneHeartbeats)
 }
 
 // endBeat marks a session ended. Errors are ignored.
@@ -158,6 +134,30 @@ func (h home) endBeat(agent, sessionID string, now time.Time) {
 	body, _ := json.Marshal(beat)
 	_ = os.WriteFile(file, body, 0o600)
 	_ = os.Chtimes(file, now, now)
+}
+
+// sawSession reports whether any earlier hook of this session ran here: it
+// left a heartbeat, or a session row if its heartbeat was since pruned. A
+// session end with neither is a thread no other hook saw, such as the Codex
+// app's hidden thread, whose end payload lacks the mark that skips the rest.
+// Any doubt counts as seen, so a real session always closes.
+func (h home) sawSession(agent, sessionID, recordDirectory string) bool {
+	if sessionID == "" {
+		return true
+	}
+	if _, err := os.Lstat(filepath.Join(h.heartbeatDir(agent), safeName(sessionID))); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if _, err := os.Lstat(filepath.Join(recordDirectory, "hooks.db")); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	hooks, err := localrecord.OpenHooks(hooksLocation(h, recordDirectory))
+	if err != nil {
+		return true
+	}
+	defer hooks.Close()
+	session, err := hooks.Session(sessionID)
+	return err != nil || session != nil
 }
 
 func (h home) pruneHeartbeats(dir string, now time.Time) {

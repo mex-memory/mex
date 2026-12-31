@@ -18,9 +18,7 @@ import { FingerprintStore } from "../src/graph/fingerprint-store.js";
 import { MinHashReconciler } from "../src/graph/reconcile-engine.js";
 import { WIKI_CORPUS_LIMITS } from "../src/wiki/index/corpus-policy.js";
 import { createGroundingGraph, deriveGrounding } from "../src/wiki/grounding/adapter.js";
-import { resolveGrounding } from "../src/wiki/grounding/resolve.js";
-import { rebuildWikiIndex } from "../src/wiki/index/rebuild.js";
-import { knowledgeRecordsFor } from "../src/wiki/cli/for-code.js";
+import { readLegacyScaffold } from "../src/upgrade/legacy-reader.js";
 
 // `impact` reads knowledge links from the committed scaffold (#224). Every
 // graph here is built by `mex graph` alone: no setup, sync or ground, so the
@@ -234,8 +232,8 @@ describe("impact reads committed groundings (#224)", () => {
     expect(records.some((record) => record.type === "defines")).toBe(true);
   });
 
-  it("returns the same scaffold files as wiki for-code for each grounded node", async () => {
-    const fixture = await built("mex-impact-for-code-");
+  it("agrees with the upgrade reader on each node's grounded files without an index", async () => {
+    const fixture = await built("mex-impact-upgrade-");
     const scaffold = join(fixture.root, ".mex");
     const db = openGraphDatabase(fixture.dbPath);
     const engine = createGraphEngine({ rootDir: fixture.root });
@@ -253,22 +251,22 @@ describe("impact reads committed groundings (#224)", () => {
         withFingerprints(mexShape("mixed", "mx_01KRMEXM00JAAVJPQVVRX8N56V", [fixture.parent], [fixture.leaf])));
       writeFileSync(join(scaffold, "patterns", "callers.md"),
         withFingerprints(mexShape("callers", "mx_01M1M0CJJD2AQZ6XKHV4VKYTGJ", [fixture.parent])));
-      rebuildWikiIndex({
-        scaffoldRoot: scaffold,
-        indexPath: join(scaffold, "wiki.db"),
-        resolveGrounding: (grounding) => resolveGrounding(grounding, seam),
-      });
     } finally {
       engine.close();
       db.close();
     }
 
     const records = await impact("leaf", fixture.root);
+    const snapshot = readLegacyScaffold(fixture.root);
+    expect(snapshot.complete).toBe(true);
+    expect(existsSync(join(scaffold, "wiki.db"))).toBe(false);
     for (const node of [fixture.leaf, fixture.parent]) {
       const fromImpact = groundings(records).filter((record) => record.node === node).map((record) => record.file);
-      const fromWiki = knowledgeRecordsFor([node], {}, fixture.root).map((record) => `.mex/${record.file}`).sort();
-      expect(fromImpact.length).toBeGreaterThan(0);
-      expect(fromImpact).toEqual(fromWiki);
+      const fromUpgrade = snapshot.documents.filter(doc =>
+        doc.parsed.entities.some(({ entity }) => entity.groundsTo.some(link => link.node === node)),
+      ).map(doc => doc.path).sort();
+      expect(fromImpact).toHaveLength(2);
+      expect(fromImpact).toEqual(fromUpgrade);
     }
   });
 });

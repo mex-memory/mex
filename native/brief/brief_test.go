@@ -11,6 +11,7 @@ import (
 
 	"github.com/mex-memory/mex/native/check"
 	"github.com/mex-memory/mex/native/internal/crossing"
+	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/workset"
 )
 
@@ -440,11 +441,10 @@ func TestStaleNoteInMexRuleFilesIsRetractedAndRebuildAsked(t *testing.T) {
 	}
 }
 
-// On a busy machine the rule-file check can run out of time in the middle
-// of a note. That note wasn't checked: it gets no "no longer matches the
-// code" correction, and since the rule files are then set aside, the brief
-// gives it instead, checked without that limit.
-func TestNoteCutOffByTheRuleFileCheckStillReachesTheBrief(t *testing.T) {
+// The rule-file check has no clock: a loaded line is judged the same on a
+// busy machine as on an idle one, and by the same file limit the stage uses.
+// A held note whose file is past a hook's old read limit is not called stale.
+func TestTheRuleFileCheckDoesNotDependOnTheClock(t *testing.T) {
 	opts := setup(t)
 	opts.Agent = "claude-code"
 	checks := "\n    - kind: key\n      role: complete\n      target: {file: package.json, pointer: /scripts/test}\n      saw: {value: vitest}\n      files: {}"
@@ -452,18 +452,18 @@ func TestNoteCutOffByTheRuleFileCheckStillReachesTheBrief(t *testing.T) {
 	text := "<!-- mex:generated -->\n- Tests run with vitest. <!-- mx_note02 -->\n"
 	put(t, opts.Checkout, ".claude/rules/mex-local.md", text)
 	manifest(t, opts.MexHome, "projects/"+project+"/native-local.json", ".claude/rules/mex-local.md", text)
-	put(t, opts.Checkout, "package.json", `{"scripts":{"test":"vitest"}}`)
-	// The check starts in time by its own clock, but its deadline has already
-	// passed for the evaluator: cut off mid-way.
-	clock = func() time.Time { return time.Now().Add(-time.Hour) }
-	defer func() { clock = time.Now }()
-	opts.Deadline = time.Now().Add(time.Hour)
+	// A large manifest, as a monorepo's can be.
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test":"vitest"},"pad":"`+strings.Repeat("x", 300<<10)+`"}`)
+	// The start already ran past its budget, as on a loaded machine.
+	opts.Deadline = time.Now().Add(-time.Hour)
 	r := build(t, opts)
-	if strings.Contains(r.Text, "Correction: the MEX note mx_note02") {
-		t.Fatalf("an unchecked note was called stale: %s", r.Text)
+	if len(r.Corrections) != 0 || r.NativeStale {
+		t.Fatalf("a held loaded note was put in doubt: %s", r.Text)
 	}
-	if len(r.Items) != 1 || r.Items[0].ID != "mx_note02" || !strings.Contains(r.Text, nativeSetAside) {
-		t.Fatalf("the note was lost when its check ran out of time: %s", r.Text)
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test":"jest"},"pad":"`+strings.Repeat("x", 300<<10)+`"}`)
+	r = build(t, opts)
+	if len(r.Corrections) != 1 || r.Corrections[0].ID != "mx_note02" || strings.Contains(r.Text, nativeSetAside) {
+		t.Fatalf("a stale loaded note was not named on its own: %s", r.Text)
 	}
 }
 
@@ -501,6 +501,68 @@ func TestRootCommandReachesAnAgentWithNoRuleFileForIt(t *testing.T) {
 	put(t, opts.Checkout, "package.json", `{"scripts":{}}`)
 	if r := build(t, opts); len(r.Items) != 1 {
 		t.Fatalf("a command whose script is gone was sent: %+v", r.Items)
+	}
+}
+
+// verdictTable is the stored verdict table for one checkout.
+type verdictTable map[string]localrecord.Verdict
+
+func (v verdictTable) Verdicts(string, string) (map[string]localrecord.Verdict, error) { return v, nil }
+func (v verdictTable) PutVerdicts(_, _ string, rows []localrecord.Verdict) error {
+	for _, row := range rows {
+		v[row.EntryID] = row
+	}
+	return nil
+}
+func (v verdictTable) DropVerdicts(string, string, []string) error { return nil }
+
+// A learned line an older build left in a rule file was loaded before any
+// check. It is judged by the stage's own verdict: never named wrong while it
+// holds, named once it doesn't, and the file is rebuilt either way.
+func TestLegacyLearnedFileLinesAreJudgedByTheStagesVerdict(t *testing.T) {
+	opts := setup(t)
+	opts.Deadline = time.Now().Add(time.Hour)
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test":"vitest"}}`)
+	put(t, opts.Checkout, "src/app.ts", "export const ready = true\n")
+	checks := "\n    - kind: key\n      role: supporting\n      target: {file: package.json, pointer: /scripts/test}\n      saw: {value: vitest}\n      files: {}"
+	const wide, area = "Use the stable lane for releases.", "Keep src helpers small."
+	put(t, opts.Checkout, ".mex/learned/mx_deepwide1.md", entry("mx_deepwide1", wide, "rule", "**", checks))
+	put(t, opts.Checkout, ".mex/learned/mx_deeparea1.md", entry("mx_deeparea1", area, "rule", "src/**", checks))
+	text := "<!-- mex:generated -->\n- " + wide + " <!-- mex:mx_deepwide1 -->\n- " + area + " <!-- mex:mx_deeparea1 -->\n"
+	put(t, opts.Checkout, "AGENTS.md", text)
+	manifest(t, opts.Checkout, ".mex/native.json", "AGENTS.md", text)
+	table := verdictTable{}
+	if _, err := check.RunStage(check.StageOptions{Checkout: opts.Checkout, ProjectID: opts.ProjectID, MexHome: opts.MexHome, Store: table}); err != nil {
+		t.Fatal(err)
+	}
+	if table["mx_deepwide1"].Verdict != check.Held || table["mx_deeparea1"].Verdict != check.Held {
+		t.Fatalf("fixture rules did not hold: %+v", table)
+	}
+	opts.Verdicts = table
+	r := build(t, opts)
+	if strings.Contains(r.Retractions(), wide) || strings.Contains(r.Retractions(), area) || strings.Contains(r.Retractions(), "Don't follow") {
+		t.Fatalf("a held learned line was named wrong:\n%s", r.Retractions())
+	}
+	if !r.LegacyLearned {
+		t.Fatalf("the rule file with learned lines was not marked for rebuild: %+v", r)
+	}
+	// The stage could not confirm one (its link lapsed, say): it is named,
+	// without claiming the code changed.
+	unsure := table["mx_deepwide1"]
+	unsure.Verdict = check.Unknown
+	table["mx_deepwide1"] = unsure
+	r = build(t, opts)
+	if !strings.Contains(r.Retractions(), wide) || !strings.Contains(r.Retractions(), "MEX can't confirm this learned rule now") || strings.Contains(r.Retractions(), area) {
+		t.Fatalf("an unconfirmed learned line was not named, or a held one was:\n%s", r.Retractions())
+	}
+	// The script the rules rest on changes: their key no longer matches, and
+	// the same evaluator the stage runs says changed.
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test":"jest"}}`)
+	r = build(t, opts)
+	for _, line := range []string{wide, area} {
+		if !strings.Contains(r.Retractions(), line) {
+			t.Fatalf("a changed learned line was not named:\n%s", r.Retractions())
+		}
 	}
 }
 
@@ -645,13 +707,15 @@ func TestEveryStaleRuleFileLineIsNamedAfterACommit(t *testing.T) {
 	}
 }
 
-// More stale lines than the brief has room for: as many as fit are named,
-// and one general line covers the rest.
-func TestStaleRuleFileLinesPastTheirRoomGetOneGeneralLine(t *testing.T) {
+// More stale lines than the brief has room for: as many as fit are quoted,
+// the rest are named by the id each carries in the file, and nothing puts
+// the other lines in doubt.
+func TestStaleRuleFileLinesPastTheirRoomAreNamedByID(t *testing.T) {
 	opts := setup(t)
 	opts.Agent = "claude-code"
 	put(t, opts.Checkout, "package.json", `{"scripts":{}}`)
-	text := "<!-- mex:generated -->\n"
+	text := "<!-- mex:generated -->\n- Keep commits small. <!-- mex:mx_keep0001 -->\n"
+	put(t, opts.MexHome, "projects/"+project+"/notes/mx_keep0001.md", entry("mx_keep0001", "Keep commits small.", "rule", "**", "[]"))
 	for i := 0; i < 12; i++ {
 		id := fmt.Sprintf("mx_gone%04d", i)
 		line := fmt.Sprintf("Run npm run step%d before every release so the bundle is signed and the changelog is complete.", i)
@@ -668,8 +732,73 @@ func TestStaleRuleFileLinesPastTheirRoomGetOneGeneralLine(t *testing.T) {
 			named++
 		}
 	}
-	if named < 2 || named == 12 || !strings.HasSuffix(r.Retractions(), "\n"+nativeUnchecked) || strings.Contains(r.Text, nativeSetAside) {
-		t.Fatalf("named %d of 12:\n%s", named, r.Text)
+	rest := r.Corrections[len(r.Corrections)-1].Line
+	if named < 2 || named == 12 || !strings.Contains(rest, fmt.Sprintf("%d more lines", 12-named)) {
+		t.Fatalf("named %d of 12, then %q:\n%s", named, rest, r.Text)
+	}
+	if strings.Contains(r.Text, nativeSetAside) || strings.Contains(r.Text, nativeUnchecked) || strings.Contains(r.Retractions(), "mx_keep0001") || strings.Contains(r.Retractions(), "Keep commits small") {
+		t.Fatalf("a held line was put in doubt:\n%s", r.Text)
+	}
+}
+
+// Twelve rule files an older build wrote, each with learned lines, a held
+// note and a default. Many learned lines no longer hold. Only those are
+// named; a held learned line, a held note and the defaults never are.
+func TestManyStaleLegacyLinesInTwelveFilesNameOnlyTheStaleOnes(t *testing.T) {
+	opts := setup(t)
+	opts.Agent = "claude-code"
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test":"vitest"}}`)
+	held := "\n    - kind: key\n      role: complete\n      target: {file: package.json, pointer: /scripts/test}\n      saw: {value: vitest}\n      files: {}"
+	gone := "\n    - kind: key\n      role: complete\n      target: {file: package.json, pointer: /scripts/test}\n      saw: {value: jest}\n      files: {}"
+	const defaultLine = "- Run the project's tests before you hand work in."
+	put(t, opts.MexHome, "projects/"+project+"/notes/mx_keep0001.md", entry("mx_keep0001", "Keep commits small.", "rule", "**", "[]"))
+	files := map[string]string{}
+	var stale []string
+	for f := 0; f < 12; f++ {
+		text := "<!-- mex:generated -->\n" + defaultLine + "\n- Keep commits small. <!-- mex:mx_keep0001 -->\n"
+		id := fmt.Sprintf("mx_deep%032x", 1000+f)
+		line := fmt.Sprintf("Keep area %d helpers typed.", f)
+		put(t, opts.Checkout, ".mex/learned/"+id+".md", entry(id, line, "rule", "**", held))
+		text += "- " + line + " <!-- mex:" + id + " -->\n"
+		for i := 0; i < 3; i++ {
+			id := fmt.Sprintf("mx_deep%032x", f*10+i)
+			line := fmt.Sprintf("Run jest for area %d part %d before you push.", f, i)
+			put(t, opts.Checkout, ".mex/learned/"+id+".md", entry(id, line, "rule", "**", gone))
+			text += "- " + line + " <!-- mex:" + id + " -->\n"
+			stale = append(stale, id)
+		}
+		name := fmt.Sprintf(".claude/rules/mex-area%d.md", f)
+		put(t, opts.Checkout, name, text)
+		files[name] = hash([]byte(text))
+	}
+	data, _ := json.Marshal(map[string]any{"version": 1, "files": files})
+	put(t, opts.Checkout, ".mex/native.json", string(data))
+	table := verdictTable{}
+	if _, err := check.RunStage(check.StageOptions{Checkout: opts.Checkout, ProjectID: opts.ProjectID, MexHome: opts.MexHome, Store: table}); err != nil {
+		t.Fatal(err)
+	}
+	opts.Verdicts = table
+	r := build(t, opts)
+	out := r.Retractions()
+	if !r.LegacyLearned || strings.Contains(out, nativeSetAside) || strings.Contains(out, nativeUnchecked) {
+		t.Fatalf("legacy files were put in doubt as a whole:\n%s", out)
+	}
+	for f := 0; f < 12; f++ {
+		if id := fmt.Sprintf("mx_deep%032x", 1000+f); strings.Contains(out, id) || strings.Contains(out, fmt.Sprintf("area %d helpers", f)) {
+			t.Fatalf("a held learned line was named:\n%s", out)
+		}
+	}
+	if strings.Contains(out, "Keep commits small") || strings.Contains(out, "mx_keep0001") || strings.Contains(out, "tests before you hand") {
+		t.Fatalf("a held note or a default was named:\n%s", out)
+	}
+	named := 0
+	for _, c := range r.Corrections {
+		if c.ID != "" {
+			named++
+		}
+	}
+	if named == 0 || !strings.Contains(out, fmt.Sprintf("%d more lines in MEX's rule files no longer match the code", len(stale)-named)) {
+		t.Fatalf("the stale lines past the room were not counted:\n%s", out)
 	}
 }
 

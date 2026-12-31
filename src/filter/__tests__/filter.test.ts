@@ -12,11 +12,14 @@ import { recordChecks } from "../../judge/native.js";
 import { hash } from "../../judge/evidence.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { REFERENCE_BATCH } from "../../model-runner/budget-prices.js";
+import { serializeEntry, type KnowledgeEntry } from "../../knowledge/entry.js";
+import { producerEntryId } from "../../knowledge/producers.js";
 import { note } from "../../knowledge/store.js";
+import { isUnsupportedInference } from "../../knowledge/unsupported.js";
 import { createFilterKind, readFilterBatch, type FilterDependencies } from "../job.js";
 import { acknowledgeTyped, filterInput, type FilterInput, type FilterParams } from "../input.js";
 import { filterPending, queuePendingFilters } from "../pending.js";
-import { replyContexts } from "../transcript.js";
+import * as transcript from "../transcript.js";
 
 // Extraction tests exercise the staging seam; consolidation has its own integration fixtures.
 vi.mock("../consolidation.js", () => ({ consolidateNext: async () => undefined }));
@@ -36,15 +39,21 @@ function answer(request: ModelRequest): ModelResult {
     ...input.messages.map(m => item(m.id, m.text)), ...input.notes.map(n => item(n.id, n.entry.mex.source.quote!)),
   ] }) };
 }
-function add(session: string, text: string, options: { seen?: string; at?: string; marks?: string; finished?: boolean } = {}) {
+function add(session: string, text: string, options: { seen?: string; at?: string; marks?: string; finished?: boolean; transcript?: string } = {}) {
   const seen = options.seen ?? old;
   hooks.prepare("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?,?,0)").run(session, "codex", project, root, old, seen);
   const id = Number(hooks.prepare("INSERT INTO journal(session_id,ts,kind,text,marks) VALUES(?,?,'typed',?,?)").run(session, options.at ?? old, text, options.marks ?? "").lastInsertRowid);
   if (options.finished !== undefined) {
     const dir = join(writer.location.directory, "filter-sessions"); mkdirSync(dir, { recursive: true });
-    writeFileSync(join(dir, `${shortHash(project + "\0" + session)}.json`), JSON.stringify({ version: 1, project_id: project, checkout: root, agent: "codex", session_id: session, seen_at: seen, finished: options.finished, transcript: "" }));
+    writeFileSync(join(dir, `${shortHash(project + "\0" + session)}.json`), JSON.stringify({ version: 1, project_id: project, checkout: root, agent: "codex", session_id: session, seen_at: seen, finished: options.finished, transcript: options.transcript ?? "" }));
   }
   return id;
+}
+function unchecked(id: string, source: KnowledgeEntry["mex"]["source"], evidence: KnowledgeEntry["mex"]["evidence"]) {
+  const dir = join(home, "projects", project, "notes"); mkdirSync(dir, { recursive: true });
+  const text = "Run the test suite with the local environment set.";
+  writeFileSync(join(dir, id + ".md"), serializeEntry({ text, mex: { id, kind: "recipe", scope: ["**"], source, evidence,
+    one_line: text, checks: [], status: "active", created: "2026-01-01" } }));
 }
 function queue() { registerJobKind(createFilterKind(deps)); return enqueueJob(writer, { kind: "filter", projectId: project, params: params() }).job.id; }
 async function run(id: string) { await runOneBatch(writer, "filter-test", { only: new Set([id]) }); return row(id); }
@@ -70,6 +79,50 @@ beforeEach(() => {
 afterEach(() => { hooks.close(); writer.close(); vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); });
 
 describe("filter batches and provenance", () => {
+  it("finishes without a model call for unchecked fail-pass observations alone", async () => {
+    writer.db.prepare("DELETE FROM settings WHERE scope='global' AND key='learning.statements'").run();
+    unchecked("mx_fix" + "1".repeat(32), { type: "observed", producer: "fail-pass", ref: "capture journal" }, "observed");
+    const job = await run(queue());
+    expect(calls).toHaveLength(0);
+    expect(job.state).toBe("done");
+    expect(batches()).toHaveLength(0);
+  });
+  it("only enriches explicit person quotes when observations and typed messages are also present", async () => {
+    writer.db.prepare("DELETE FROM settings WHERE scope='global' AND key='learning.statements'").run();
+    const first = add("ended", "A typed statement while opted out.", { finished: true });
+    unchecked("mx_fix" + "2".repeat(32), { type: "observed", producer: "fail-pass", ref: "capture journal" }, "observed");
+    unchecked("mx_quoted1", { type: "docs", ref: "README.md", quote: "Only a document quote" }, "docs");
+    unchecked("mx_mixed01", { type: "person", ref: "mixed", quote: "Unconfirmed quote" }, "observed");
+    unchecked("mx_blank01", { type: "person", ref: "blank", quote: "   " }, "person");
+    const saved = note({ text: "Tests use vitest because the project chose it." }, { projectPath: root, home });
+    await run(queue());
+    expect(calls).toHaveLength(1);
+    const input = inputOf(calls[0]!);
+    expect(input.messages).toEqual([]);
+    expect(input.notes.map(n => n.id)).toEqual([saved.entry.mex.id]);
+    expect(writer.setting(project, "journal.consumed")).toBe(String(first));
+    writer.db.prepare("INSERT OR REPLACE INTO settings(scope,key,value) VALUES('global','learning.statements','on')").run();
+    add("later", "Another message after opting in.", { finished: true });
+    const next = filterInput(writer, project, params(), true, now)!;
+    expect(next.notes).toEqual([]);
+    expect(next.messages.map(m => m.text)).toEqual(["Another message after opting in."]);
+  });
+  it("advances an opt-out scan by ID without loading typed content or previous replies", () => {
+    writer.db.prepare("DELETE FROM settings WHERE scope='global' AND key='learning.statements'").run();
+    const id = add("ended", "Omitted", { finished: true, transcript: join(base, "unused.jsonl") });
+    note({ text: "An explicit note still needs checking." }, { projectPath: root, home });
+    const scan = { after: 0 };
+    const prepare = vi.spyOn(DatabaseSync.prototype, "prepare");
+    const replies = vi.spyOn(transcript, "replyContexts");
+    try {
+      expect(filterInput(writer, project, params(), true, now, scan)?.notes).toHaveLength(1);
+      expect(scan).toMatchObject({ through: id, more: false, deferred: [] });
+      expect(replies).not.toHaveBeenCalled();
+      const queries = prepare.mock.calls.map(([sql]) => sql).filter(sql => /FROM journal/i.test(sql));
+      expect(queries).toHaveLength(1);
+      expect(queries[0]).not.toMatch(/\b(text|marks)\b|\*/iu);
+    } finally { replies.mockRestore(); prepare.mockRestore(); }
+  });
   it("uses the 20-message / 24-hour thresholds for expensive runs", () => {
     for (let i = 0; i < 19; i++) add("s", `message ${i}`);
     expect(filterInput(writer, project, params(), false, now)).toBeUndefined();
@@ -120,6 +173,81 @@ describe("filter batches and provenance", () => {
     expect(Array.from(value.messages[0]!.text)).toHaveLength(1200);
     expect(value.messages[0]).toMatchObject({ marks: "pasted,scripted", delivered: ["mx_given00"] });
     expect(value.delivered_notes).toEqual([{ id: "mx_given00", text: null }]);
+  });
+  it("withholds unsupported delivered texts, including retired copies, and still advances the cursor", async () => {
+    const template = ".github/pull_request_template.md", generated = "out/api.ts";
+    const followId = producerEntryId("code-facts", `follow\n${template}\nCHANGELOG.md`);
+    const historyId = producerEntryId("code-facts", `generated\nhistory\n${generated}`);
+    const retiredId = producerEntryId("code-facts", `follow\n${template}\nREADME.md`);
+    const changesetId = producerEntryId("code-facts", "follow\nchangeset");
+    const docsId = producerEntryId("code-facts", "follow\nCONTRIBUTING.md\nCHANGELOG.md");
+    const followText = "LEGACY_TEMPLATE_FOLLOW_TEXT update CHANGELOG.md from the pull request template.";
+    const historyText = "LEGACY_HISTORY_PITFALL_TEXT out/api.ts is generated from history.";
+    const retiredText = "LEGACY_RETIRED_FOLLOW_TEXT update README.md from the pull request template.";
+    const changesetText = "Changes under the packages need a changeset.";
+    const docsText = "CONTRIBUTING.md asks for a changelog update.";
+    const personText = "Keep the changelog with every user-facing change.";
+    const notes = join(home, "projects", project, "notes"); mkdirSync(notes, { recursive: true });
+    const writeNote = (entry: KnowledgeEntry) => {
+      const path = join(notes, `${entry.mex.id}.md`), raw = serializeEntry(entry);
+      writeFileSync(path, raw); return { path, raw };
+    };
+    const follow: KnowledgeEntry = { text: followText, mex: { id: followId, kind: "procedure", scope: ["**"], evidence: "mined",
+      source: { type: "docs", ref: template, producer: "code-facts" }, one_line: followText, checks: [], status: "active", created: "2026-06-01",
+      when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }] } };
+    const history: KnowledgeEntry = { text: historyText, mex: { id: historyId, kind: "pitfall", scope: [generated], evidence: "mined",
+      source: { type: "mined", ref: generated, producer: "code-facts" }, one_line: historyText, checks: [], status: "active", created: "2026-06-01" } };
+    const retired: KnowledgeEntry = { text: retiredText, mex: { id: retiredId, kind: "procedure", scope: ["**"], evidence: "mined",
+      source: { type: "docs", ref: template, producer: "code-facts" }, one_line: retiredText, checks: [], status: "retired", created: "2026-06-01",
+      when: [{ type: "file", match: "literal", pattern: "README.md" }],
+      retired: { reason: "Unsupported automatic code-fact (v1).", by: "mex knowledge retire-unsupported.v1", at: "2026-12-30" } } };
+    const changeset: KnowledgeEntry = { text: changesetText, mex: { id: changesetId, kind: "procedure", scope: ["packages/**"], evidence: "mined",
+      source: { type: "config", ref: ".changeset/config.json", producer: "code-facts" }, one_line: changesetText, checks: [], status: "active", created: "2026-06-01",
+      when: [{ type: "file", match: "literal", pattern: ".changeset/*.md" }] } };
+    const docs: KnowledgeEntry = { text: docsText, mex: { id: docsId, kind: "procedure", scope: ["**"], evidence: "docs",
+      source: { type: "docs", ref: "CONTRIBUTING.md", producer: "code-facts" }, one_line: docsText, checks: [], status: "active", created: "2026-06-01",
+      when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }] } };
+    const person: KnowledgeEntry = { text: personText, mex: { id: "mx_keepchangelog1", kind: "rule", scope: ["**"], evidence: "person",
+      source: { type: "person", ref: "mex note 2026-11-16", quote: personText }, one_line: personText, checks: [], status: "active", created: "2026-06-01" } };
+    expect([followId, historyId, retiredId, changesetId, docsId].every(id => /^mx_fact[a-f0-9]{32}$/u.test(id))).toBe(true);
+    expect(isUnsupportedInference(follow)).toBe(true); expect(isUnsupportedInference(history)).toBe(true); expect(isUnsupportedInference(retired)).toBe(true);
+    expect(isUnsupportedInference(changeset)).toBe(false); expect(isUnsupportedInference(docs)).toBe(false); expect(isUnsupportedInference(person)).toBe(false);
+    mkdirSync(join(root, ".mex", "learned"), { recursive: true });
+    const historyPath = join(root, ".mex", "learned", `${historyId}.md`), historyRaw = serializeEntry(history);
+    writeFileSync(historyPath, historyRaw);
+    const stored = [follow, retired, changeset, docs, person].map(writeNote).concat([{ path: historyPath, raw: historyRaw }]);
+    const rowId = add("s", "Tests use vitest because the project chose it.");
+    hooks.prepare("INSERT INTO epochs(session_id,epoch,started_at) VALUES('s',0,?)").run(old);
+    for (const [i, id] of [followId, historyId, retiredId, changesetId, docsId, person.mex.id].entries()) {
+      hooks.prepare("INSERT INTO deliveries(id,session_id,epoch,ts,moment,entry_id,form,tokens,action) VALUES(?,?,0,?,'start',?,'full',20,'given')")
+        .run(`d${i}`, "s", old, id);
+    }
+    const value = filterInput(writer, project, params(), true, now)!;
+    expect(value.delivered_notes).toEqual([
+      { id: changesetId, text: changesetText }, { id: docsId, text: docsText }, { id: followId, text: null },
+      { id: historyId, text: null }, { id: person.mex.id, text: personText }, { id: retiredId, text: null },
+    ].sort((a, b) => a.id.localeCompare(b.id)));
+    const job = await run(queue());
+    expect(calls.length).toBeGreaterThan(0);
+    const jobInput = inputOf(calls[0]!);
+    expect(jobInput.messages.map(message => message.text)).toEqual(["Tests use vitest because the project chose it."]);
+    expect(jobInput.notes.map(note => note.id)).toEqual([person.mex.id]);
+    expect(job.results).toBe(jobInput.messages.length + jobInput.notes.length);
+    expect(job.results).toBe(2);
+    expect(batches()[0].candidates).toHaveLength(2);
+    expect(batches()[0].candidates.map((candidate: { source_id: string }) => candidate.source_id).sort()).toEqual([jobInput.messages[0]!.id, person.mex.id].sort());
+    expect(calls).toHaveLength(1);
+    for (const call of calls) {
+      expect(call.prompt).not.toContain(followText); expect(call.prompt).not.toContain(historyText); expect(call.prompt).not.toContain(retiredText);
+      expect(call.prompt).toContain(changesetText); expect(call.prompt).toContain(docsText); expect(call.prompt).toContain(personText);
+    }
+    const delivered = jobInput.delivered_notes;
+    expect(delivered.map(note => note.id)).toEqual([...new Set(delivered.map(note => note.id))]);
+    expect(delivered).toEqual(value.delivered_notes);
+    expect(delivered.filter(note => [followId, historyId, retiredId].includes(note.id)).every(note => note.text === null)).toBe(true);
+    expect(writer.setting(project, "journal.consumed")).toBe(String(rowId));
+    expect((await run(row(job.id).id)).state).toBe("done");
+    for (const file of stored) expect(readFileSync(file.path, "utf8")).toBe(file.raw);
   });
   it.each(["fabricated quote", "another session's words"])("rejects %s without acknowledging text", async quote => {
     add("s", "actual user words"); add("other", "another session's words");
@@ -475,9 +603,9 @@ it("uses assistant tails only as transient context from a contained host transcr
     { type: "response_item", payload: { role: "user", content: [{ type: "input_text", text: "no, the other one" }] } },
   ].map(r => JSON.stringify(r)).join("\n") + "\n");
   add("s", "no, the other one"); const messages = filterInput(writer, project, params(), true, now)!.messages;
-  replyContexts(file, "codex", messages); expect(messages[0]!.previous_reply).toBe("I suggest the old parser.");
+  transcript.replyContexts(file, "codex", messages); expect(messages[0]!.previous_reply).toBe("I suggest the old parser.");
   const outside = join(base, "outside.jsonl"); writeFileSync(outside, readFileSync(file));
-  messages[0]!.previous_reply = null; replyContexts(outside, "codex", messages); expect(messages[0]!.previous_reply).toBeNull();
+  messages[0]!.previous_reply = null; transcript.replyContexts(outside, "codex", messages); expect(messages[0]!.previous_reply).toBeNull();
 });
 
 it("reads a previous host's reply when the next session uses another agent", () => {

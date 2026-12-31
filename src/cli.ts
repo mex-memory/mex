@@ -1,42 +1,28 @@
 import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deeper/trial-settings.js";
+import { isSettingsKey, modelCapPercent, settings, settingsHelp } from "./settings/values.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
-import { existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { findConfig, getScaffoldIdentity } from "./config.js";
 import { reportConsole, reportQuiet, reportJSON, reportVerbose } from "./reporter.js";
-import { registerRemovedCommands, runRemovedCommand } from "./removed-commands.js";
+import { REMOVED_SUBCOMMANDS, registerRemovedCommands, runRemovedCommand } from "./removed-commands.js";
 import { VERSION } from "./version.js";
 import { PUBLIC_COMMAND_ORDER } from "./cli-tools.js";
 import { buildKnowledgeCommands } from "./knowledge/cli.js";
 import { buildUpgradeCommand } from "./upgrade/cli.js";
 import { unsupportedNodeMessage } from "./node-version.js";
-import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, disableTelemetry, enableTelemetry, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
-import { mexHomeDir, setGlobalConfigKey } from "./global-config.js";
+import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
+import { changeTelemetryPreference } from "./telemetry/preference.js";
+import { setGlobalConfigKey } from "./global-config.js";
 import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js";
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
 import { runFeedback, maybeShowInvite, dismissInvite, enableInvite } from "./feedback/index.js";
-import type { MexConfig } from "./types.js";
-import type { RunHubCommandOptions } from "./hub/command.js";
-import { capabilitiesInvalidRequestEnvelope, readWikiExclude } from "./capabilities.js";
-import { WIKI_APPLY_HELP } from "./wiki/cli/apply-help.js";
-import {
-  buildTeamIdentityActivityCommands,
-  exitCodeForTeamEnvelope,
-  locateTeamRepositoryRoot,
-  processTeamCommandIo,
-  renderTeamEnvelope,
-  teamProblemEnvelope,
-  TeamCliUsageError,
-  type TeamCliCommandName,
-  type TeamCliMode,
-  type TeamIdentityActivityCliServiceFactory,
-} from "./team/cli/index.js";
-import {
-  buildRelayCommand,
-  type TeamRelayCliServiceFactory,
-} from "./team/relay/cli/index.js";
+import type { FrontDoor } from "./hub/front-door.js";
+import { healPersonalRules, maintainLauncher } from "./cli-upkeep.js";
+import { detectCaller } from "./repo-start/caller.js";
+import type { RepoStartOptions as SetupIO, RepoStartResult } from "./repo-start/command.js";
 
 /**
  * Load config for a CLI command and backfill scaffold identity on the way.
@@ -48,6 +34,14 @@ function loadConfig(): ReturnType<typeof findConfig> {
   const config = findConfig();
   getScaffoldIdentity(config);
   return config;
+}
+
+/**
+ * A dry run reads config without minting a scaffold identity. A missing or
+ * incomplete scaffold fails with the same message either way.
+ */
+function loadConfigFor(options: { dryRun?: boolean }): ReturnType<typeof findConfig> {
+  return options.dryRun ? findConfig() : loadConfig();
 }
 
 export function parseIntArg(raw: string): number {
@@ -80,24 +74,9 @@ export function parsePortArg(raw: string): number {
   return port;
 }
 
-/** Pure Hub bootstrap projection so CLI and production wiring share Wiki scope. */
-export function createHubRunOptions(
-  config: Pick<MexConfig, "projectRoot" | "wiki">,
-  scaffoldId: string,
-  options: { port?: number; open: boolean },
-): RunHubCommandOptions {
-  return {
-    projectRoot: config.projectRoot,
-    scaffoldId,
-    port: options.port,
-    openBrowser: options.open,
-    ...(config.wiki?.exclude === undefined ? {} : { wikiExclude: config.wiki.exclude }),
-    ...(config.wiki?.readOnly === undefined ? {} : { wikiReadOnly: config.wiki.readOnly }),
-  };
-}
-
 export const program = new Command();
 let cliStarted = false;
+let dashboardEntry = false;
 registerRemovedCommands(program);
 
 /** Commands whose machine/read-only contract must precede any global notice. */
@@ -116,49 +95,11 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "spec"
     || commandName === "note" || commandName === "log" || commandName === "recall" || commandName === "expand"
     || commandName === "edit" || commandName === "wrong" || commandName === "forget"
-    || commandName === "what" || commandName === "report"
-    || commandName === "hints" || commandName === "rules" || commandName === "share" || commandName === "brief" || commandName === "upgrade"
+    || commandName === "what" || commandName === "pause" || commandName === "resume" || commandName === "report"
+    || commandName === "hints" || commandName === "rules" || commandName === "brief" || commandName === "upgrade"
     || commandName === "skills" || commandName === "install" || commandName === "uninstall"
     || commandName === "off" || commandName === "on" || commandName === "capture" || commandName === "handoff" || commandName === "compact"
-    || commandName === "status" || commandName === "doctor";
-}
-
-async function runBrowserCommand(options: { port?: number; open: boolean; mode?: string; setup?: boolean }): Promise<void> {
-  const { launchHub } = await import("./hub/command.js");
-  await launchHub({ port: options.port, openBrowser: options.open, mode: options.mode, setup: options.setup });
-}
-
-async function reportSetupCommandError(error: unknown): Promise<void> {
-  const { SetupError } = await import("./setup/errors.js");
-  console.error(error instanceof SetupError ? error.userMessage : error instanceof Error ? error.message : String(error));
-  if (error instanceof SetupError && error.message !== error.userMessage) console.error(`Diagnostics: ${error.message}`);
-  process.exitCode = 1;
-}
-
-async function runSetupCommand(options: {
-  browser?: boolean; dryRun?: boolean; mode?: string; port?: number; open: boolean; tool?: string[]; yes?: boolean;
-  force?: boolean;
-}): Promise<void> {
-  try {
-    if (!options.dryRun) showFirstRunNotice();
-    if (options.browser) {
-      await runBrowserCommand({ ...options, setup: true });
-      return;
-    }
-    const setup = await import("./setup/index.js");
-    const result = await setup.runSetup({
-      dryRun: options.dryRun,
-      mode: options.mode,
-      port: options.port,
-      openBrowser: options.open,
-      ...(options.tool === undefined ? {} : { tools: setup.parseSetupTools(options.tool) }),
-      ...(options.yes ? { yes: true } : {}),
-      ...(options.force ? { force: true } : {}),
-    });
-    process.exitCode = result.exitCode;
-  } catch (error) {
-    await reportSetupCommandError(error);
-  }
+    || commandName === "doctor";
 }
 
 // ── Telemetry hooks ──
@@ -167,47 +108,99 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
   const { root, discovery } = telemetryProjectLocation(command);
   return getProjectTelemetryContext(root, discovery);
 });
+/** Whether the parsed command, nested or not, was asked for a dry run. */
+function isPreview(actionCommand: Command): boolean {
+  return actionCommand.optsWithGlobals<{ dryRun?: boolean }>().dryRun === true;
+}
+
+/** A refusal that was already printed. Throwing it stops the action and the postAction hook. */
+class RefusedOptionError extends Error {}
+
+/**
+ * Commander hands the token after `--to <name>` to that option even when it is
+ * `--dry-run` or `--`, so the command would run for real. A bare `--dry-run`
+ * passes only when every one follows a `--` and survives as an operand.
+ * `--to=--dry-run` is an explicit literal and passes too.
+ */
+function ignoredDryRun(actionCommand: Command): string | undefined {
+  if (isPreview(actionCommand)) return undefined;
+  // Commander keeps the arguments given to parse() here, untyped. Callers may pass their own.
+  const argv = (program as Command & { rawArgs?: string[] }).rawArgs ?? process.argv;
+  const count = (tokens: readonly string[]) => tokens.filter(token => token === "--dry-run").length;
+  const given = count(argv);
+  if (given === 0) return undefined;
+  const index = argv.indexOf("--dry-run");
+  const separator = argv.indexOf("--");
+  if (separator !== -1 && separator < index && count(actionCommand.args) === given) return undefined;
+
+  const chain: Command[] = [];
+  for (let node: Command | null = actionCommand; node; node = node.parent) chain.unshift(node);
+  const options = chain.flatMap(node => node.options);
+  const command = ["mex", ...chain.slice(1).map(node => node.name())].join(" ");
+  // A hint only: the first value-taking option written just before a bare --dry-run.
+  const takers = argv.flatMap((token, i) => token === "--dry-run" && i > 0
+    ? options.filter(option => option.required && (option.long === argv[i - 1] || option.short === argv[i - 1])) : []);
+  const flag = takers[0]?.long ?? takers[0]?.short;
+  const cause = flag ? `--dry-run was read as the value of ${flag}` : "--dry-run was not read as a flag";
+  const outcome = options.some(option => option.long === "--dry-run")
+    ? `so \`${command}\` would run for real` : `and \`${command}\` has no --dry-run option`;
+  const fix = flag ? `Write ${flag}=--dry-run to use it as literal text.` : "Put it after -- to use it as literal text.";
+  return `Refused to run: ${cause}, ${outcome}. Nothing was changed. ${fix}`;
+}
+
+/** `mex handoff` collects every --branch and --expect, so a repeat is refused and the last one never silently wins. */
+function repeatedBranch(actionCommand: Command): string | undefined {
+  if (actionCommand !== handoffCommand) return undefined;
+  const repeated = ["branch", "expect"].find(name => (actionCommand.getOptionValue(name)?.length ?? 0) > 1);
+  return repeated && `Refused to run: --${repeated} was given more than once. Pass it once. Nothing was changed.`;
+}
+/** A handoff pinned to a previewed revision. */
+function pinnedHandoff(actionCommand: Command): boolean {
+  return actionCommand === handoffCommand && actionCommand.getOptionValue("expect") !== undefined;
+}
+
 program.hook("preAction", async (_thisCommand, actionCommand) => {
-  // A personal rule that moved is hidden again before the command, including a
-  // dry run. The check reads files only; Git runs when a recorded file is gone.
-  try {
-    const { commandNeedsPersonalExcludeHeal } = await import("./knowledge/personal-exclude-fast.js");
-    if (commandNeedsPersonalExcludeHeal(process.cwd())) {
-      const { healPersonalRulesIn } = await import("./knowledge/personal-exclude.js");
-      for (const note of healPersonalRulesIn(process.cwd())) console.error(note);
-    }
-  } catch { /* the command still runs */ }
+  dashboardEntry = false;
+  // A --dry-run that did not take effect, or a repeated --branch, fails closed before anything writes.
+  const refusal = ignoredDryRun(actionCommand) ?? repeatedBranch(actionCommand);
+  if (refusal) {
+    process.exitCode = 1;
+    if (actionCommand.optsWithGlobals<{ json?: boolean }>().json === true) console.log(JSON.stringify({ ok: false, error: { code: "INVALID_OPTION", message: refusal } }));
+    else console.error(refusal);
+    throw new RefusedOptionError(refusal);
+  }
+  // Every dry run skips healing, the first-run notice and telemetry before any of them can write.
+  if (isPreview(actionCommand)) return;
+  // Nothing is healed or recorded before a pinned handoff has checked its revision.
+  if (pinnedHandoff(actionCommand)) return;
+  if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
-  if (["sync", "learn"].includes(family.name()) && family.opts().dryRun) return;
+  // Uninstall, including a later refusal, must not heal rules or write first.
+  if (family.name() !== "uninstall") await healPersonalRules();
   if (cliStarted && !isFirstRunNoticeExemptCommand(family === program ? undefined : family.name())) showFirstRunNotice();
   cliTelemetry.start(actionCommand);
 });
 program.hook("postAction", async (_thisCommand, actionCommand) => {
+  // A dry run leaves telemetry, the launcher, waiting jobs and the daily review alone.
+  if (isPreview(actionCommand)) return;
+  if (pinnedHandoff(actionCommand) && Number(process.exitCode ?? 0) !== 0) return;
+  if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   await cliTelemetry.finish(process.exitCode);
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
   // Uninstall must not recreate the launcher or restart pending jobs.
-  if (family.name() === "uninstall" || family.name() === "off" || family.name() === "capture" || family.name() === "compact"
+  if (family.name() === "uninstall" || family.name() === "off" || family.name() === "pause" || family.name() === "capture" || family.name() === "compact"
     || family.name() === "status" || family.name() === "doctor"
     || (family.name() === "report" && (family.opts().ledger || family.opts().holdout))
-    || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))
-    || (["install", "sync", "learn"].includes(family.name()) && family.opts().dryRun)) return;
-  // Keep the hook shim's launcher pointing at this CLI.
-  try {
-    const { writeLauncher } = await import("./hooks/shim/launcher.js");
-    writeLauncher(mexHomeDir());
-  } catch { /* never affects the command */ }
-  // Restart the background process when jobs are waiting. The marker check opens no database.
-  try {
-    // Default sync decides whether its own accepted work may continue. A held
-    // or paused invocation must not wake an unrelated host's queued judge.
-    if (!(family.name() === "sync" && !family.opts().deep) && existsSync(join(mexHomeDir(), "jobs-pending"))) {
-      const { restartIfPending } = await import("./record/background.js");
-      restartIfPending();
-    }
-  } catch { /* never affects the command */ }
-  if (process.stderr.isTTY && Number(process.exitCode ?? 0) === 0 && !actionCommand.optsWithGlobals().json
+    || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))) return;
+  // A held or paused default sync must not wake another host’s queued judge.
+  // Changing a setting can make a weekly schedule due before it queues a job.
+  await maintainLauncher({
+    skipRestart: family.name() === "sync" && !family.opts().deep,
+    savedSetting: family.name() === "config" && actionCommand.name() === "set" && Number(process.exitCode ?? 0) === 0,
+  });
+  if (!dashboardEntry && process.stderr.isTTY && Number(process.exitCode ?? 0) === 0 && !actionCommand.optsWithGlobals().json
     && !["review", "completion", "__background", "__hook-note"].includes(family.name()) && !process.argv.includes("--json")) {
     try {
       const { dailyReviewLine } = await import("./review/daily.js");
@@ -217,30 +210,128 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   }
 });
 
-async function runRepoStartCommand(options: { folder?: boolean; wait?: boolean } = {}): Promise<void> {
+type RepoStartOptions = { folder?: boolean; wait?: boolean; terminal?: boolean; port?: number; open?: boolean; foreground?: boolean };
+
+async function startRepo(options: RepoStartOptions, io?: Pick<SetupIO, "interactive" | "write" | "freeOnly">): Promise<RepoStartResult> {
+  const { runRepoStart } = await import("./repo-start/command.js");
+  return runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}), ...io });
+}
+
+async function runRepoStartCommand(options: RepoStartOptions, close?: (result: RepoStartResult) => Promise<number>): Promise<void> {
   try {
-    const { runRepoStart } = await import("./repo-start/command.js");
-    const result = await runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}) });
-    process.exitCode = result.exitCode;
+    const result = await startRepo(options);
+    process.exitCode = result.exitCode || (close ? await close(result) : 0);
     // Stopped waiting with work still running here: the background process has taken it over.
     if (result.exitNow) process.exit(result.exitCode);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    // An agent's sandbox can refuse MEX's home folder: say so in words, not as a raw EPERM.
+    const { launchPermissionMessage, outsideSandboxLine } = await import("./hub/front-door.js");
+    const permission = launchPermissionMessage(error);
+    console.error(permission ?? (error instanceof Error ? error.message : String(error)));
+    if (permission) console.error(outsideSandboxLine());
     process.exitCode = 1;
   }
 }
 
+async function openDashboard(options: RepoStartOptions, door: FrontDoor, display: {
+  openBrowser: boolean;
+  terminalSetup?: boolean;
+  firstAgentRepo?: string;
+}): Promise<number> {
+  const { runMachineHub } = await import("./hub/machine/command.js");
+  return runMachineHub({
+    ...display, port: options.port, foreground: options.foreground,
+    // Run by an agent or a script, the command must end: serve only from the background process.
+    noTerminalServer: !(process.stdin.isTTY && process.stdout.isTTY),
+    openBrowser: display.openBrowser && options.open !== false, door,
+  });
+}
+
+async function uninstalledHere(): Promise<boolean> {
+  const [{ openRecordReadOnly }, { backgroundUninstalled }] = await Promise.all([
+    import("./record/index.js"), import("./record/background-stop.js"),
+  ]);
+  const reader = openRecordReadOnly({});
+  try { return !!reader && backgroundUninstalled(reader); }
+  finally { reader?.close(); }
+}
+
+async function runDashboardEntry(options: RepoStartOptions): Promise<void> {
+  dashboardEntry = true;
+  const { frontDoor, launchPermissionMessage, outsideSandboxLine, remoteConnection } = await import("./hub/front-door.js");
+  const door = frontDoor();
+  try {
+    // Uninstall keeps the data and tells the person "type mex and everything comes back".
+    // A person typing mex is that request; an agent or a script never reinstalls on its own.
+    if (door.caller === "person" && await uninstalledHere()) {
+      const { runInstall } = await import("./install/cli.js");
+      await runInstall({});
+    }
+    // Local dashboard launches load the repo readers alongside the new helper in runMachineHub.
+    const setupHere = async () => (await import("./hub/landing.js")).canSetUpHere(realpathSync(process.cwd()), process.env);
+    if (door.caller === "person" && door.connection !== "local" && await setupHere()) {
+      showFirstRunNotice();
+      await runRepoStartCommand(options, () => openDashboard(options, door, { openBrowser: false }));
+      return;
+    }
+    let firstSetup = true;
+    let firstAgentRepo: string | undefined;
+    if (door.caller === "agent" && !remoteConnection(door) && await setupHere()) {
+      const { readLanding } = await import("./hub/landing.js");
+      firstSetup = readLanding({}, process.cwd(), process.env).firstSetup;
+      const setupOutput: string[] = [];
+      const result = await startRepo(options, { interactive: false, freeOnly: true, write: line => setupOutput.push(line) });
+      if (result.exitCode) {
+        for (const line of setupOutput) console.log(line);
+        process.exitCode = result.exitCode;
+        return;
+      }
+      if (firstSetup && result.turnedOn) firstAgentRepo = result.projectId;
+    }
+    process.exitCode = await openDashboard(options, door, { openBrowser: firstSetup, firstAgentRepo });
+  } catch (error) {
+    const permission = launchPermissionMessage(error);
+    console.error(permission ?? (error instanceof Error ? error.message : String(error)));
+    if (permission) console.error(outsideSandboxLine());
+    process.exitCode = 1;
+  }
+}
+
+async function runDefaultSetup(options: RepoStartOptions, bare: boolean): Promise<void> {
+  const caller = detectCaller();
+  let browser = false;
+  if (caller !== "script") {
+    try { browser = (await import("./settings/index.js")).getUi() === "browser"; }
+    catch { /* Let terminal setup handle a record it cannot read. */ }
+  }
+  if (browser && !options.terminal) {
+    await runDashboardEntry(options);
+    return;
+  }
+  showFirstRunNotice();
+  if (bare) {
+    const { showUpdateNotice } = await import("./telemetry/updates.js");
+    await showUpdateNotice();
+  }
+  await runRepoStartCommand(options, browser ? async result => {
+    if (!result.turnedOn) return 0;
+    const { frontDoor } = await import("./hub/front-door.js");
+    return openDashboard(options, frontDoor(), { openBrowser: false, terminalSetup: true });
+  } : undefined);
+}
+
 program
   .name("mex")
-  .description("Project memory for your agents — run it in a repo to turn MEX on there")
+  .description("Project memory for your agents. To set up MEX in a repo or open it, run mex; an agent runs it the same way")
   .version(VERSION)
   .showHelpAfterError()
-  // Kept for `mex hub`, which reads them as global options.
-  .addOption(new Option("--port <n>", "Bind a specific loopback port (with `mex hub`)").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "Print the Hub link without opening a browser (with `mex hub`)").hideHelp())
+  // Read as global options by bare `mex` and its hidden alias `mex hub`.
+  .addOption(new Option("--port <n>", "Bind a specific loopback port for the dashboard").argParser(parsePortArg).hideHelp())
+  .addOption(new Option("--no-open", "Print the MEX link without opening a browser").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
-  .action(async (options: { folder?: boolean; wait?: boolean }) => {
+  .option("--terminal", "Set up in the terminal instead of the browser (for a person who wants that; to set up MEX, run mex)")
+  .action(async (options: RepoStartOptions & { terminal?: boolean }) => {
     const word = program.args[0];
     if (word === "help") { program.outputHelp(); return; }
     if (word) {
@@ -249,10 +340,7 @@ program
       process.exitCode = 1;
       return;
     }
-    showFirstRunNotice();
-    const { showUpdateNotice } = await import("./telemetry/updates.js");
-    await showUpdateNotice();
-    await runRepoStartCommand(options);
+    await runDefaultSetup(options, true);
   });
 
 program.command("install")
@@ -290,7 +378,14 @@ program.command("on")
   .option("--lever <name>", "Turn a ledger-paused lever back on for a fresh trial")
   .option("--json", "Print the saved switch state")
   .action(async (options: { all?: boolean; lever?: string; json?: boolean }) => {
-    try { const { runCheckoutSwitch } = await import("./controls/cli.js"); runCheckoutSwitch(true, options); }
+    try {
+      const { runCheckoutSwitch } = await import("./controls/cli.js");
+      runCheckoutSwitch(true, options);
+      if (options.all) {
+        const { checkCommandHooks } = await import("./install/hook-command-check.js");
+        await checkCommandHooks(["on", "--all"]);
+      }
+    }
     catch (error) { console.error((error as Error).message); process.exitCode = 1; }
   });
 
@@ -318,140 +413,72 @@ program.command("capture <state>")
 
 program
   .command("hub", { hidden: true })
-  .description("Show the 0.9 Hub notice; open the Hub in a 0.8 repo")
+  .description("Open the MEX dashboard")
   .option("--port <n>", "Bind a specific loopback port", parsePortArg)
   .option("--no-open", "Do not open the browser automatically")
-  .action(async (_opts: { port?: number; open: boolean }, command: Command) => {
+  .option("--foreground", "Serve from this terminal instead of the background process")
+  .action(async (_opts: { port?: number; open: boolean; foreground?: boolean }, command: Command) => {
     const opts = command.optsWithGlobals();
     try {
-      showFirstRunNotice();
-      const { launchHub } = await import("./hub/command.js");
-      await launchHub({ port: opts.port, openBrowser: opts.open });
+      await runDashboardEntry(opts);
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
     }
   });
 
-program
-  .command("capabilities", { hidden: true })
-  .description("Inspect installed and currently available machine capabilities")
-  .option("--json", "Emit the versioned machine-readable capability manifest")
-  .action(async (options: { json?: boolean }) => {
-    if (options.json !== true) {
-      console.error("mex capabilities requires --json.");
-      process.exitCode = 2;
-      return;
-    }
-    const { runCapabilities } = await import("./capabilities.js");
-    await runCapabilities();
-  });
-
-const teamWorkflowCliService = async () => {
-  // Team reads and previews must not backfill scaffold identity. The concrete
-  // repository port independently attests that config.json is tracked at the
-  // current HEAD before it exposes any Team surface.
-  const projectRoot = locateTeamRepositoryRoot();
-  const { createRepositoryTeamWorkflowPort } = await import(
-    "./team/workflow/repository-team-workflow-port.js"
-  );
-  return createRepositoryTeamWorkflowPort(projectRoot);
-};
-const teamIdentityActivityService: TeamIdentityActivityCliServiceFactory = teamWorkflowCliService;
-const teamRelayService: TeamRelayCliServiceFactory = teamWorkflowCliService;
-
-for (const command of buildTeamIdentityActivityCommands({
-  service: teamIdentityActivityService,
-  io: processTeamCommandIo(),
-})) {
-  program.addCommand(command, { hidden: true });
-}
-program.addCommand(buildRelayCommand({
-  service: teamRelayService,
-  io: processTeamCommandIo(),
-}), { hidden: true });
-
-// ── Setup: an alias of bare `mex`; the 0.8 flows stay reachable until they are removed ──
-const LEGACY_SETUP_FLAGS = ["legacy", "cli", "mode", "dryRun", "tool", "yes", "force"] as const;
+// ── Setup: an alias of bare `mex` ──
 const setupCommand = program
   .command("setup")
   .description("Turn MEX on for this repo (the same as `mex`)")
-  .addOption(new Option("--legacy", "Run the 0.8 terminal setup").hideHelp())
-  .addOption(new Option("--cli", "0.8 terminal setup").hideHelp())
-  .addOption(new Option("--browser", "Run the 0.8 setup in the local browser Hub").conflicts(["cli", "dryRun", "tool", "yes", "force", "legacy"]).hideHelp())
-  .addOption(new Option("--mode <mode>", "0.8 setup: template mode, code-repo or agent-memory").hideHelp())
-  .addOption(new Option("--dry-run", "0.8 setup: show what would happen without making changes").hideHelp())
-  .addOption(new Option("--port <n>", "With --browser: bind a specific loopback port").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "With --browser: show the Hub link without opening a browser").hideHelp())
-  .addOption(new Option("--tool <tool>", "0.8 setup: preselect an AI tool").argParser((value: string, previous: string[] = []) => [...previous, value]).hideHelp())
-  .addOption(new Option("--yes", "0.8 setup: never wait on a question").hideHelp())
-  .addOption(new Option("--force", "0.8 setup: run the full flow").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
+  .option("--terminal", "Set up in the terminal instead of the browser (for a person who wants that; to set up MEX, run mex)")
   .addHelpText(
     "after",
-    "\n`mex setup` does what `mex` does: it turns MEX on for this repo and shows what it\n"
-      + "found. Next: mex note \"<fact>\" adds a note. Undo: mex off.\n",
+    "\n`mex setup` does what `mex` does: it turns MEX on for this repo and opens the page\n"
+      + "where the person sees what it found. To set up MEX, run mex (or mex setup) with no\n"
+      + "flags; an agent does the same. --terminal is only for a person who wants setup in the\n"
+      + "terminal instead of the browser. Next: mex note \"<fact>\" adds a note. Undo: mex off.\n",
   )
   .action(async (_opts, command: Command) => {
-    const options = command.optsWithGlobals<Parameters<typeof runSetupCommand>[0] & { legacy?: boolean; cli?: boolean }>();
-    if (options.browser || LEGACY_SETUP_FLAGS.some(flag => (options as Record<string, unknown>)[flag] !== undefined)) {
-      await runSetupCommand(options);
-      return;
-    }
-    showFirstRunNotice();
-    await runRepoStartCommand({ folder: (options as { folder?: boolean }).folder, wait: (options as { wait?: boolean }).wait });
+    const options = command.optsWithGlobals<RepoStartOptions & { terminal?: boolean }>();
+    await runDefaultSetup(options, false);
   });
 
-setupCommand
-  .command("next")
-  .addOption(new Option("--start", "0.8 setup: start a new chat, settling earlier tasks").hideHelp())
-  .addOption(new Option("--retry <task>", "0.8 setup: hand an abandoned running task out again (use its printed task id)").hideHelp())
-  .description("For your agent: turn MEX on here, print what was found, and the question to put to you")
-  .addHelpText(
-    "after",
-    "\nRun by an agent: it does what `mex` does without asking anything, then prints the\n"
-      + "question to put to the person and the exact command to run on yes. Nothing paid starts.\n"
-      + "With nothing to ask it says so. The 0.8 one-step setup continues with --start or --retry,\n"
-      + "or when a 0.8 setup-next session is already in progress here.\n",
-  )
-  .action(async (options: { retry?: string; start?: boolean }) => {
-    try {
-      const { findSetupProjectRoot } = await import("./setup/entry.js");
-      const projectRoot = findSetupProjectRoot();
-      const { legacySetupNextInProgress, runSetupHandoff } = await import("./repo-start/handoff.js");
-      if (options.start || options.retry !== undefined || legacySetupNextInProgress(projectRoot)) {
-        const { runSetupNext } = await import("./setup/next.js");
-        const result = await runSetupNext({
-          ...(options.retry === undefined ? {} : { retry: options.retry }),
-          ...(options.start === undefined ? {} : { start: options.start }),
-          projectRoot,
-          onProgress: (line) => console.error(line),
-        });
-        console.log(result.output);
-        process.exitCode = result.exitCode;
-        return;
-      }
-      process.exitCode = await runSetupHandoff();
-    } catch (error) {
-      await reportSetupCommandError(error);
-    }
-  });
+// `mex setup next` was removed; running it points to plain `mex`.
+setupCommand.addCommand(new Command("next")
+  .argument("[args...]")
+  .allowUnknownOption()
+  .allowExcessArguments()
+  .helpOption(false)
+  .action(() => { console.error(REMOVED_SUBCOMMANDS["setup next"]); process.exitCode = 1; }), { hidden: true });
 
 // ── Handoff ──
-program
+const handoffCommand = program
   .command("handoff [line...]")
   .description("Hand this branch to a teammate: write .mex/handoffs/<branch>.md with no AI; `mex handoff done` closes it")
-  .option("--to <name>", "Who it is for")
-  .option("--yes", "Write without asking after the preview")
-  .option("--dry-run", "Show the preview only")
-  .option("--branch <name>", "With done: the handoff's branch")
+  .option("--to <name>", "Who the new handoff is for (not accepted with done)")
+  .option("--yes", "Write without asking after the preview; --dry-run takes precedence")
+  .option("--dry-run", "Preview only and change nothing, even with done or --yes")
+  // Collected so preAction can refuse a repeat, in JSON when asked, after parsing ends.
+  .option<string[]>("--branch <name>", "Only with done: the branch whose handoff to close", (value, previous) => [...(previous ?? []), value])
+  .option<string[]>("--expect <revision>", "Write or close only if nothing changed since the --dry-run that printed this revision", (value, previous) => [...(previous ?? []), value])
   .option("--json", "Print the result as JSON")
-  .addHelpText("after", "\nThe handoff holds the branch, uncommitted file names, your last ask, the last failing\ncommand and one optional line of yours. It passes a secret scan and a check for names,\nhosts and emails the repo doesn't already contain. You commit it; MEX never pushes.\nThe next agent session on the branch gets it once. It closes when the branch merges,\nat the receiver's first commit, or with `mex handoff done`.\n")
-  .action(async (words: string[], opts: { to?: string; yes?: boolean; dryRun?: boolean; branch?: string; json?: boolean }) => {
+  .addHelpText("after", "\nThe handoff holds the branch, uncommitted file names, your last ask, the last failing\ncommand and one optional line of yours. It passes a secret scan and a check for names,\nhosts and emails the repo doesn't already contain. You commit it; MEX never pushes.\nThe next agent session on the branch gets it once. It closes when the branch merges,\nat the receiver's first commit, or with `mex handoff done`.\n"
+    + "\nA new handoff always belongs to the current branch. --branch works only with\n"
+    + "`mex handoff done`, to close another branch's handoff.\n"
+    + "--dry-run is a pure preview: it writes, replaces and removes nothing, even with\n"
+    + "`done` or --yes.\n"
+    + "To guard a later run, pass the revision --dry-run printed as --expect <revision>,\n"
+    + "with --yes when writing. MEX changes nothing if the handoff, branch or new content\n"
+    + "differs from that preview.\n"
+    + "MEX replaces or closes an existing handoff file only when that file identifies the\n"
+    + "same branch. Different branch names can map to the same file name.\n")
+  .action(async (words: string[], { branch, expect, ...opts }: { to?: string; yes?: boolean; dryRun?: boolean; branch?: string[]; expect?: string[]; json?: boolean }) => {
     try {
       const { runHandoff } = await import("./knowledge/handoff-cli.js");
-      process.exitCode = await runHandoff(words, opts);
+      process.exitCode = await runHandoff(words, { ...opts, branch: branch?.[0], expect: expect?.[0] });
     } catch (error) {
       const err = error as { code?: string; message: string };
       if (opts.json) console.log(JSON.stringify({ ok: false, error: { code: err.code ?? "HANDOFF_FAILED", message: err.message } }));
@@ -463,7 +490,7 @@ program
 // ── Knowledge checks ──
 program
   .command("check")
-  .description("Check every knowledge entry against the code, plus store gates and conformance; read-only, no AI")
+  .description("Check knowledge against the code without AI. Registered repos save results locally.")
   .option("--json", "Output the report as JSON")
   .option("--diff <base>", "Check this branch against <base> for pre-push and CI; needs no graph and stores nothing")
   .option("--legacy", "Run the 0.8 prose checkers on an old scaffold, without the file-age checks")
@@ -499,18 +526,11 @@ async function runLegacyCheck(opts: { json?: boolean; quiet?: boolean; fix?: boo
   const { runDriftCheckWithGraphStatus } = await import("./drift/index.js");
   const report = await runDriftCheckWithGraphStatus(config, { verbose: opts.verbose, ageChecks: false });
 
-  // An unfinished setup is said first, with the one line that continues it.
-  const { describeUnfinishedSetup } = await import("./setup/unfinished.js");
-  const unfinished = describeUnfinishedSetup(config.projectRoot);
   if (opts.json) {
-    const setup = unfinished === null ? {} : { setup: { done: unfinished.done, total: unfinished.total, finished: false, message: unfinished.line } };
-    reportJSON({ ...report, ...setup } as typeof report, { verbose: opts.verbose });
+    reportJSON(report, { verbose: opts.verbose });
   } else if (opts.quiet) {
-    if (unfinished) console.log(unfinished.line);
     reportQuiet(report);
   } else {
-    if (unfinished) console.log(`${unfinished.line}
-`);
     if (opts.verbose) reportVerbose(report);
     reportConsole(report);
   }
@@ -653,311 +673,10 @@ graphCommand
   .option("--max-output-tokens <n>", "hard output token ceiling")
   .option("--max-source-lines <n>", "per-node source line cap (with --detail source)")
   .option("--fingerprint", "attach serialized node fingerprints (grounding workflow)")
-  .option("--wiki", "also return knowledge entities grounded to the nodes in scope")
   .action(async (task: string[], options) => {
     const { runGraphScope } = await import("./graph/cli-agent.js");
-    // Composed here, not imported by the graph. With the flag off there is no
-    // provider at all, so the graph's output path is the same code it was
-    // before this option existed — which is what makes "byte-identical when
-    // off" a structural property rather than a promise.
-    const deps = options.wiki === true
-      ? await import("./wiki/cli/for-code.js").then(({ knowledgeRecordsFor }) => ({
-          knowledgeFor: (nodeIds: readonly string[]): Array<Record<string, unknown>> =>
-            knowledgeRecordsFor(nodeIds).map((record) => ({ ...record })),
-        }))
-      : {};
     const { createGraphCliWriter } = await import("./graph-cli-output.js");
-    return runGraphScope(task.join(" "), process.cwd(), { ...deps, write: createGraphCliWriter() }, options);
-  });
-
-// ── Wiki ──
-//
-// P9 owns the full wiki command surface and the JSON envelope. This one command
-// exists now because the reverse join is the phase's product claim and a
-// library function does not demonstrate it. It is a thin shell over
-// `wiki/query/for-code.ts`.
-const wikiCommand = program
-  .command("wiki", { hidden: true })
-  .description("Knowledge-graph commands over the .mex wiki");
-
-/**
- * The scaffold-shaped options every wiki command needs.
- *
- * One resolution, so ten commands cannot disagree about where the scaffold is
- * or which paths are reserved. `wiki.exclude` and `wiki.readOnly` come from
- * config (D10) rather than from flags: a reserved path is a property of the
- * project, not of the invocation.
- */
-function wikiIo(): import("./wiki/cli/commands.js").CommandIo {
-  // Advertised Wiki reads and previews are non-persisting. In particular,
-  // resolving their configuration must never backfill a missing scaffold_id.
-  const config = findConfig();
-  return {
-    write: (line: string) => console.log(line),
-    setExitCode: (code: number) => {
-      process.exitCode = code;
-    },
-    scaffoldRoot: config.scaffoldRoot,
-    projectRoot: config.projectRoot,
-    ...(config.wiki?.exclude === undefined ? {} : { exclude: config.wiki.exclude }),
-    ...(config.wiki?.readOnly === undefined ? {} : { readOnly: config.wiki.readOnly }),
-    enforceInboxSpecBoundary: true,
-  };
-}
-
-/**
- * `wikiIo()` plus the code graph, for the commands that resolve groundings
- * (#232): rebuild-index, migrate, apply, reground and regenerate-views.
- *
- * The graph is the repository graph port, the same one the Project Hub hands
- * the Wiki: it opens nothing until a command asks for a snapshot, refuses one
- * that is missing, stale or incompatible, and never maintains the index. The
- * read-only commands keep `wikiIo()` and pay for none of it.
- */
-async function groundedWikiIo(): Promise<import("./wiki/cli/commands.js").CommandIo> {
-  const base = wikiIo();
-  const { createRepositoryGraphPort } = await import("./graph/application-adapter.js");
-  return { ...base, groundingBridge: createRepositoryGraphPort(base.projectRoot ?? resolve(base.scaffoldRoot, ".."), { candidateExecution: "process" }) };
-}
-
-/** The §15.1 filters, added to whichever commands they apply to. */
-function withReadFilters(command: Command): Command {
-  return command
-    .option("--type <type>", "only entities of this type")
-    .option("--topic <id-or-alias>", "only entities in this topic")
-    .option("--status <status>", "only entities in this lifecycle state")
-    .option("--health <health>", "only entities whose worst grounding health is this")
-    .option("--limit <n>", "maximum records to return; clamped, never unbounded")
-    .option("--include-archived", "include archived entities, which are excluded by default")
-    .option("--json", "emit one enveloped JSON object instead of JSONL records");
-}
-
-withReadFilters(wikiCommand.command("list").description("Entities in this scaffold, bounded")).action(
-  async (options) => {
-    const { runList } = await import("./wiki/cli/commands.js");
-    runList(wikiIo(), options);
-  },
-);
-
-wikiCommand
-  .command("show <id>")
-  .description("One entity, with its body")
-  .option("--no-body", "omit the entity body")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (id: string, options) => {
-    const { runShow } = await import("./wiki/cli/commands.js");
-    runShow(wikiIo(), id, options);
-  });
-
-withReadFilters(wikiCommand.command("query <text...>").description("Search the Wiki by words: entities with every term first, title before body, then entities matching some terms, labelled")).action(
-  async (text: string[], options) => {
-    const { runQuery } = await import("./wiki/cli/commands.js");
-    runQuery(wikiIo(), text.join(" "), options);
-  },
-);
-
-withReadFilters(wikiCommand.command("related <id>").description("The bounded neighbourhood around an entity"))
-  .option("--depth <n>", "traversal depth; clamped")
-  .option("--max-tokens <n>", "token budget for the neighbourhood")
-  .action(async (id: string, options) => {
-    const { runRelated } = await import("./wiki/cli/commands.js");
-    runRelated(wikiIo(), id, options);
-  });
-
-withReadFilters(wikiCommand.command("backlinks <id>").description("Entities that point at this one")).action(
-  async (id: string, options) => {
-    const { runBacklinks } = await import("./wiki/cli/commands.js");
-    runBacklinks(wikiIo(), id, options);
-  },
-);
-
-wikiCommand
-  .command("validate")
-  .description("Check Wiki structure (ids, relations, evidence, anchors); code links are checked by `mex check`")
-  .option("--limit <n>", "maximum diagnostics to report")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runValidate } = await import("./wiki/cli/commands.js");
-    await runValidate(wikiIo(), options);
-  });
-
-withReadFilters(wikiCommand.command("graph").description("A bounded slice of the relation graph")).action(
-  async (options) => {
-    const { runGraph } = await import("./wiki/cli/commands.js");
-    runGraph(wikiIo(), options);
-  },
-);
-
-wikiCommand
-  .command("rebuild-index")
-  .description("Rebuild the disposable index; the only command that creates it")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runRebuildIndex } = await import("./wiki/cli/commands.js");
-    await runRebuildIndex(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("regenerate-views")
-  .description("Rewrite generated sections that have drifted; --dry-run reports only")
-  .option("--dry-run", "report what has drifted and write nothing")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runRegenerateViews } = await import("./wiki/cli/commands.js");
-    await runRegenerateViews(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("migrate")
-  .description("Convert a pre-wiki scaffold; --dry-run writes nothing and mints no id")
-  .option("--dry-run", "report what would happen and write nothing")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runMigrate } = await import("./wiki/cli/commands.js");
-    await runMigrate(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("apply <operation-file>")
-  .description("Plan one operation or an all-or-nothing batch from a JSON file; writes only with --apply")
-  .option("--apply", "write the change, rather than only planning it")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--json", "emit one enveloped JSON object")
-  .addHelpText("after", WIKI_APPLY_HELP)
-  .action(async (file: string, options) => {
-    const { runApply } = await import("./wiki/cli/commands.js");
-    await runApply(await groundedWikiIo(), file, options);
-  });
-
-wikiCommand
-  .command("reground <entity-id>")
-  .description("Re-record an entity's code links after review confirms its text still holds; writes only with --apply")
-  .option("--apply", "write the re-recorded links, rather than only planning them")
-  .option("--reason <text>", "why the links are re-recorded, kept in the operation log")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (id: string, options) => {
-    const { runReground } = await import("./wiki/cli/commands.js");
-    await runReground(await groundedWikiIo(), id, options);
-  });
-
-wikiCommand
-  .command("link-sections")
-  .description("Connect existing knowledge sections to their enclosing knowledge; writes only with --apply")
-  .option("--apply", "write the planned structural relationships")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runLinkSections } = await import("./wiki/cli/commands.js");
-    await runLinkSections(await groundedWikiIo(), options);
-  });
-
-wikiCommand
-  .command("upgrade")
-  .description("Preview an existing scaffold's review for one code-linked fact per entity; --apply starts an interactive agent")
-  .option("--apply", "start the explicit agent review, rather than preview only")
-  .option("--dry-run", "preview only, even if --apply was given")
-  .option("--after <entity-id>", "resume bounded review after an existing entity id")
-  .option("--tool <name>", "optional interactive CLI override; otherwise uses the same agent chooser as mex sync --deep")
-  .action(async (options) => {
-    const { runKnowledgeUpgrade } = await import("./sync/knowledge-upgrade.js");
-    await runKnowledgeUpgrade(loadConfig(), options);
-  });
-
-/**
- * The synthesis wiring: the code graph, and an agent launcher.
- *
- * Composed here rather than imported anywhere under `src/wiki/`, for the same
- * reason `knowledgeFor` is (handoff §39.7): a `src/graph/` to `src/wiki/`
- * import would be a genuine cycle, and injection makes "synthesis does nothing
- * without a graph" a structural property rather than a promise. Everything
- * below is lazily imported so a `mex check` pays none of it.
- */
-async function synthesisIo(): Promise<import("./wiki/cli/commands.js").CommandIo> {
-  const base = wikiIo();
-  const config = findConfig();
-
-  const [
-    { createRepositoryGraphPort },
-    { AI_TOOLS },
-    { isCliAvailable },
-    { runToolInteractive },
-  ] = await Promise.all([
-    import("./graph/application-adapter.js"),
-    import("./types.js"),
-    import("./cli-tools.js"),
-    import("./sync/index.js"),
-  ]);
-
-  return {
-    ...base,
-    repoRoot: config.projectRoot,
-    synthesisBridge: createRepositoryGraphPort(config.projectRoot, { candidateExecution: "process" }),
-    ...(config.wiki?.synthesis === undefined ? {} : { synthesisScope: config.wiki.synthesis }),
-    launchAgent: (playbook: string) => {
-      // mex's own launcher, not a second one: six tools, cross-platform
-      // detection, and the Windows shim handling that issue #85 paid for.
-      // The configured tools first, then whatever else is installed. No
-      // interactive question: an agent-facing command that stopped to ask which
-      // CLI to use would hang the run it was supposed to start.
-      const candidates = [...config.aiTools, ...(Object.keys(AI_TOOLS) as import("./types.js").AiTool[])];
-      for (const tool of candidates) {
-        const meta = AI_TOOLS[tool];
-        if (meta.cli === null || !isCliAvailable(meta.cli)) continue;
-        return runToolInteractive(tool, playbook, config.projectRoot);
-      }
-      return false;
-    },
-  };
-}
-
-wikiCommand
-  .command("build")
-  .description("Discover clusters and hand an agent the synthesis playbook")
-  .option("--cluster <name>", "restrict the run to one cluster")
-  .option("--print", "print the playbook rather than launching an agent")
-  .option("--json", "emit one enveloped JSON object; never launches an agent")
-  .action(async (options) => {
-    const { runBuild } = await import("./wiki/cli/commands.js");
-    await runBuild(await synthesisIo(), { ...options, print: options.print === true || options.json === true });
-  });
-
-wikiCommand
-  .command("prepare")
-  .description("The deterministic scope and prompt for one synthesis stage")
-  .option("--stage <stage>", "architecture_component | pattern | convention | global | relationships")
-  .option("--cluster <name>", "which cluster, for the per-cluster stages")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (options) => {
-    const { runPrepare } = await import("./wiki/cli/commands.js");
-    await runPrepare(await synthesisIo(), options);
-  });
-
-wikiCommand
-  .command("propose <response-file>")
-  .description("Validate an agent's synthesis response into operation plans; writes only with --apply")
-  .option("--apply", "write the changes, rather than only planning them")
-  .option("--dry-run", "plan only, even if --apply was given")
-  .option("--stage <stage>", "the stage this response answers, when the file does not say")
-  .option("--cluster <name>", "the cluster this response is for, when the file does not say")
-  .option("--json", "emit one enveloped JSON object")
-  .action(async (file: string, options) => {
-    const { runPropose } = await import("./wiki/cli/commands.js");
-    await runPropose(await synthesisIo(), file, options);
-  });
-
-wikiCommand
-  .command("for-code <nodeId...>")
-  .description("Knowledge entities grounded to the given code-graph node ids, with the link health `mex check` reports")
-  .option("--json", "Emit one enveloped JSON object instead of JSONL records")
-  .option("--limit <n>", "maximum entities to return")
-  .option("--include-archived", "include archived entities, which are excluded by default")
-  .action(async (nodeIds: string[], options) => {
-    const { runWikiForCode } = await import("./wiki/cli/for-code.js");
-    runWikiForCode(nodeIds, process.cwd(), {
-      json: options.json === true,
-      limit: options.limit === undefined ? undefined : Number(options.limit),
-      includeArchived: options.includeArchived === true,
-    });
+    return runGraphScope(task.join(" "), process.cwd(), { write: createGraphCliWriter() }, options);
   });
 
 graphCommand
@@ -996,7 +715,7 @@ graphCommand
   .option("--dry-run", "Print the migration prompt without launching an agent")
   .action(async (opts) => {
     try {
-      const config = loadConfig();
+      const config = loadConfigFor(opts);
       const { runGraphGround } = await import("./graph/cli-ground.js");
       const { wikiGroundingDocumentReader } = await import("./wiki/grounding/document-reader.js");
       await runGraphGround(config, opts, { documentReader: wikiGroundingDocumentReader });
@@ -1014,7 +733,7 @@ graphCommand
   .option("--json", "Output the result as JSON")
   .action(async (opts) => {
     try {
-      const config = loadConfig();
+      const config = loadConfigFor(opts);
       const { runCompactFingerprints } = await import("./fingerprint-compaction.js");
       runCompactFingerprints(config, {
         dryRun: opts.dryRun === true,
@@ -1093,7 +812,7 @@ indexCommand
   .action(async (options: { json?: boolean }) => {
     try {
       const { runIndexStatus } = await import("./file-index/command.js");
-      await runIndexStatus(options);
+      await runIndexStatus({ json: options.json ?? indexCommand.opts().json });
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
@@ -1106,7 +825,7 @@ indexCommand
   .action(async (file: string, options: { json?: boolean }) => {
     try {
       const { runIndexOutline } = await import("./file-index/command.js");
-      await runIndexOutline(file, options);
+      await runIndexOutline(file, { json: options.json ?? indexCommand.opts().json });
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
@@ -1146,8 +865,8 @@ program
   .description("Learn rules from past reviews, fixes and contributor docs after you start it")
   .option("--agent <id>", "Choose claude-code or codex")
   .option("--model-setup <setup>", "Choose mixed or best-only")
-  .option("--raise-ceiling", "Review a higher token ceiling for a waiting learning job")
-  .option("--dry-run", "Read the source inventory and show the estimate without starting a job")
+  .option("--raise-ceiling", "Review a higher limit for a waiting learning job")
+  .option("--dry-run", "Preview the sources without starting a job or calling a model")
   .addOption(new Option("--sessions").hideHelp())
   .option("--no-weekly", "Run once without enrolling in weekly refresh")
   .option("--review", "List every rule the newest run learned, to keep or drop")
@@ -1160,20 +879,31 @@ program
     "the rest stay off. mex learn --review lists every learned rule.",
     "",
     "Weekly refresh checks for new reviews and docs every 7–14 days when idle,",
-    "signed in, and within the 3% automatic allowance. Use --no-weekly for a",
-    "one-time run. To pause an existing refresh, mex off turns MEX off here.",
+    "signed in, and within the automatic allowance (3% by default). Use --no-weekly for a",
+    "one-time run. To pause refreshes, run mex config set learning.weekly off --project.",
     "",
     "Project trials",
     "  learning.stopCheck     Check scoped prose rules after an agent session.",
     "  learning.procedures    Learn procedures from files that change together.",
+    "  learning.linter        Suggest enabling linter rules (off by default).",
+    "  learning.versionLimits Check version limits on new decisions (off by default).",
+    "  learning.rejectedAlternatives Test rejected options against reviewed fixes (off by default).",
     "  learning.prDecisions   Ask for a Decisions section in PR descriptions.",
-    "  learning.alwaysOn      Load repo-wide learned rules. Off by default to save tokens.",
+    "  learning.alwaysOn      No longer used; broad learned rules come at first touch.",
     "  learning.deep.issues   Include qualifying closed issues as sources.",
     "",
     "Set a trial with mex config set <setting> <on|off> --project.",
   ].join("\n"))
   .action(async (options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string; review?: boolean }) => {
     try {
+      // These options open a writer or save a setting, so a preview refuses them before any module loads.
+      // runLearnCommand checks the last two only after opening the record and requiring a registered repo.
+      // --model-setup and --no-weekly only shape a real run; the preview accepts them and writes nothing for them.
+      if (options.dryRun) {
+        if (options.review) throw new Error("Use --review without --dry-run. Reviewing learned rules can save changes; --dry-run only previews sources.");
+        if (options.raiseCeiling) throw new Error("Use --raise-ceiling by itself to approve a higher limit for the waiting job.");
+        if (options.agent !== undefined) throw new Error("Set the agent without --dry-run, or use the existing setting for a preview.");
+      }
       if (options.review) {
         const { runLearnReview } = await import("./repo-start/review-list.js");
         await runLearnReview();
@@ -1259,15 +989,7 @@ if (process.env.MEX_JOBS_DEMO === "1") {
     });
 }
 
-program.command("status", { hidden: true })
-  .description("Show agents, notes, background work and model use")
-  .option("--json", "Print the same status as an object")
-  .action(async (options: { json?: boolean }) => {
-    const { runStatus } = await import("./status.js");
-    await runStatus(options);
-  });
-
-program
+const doctor = program
   .command("doctor")
   .description("Show MEX status and fixes for recorded problems")
   .option("--json", "Print status and problems as an object")
@@ -1282,6 +1004,36 @@ program
       process.exitCode = 1;
       return;
     }
+  });
+
+doctor.command("hooks")
+  .description("Show hook problems that need you, and answer MEX's question when its hooks were removed again")
+  .option("--put-back <agent>", "Put MEX's hooks back for claude-code or codex")
+  .option("--leave-off <agent>", "Leave MEX's hooks off for claude-code or codex")
+  .option("--json", "Print the open questions as an object")
+  .action(async (_options, command: Command) => {
+    try {
+      const { runHookGuardCli } = await import("./install/hook-guard-cli.js");
+      await runHookGuardCli(command.optsWithGlobals());
+    } catch (error) { console.error((error as Error).message); process.exitCode = 1; }
+  });
+
+doctor.command("backups")
+  .description("List the private daily copies of the MEX database")
+  .option("--json", "Print copy dates and database health as an object")
+  .action(async (_options, command: Command) => {
+    const { runDoctorBackups } = await import("./doctor.js");
+    await runDoctorBackups(!!command.optsWithGlobals().json);
+  });
+
+doctor.command("restore <date>")
+  .description("Restore a dated database copy and set the current database aside")
+  .option("--yes", "Confirm the database will roll back to the copy")
+  .option("--request-id <id>", "Use a new restore request or resume the same request")
+  .option("--json", "Print the restore result as an object")
+  .action(async (date: string, _options, command: Command) => {
+    const { runDoctorRestore } = await import("./doctor.js");
+    await runDoctorRestore(date, command.optsWithGlobals());
   });
 
 // ── Knowledge freshness ──
@@ -1369,15 +1121,14 @@ function describeTelemetryReason(reason: string | undefined): string {
  * anyone looks for it. An alias costs nothing; a user who cannot find the
  * opt-out costs trust.
  */
-function disableTelemetryWithNotice(): void {
-  const result = disableTelemetry();
+async function changeTelemetryWithNotice(enabled: boolean): Promise<void> {
+  const result = await changeTelemetryPreference(enabled);
   if (!result.purged) console.log("Telemetry is off; the local queue could not be cleared because it is busy or unavailable.");
 }
 
-function setTelemetryEnabled(enabled: boolean): void {
+async function setTelemetryEnabled(enabled: boolean): Promise<void> {
   try {
-    if (enabled) enableTelemetry();
-    else disableTelemetryWithNotice();
+    await changeTelemetryWithNotice(enabled);
   } catch (err) {
     console.error((err as Error).message);
     process.exitCode = 1;
@@ -1446,11 +1197,34 @@ const configCmd = program
   .description("Manage mex configuration");
 
 configCmd
+  .command("get <key>")
+  .description("Show a setting's current value")
+  .option("--project", "Read the setting for this repository")
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}`)
+  .action(async (key: string, options: { project?: boolean }) => {
+    try {
+      if (!isSettingsKey(key)) throw new Error(`Unknown setting "${key}". See mex config get --help.`);
+      const { getSetting } = await import("./settings/index.js");
+      console.log(getSetting(key, { projectPath: options.project ? process.cwd() : undefined }));
+    } catch (err) {
+      console.error((err as Error).message);
+      process.exitCode = 1;
+    }
+  });
+
+configCmd
   .command("set <key> <value>")
   .description("Set a config value (e.g. agent.defaults on|off, telemetry on|off)")
   .option("--project", `Set agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing or ${learningTrials.join(", ")} for the registered project`)
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}`)
   .action(async (key: string, value: string, options: { project?: boolean }) => {
     try {
+      if (isSettingsKey(key)) {
+        const { setSetting } = await import("./settings/index.js");
+        const saved = setSetting(key, value, { projectPath: options.project ? process.cwd() : undefined });
+        console.log(`Saved ${key} as ${saved}.`);
+        return;
+      }
       if (options.project && !isLearningTrial(key) && !["agent.defaults", "delivery.scorer", "learning.agent", "learning.sharing"].includes(key) && !key.startsWith("delivery.surface.")) {
         throw new Error(`--project is supported for agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing and ${learningTrials.join(", ")}.`);
       }
@@ -1460,10 +1234,10 @@ configCmd
         const writer = openRecord();
         try {
           const { confirmation, project } = setLearningTrial(writer, key, value, process.cwd());
-          if (key === "learning.prDecisions" || key === "learning.alwaysOn") {
+          if (key === "learning.prDecisions") {
             const { queueJob, ensureBackground } = await import("./record/background.js");
             for (const checkout of writer.db.prepare("SELECT path FROM checkouts WHERE project_id=?").all(project)) {
-              queueJob(writer, { kind: "native-files", projectId: project, params: { checkout: String(checkout.path), local: true } });
+              queueJob(writer, { kind: "native-files", projectId: project, manual: true, params: { checkout: String(checkout.path), local: true } });
             }
             ensureBackground({ home: writer.location.home });
           }
@@ -1486,7 +1260,7 @@ configCmd
         const { setLearningSharing } = await import("./controls/index.js");
         const writer = openRecord();
         try { setLearningSharing(writer, value, process.cwd()); } finally { writer.close(); }
-        console.log(value === "manual" ? "Learned notes stay personal until mex share." : "Eligible learned notes can reach this shared repository after their diff is shown.");
+        console.log(value === "manual" ? "Learned notes stay personal." : "Eligible learned notes can reach this shared repository after their diff is shown.");
       } else if (key === "learning.agent") {
         const { setAnalysisAgent } = await import("./learn-deeper/offer.js");
         const name = setAnalysisAgent(value, options.project ? process.cwd() : undefined);
@@ -1495,11 +1269,13 @@ configCmd
         if (value !== "on" && value !== "off") throw new Error("Use on or off for learning.statements.");
         const { openRecord } = await import("./record/index.js");
         const writer = openRecord({ create: true });
+        let cap: number;
         try {
           writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('global','learning.statements',?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(value);
+          cap = modelCapPercent(writer);
         } finally { writer.close(); }
         console.log(value === "on"
-          ? "MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most 3% of your usage. Turn off: mex config set learning.statements off"
+          ? `MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most ${cap}% of your usage. Turn off: mex config set learning.statements off`
           : "MEX no longer learns from what you type. Notes you save with mex note still get their checks.");
       } else if (key === "learning.sessions") {
         const { sessionLearningRefusal, setSessionLearning } = await import("./knowledge/session-learning.js");
@@ -1536,8 +1312,7 @@ configCmd
           process.exitCode = 1;
           return;
         }
-        if (value === "off") disableTelemetryWithNotice();
-        else enableTelemetry();
+        await changeTelemetryWithNotice(value === "on");
         console.log(`Telemetry set to "${value}" in ~/.mex/config.json`);
       } else if (key === "feedback") {
         if (value !== "on" && value !== "off") {
@@ -1550,7 +1325,7 @@ configCmd
         else enableInvite();
         console.log(`Feedback invite ${value === "off" ? "hidden" : "re-enabled"}.`);
       } else {
-        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}`);
+        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}, ${Object.keys(settings).join(", ")}`);
         process.exitCode = 1;
         return;
       }
@@ -1590,12 +1365,13 @@ const publicDescriptions: Record<string, string> = {
   edit: "Correct a note; preview changes to team entries",
   forget: "Remove a note from future sessions",
   check: "Check which notes still hold against the code",
-  review: "Review learned notes before sharing them",
-  share: "Share notes and rule files through a reviewed git branch",
+  review: "Review learned notes that need your decision",
   rules: "Read agent rule files and show lines that need review",
   handoff: "Leave a branch handoff for a teammate",
   upgrade: "Preview the upgrade from 0.8; apply after review",
-  what: "Show what MEX gave or held back this session",
+  what: "Show what MEX did in the latest session here",
+  pause: "Pause MEX for the agent session running here",
+  resume: "Resume MEX for a paused agent session here",
   brief: "Preview what a new session will receive",
   config: "Change MEX settings",
   telemetry: "Inspect anonymous usage counts or turn them off",
@@ -1658,172 +1434,15 @@ export function runCli(): void {
     process.exitCode = 1;
   } else {
     if (runRemovedCommand(process.argv.slice(2))) return;
-    const commandArgv = process.argv.slice(2);
-    const teamJsonContext = inspectTeamJsonInvocation(commandArgv);
-    if (teamJsonContext !== null && hasMissingTeamApplyValue(commandArgv)) {
-      emitTeamJsonParseProblem(teamJsonContext);
-    } else if (isInvalidCapabilitiesJsonInvocation(commandArgv)) {
-      console.log(JSON.stringify(capabilitiesInvalidRequestEnvelope()));
-      process.exitCode = 2;
-    } else {
-      if (teamJsonContext !== null) {
-        configureTeamJsonParseErrors(program);
-      }
-      program.parseAsync().catch((err: Error) => {
-        if (teamJsonContext !== null) {
-          emitTeamJsonParseProblem(teamJsonContext);
-          return;
-        }
-        console.error(err.message);
-        process.exitCode = 1;
-      }).finally(() => cliTelemetry.finish(process.exitCode));
-    }
+    // finish() does nothing when preAction skipped cliTelemetry.start, as on a dry run or a refusal.
+    program.parseAsync().catch((err: Error) => {
+      if (!(err instanceof RefusedOptionError)) console.error(err.message);
+      process.exitCode = 1;
+    }).finally(() => cliTelemetry.finish(process.exitCode));
   }
 }
 
 if (isMainModule) runCli();
-
-interface TeamJsonInvocationContext {
-  command: TeamCliCommandName;
-  mode: TeamCliMode;
-}
-
-function inspectTeamJsonInvocation(argv: readonly string[]): TeamJsonInvocationContext | null {
-  if (!argv.includes("--json") || argv.includes("--help") || argv.includes("-h")) return null;
-  const family = argv[0];
-  if (family !== "member" && family !== "activity" && family !== "workstream" && family !== "inbox" && family !== "relay" && family !== "spec") return null;
-  const leaf = argv[1];
-  const applyRequested = argv.some((value) => value === "--apply" || value.startsWith("--apply="));
-  if (family === "member") {
-    if (leaf === "list" || leaf === "show" || leaf === "current") {
-      return { command: `member.${leaf}`, mode: "read" };
-    }
-    if (leaf === "add" || leaf === "update" || leaf === "deactivate" || leaf === "select") {
-      return {
-        command: `member.${leaf}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "member", mode: "read" };
-  }
-  if (family === "activity" && (leaf === "list" || leaf === "show")) {
-    return { command: `activity.${leaf}`, mode: "read" };
-  }
-  if (family === "activity" && leaf === "record") {
-    return { command: "activity.record", mode: applyRequested ? "apply" : "preview" };
-  }
-  if (family === "activity") return { command: "activity", mode: "read" };
-  if (family === "workstream") {
-    if (leaf === "list" || leaf === "show") {
-      return { command: `workstream.${leaf}`, mode: "read" };
-    }
-    if (leaf === "create" || leaf === "update" || leaf === "archive") {
-      return {
-        command: `workstream.${leaf}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "workstream", mode: "read" };
-  }
-  if (family === "inbox") {
-    const group = argv[1];
-    const nestedLeaf = argv[2];
-    if (group === "contract") return { command: "inbox.contract", mode: "read" };
-    if (group === "draft") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `inbox.draft.${nestedLeaf}`, mode: "read" };
-      }
-      if (nestedLeaf === "save" || nestedLeaf === "delete") {
-        return {
-          command: `inbox.draft.${nestedLeaf}`,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "inbox.draft", mode: "read" };
-    }
-    if (group === "proposal") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `inbox.proposal.${nestedLeaf}`, mode: "read" };
-      }
-      if (["approve", "reject", "withdraw", "mark-stale", "repair"].includes(nestedLeaf ?? "")) {
-        return {
-          command: `inbox.proposal.${nestedLeaf}` as TeamCliCommandName,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "inbox.proposal", mode: "read" };
-    }
-    if (group === "publish") {
-      return { command: "inbox.publish", mode: applyRequested ? "apply" : "preview" };
-    }
-    return { command: "inbox", mode: "read" };
-  }
-  if (family === "relay") {
-    const group = argv[1];
-    const nestedLeaf = argv[2];
-    if (group === "contract") return { command: "relay.contract", mode: "read" };
-    if (group === "draft") {
-      if (nestedLeaf === "list" || nestedLeaf === "show") {
-        return { command: `relay.draft.${nestedLeaf}`, mode: "read" };
-      }
-      if (nestedLeaf === "save" || nestedLeaf === "delete") {
-        return {
-          command: `relay.draft.${nestedLeaf}`,
-          mode: applyRequested ? "apply" : "preview",
-        };
-      }
-      return { command: "relay.draft", mode: "read" };
-    }
-    if (group === "list" || group === "show") {
-      return { command: `relay.${group}`, mode: "read" };
-    }
-    if (group === "publish" || group === "acknowledge" || group === "close") {
-      return {
-        command: `relay.${group}`,
-        mode: applyRequested ? "apply" : "preview",
-      };
-    }
-    return { command: "relay", mode: "read" };
-  }
-  if (leaf === "list" || leaf === "show") {
-    return { command: `spec.${leaf}`, mode: "read" };
-  }
-  return { command: "spec", mode: "read" };
-}
-
-function configureTeamJsonParseErrors(root: Command): void {
-  const visit = (command: Command): void => {
-    command.exitOverride();
-    command.configureOutput({ writeOut: () => {}, writeErr: () => {} });
-    for (const child of command.commands) visit(child);
-  };
-  visit(root);
-}
-
-function hasMissingTeamApplyValue(argv: readonly string[]): boolean {
-  return argv.some((value, index) => (
-    value === "--apply"
-    && (argv[index + 1] === undefined || argv[index + 1]!.startsWith("-"))
-  ));
-}
-
-function emitTeamJsonParseProblem(context: TeamJsonInvocationContext): void {
-  const envelope = teamProblemEnvelope(
-    context.command,
-    context.mode,
-    new TeamCliUsageError("The Team command arguments are invalid. Review the command help and retry."),
-  );
-  console.log(renderTeamEnvelope(envelope));
-  process.exitCode = exitCodeForTeamEnvelope(envelope);
-}
-
-function isInvalidCapabilitiesJsonInvocation(argv: readonly string[]): boolean {
-  return argv[0] === "capabilities"
-    && argv.includes("--json")
-    && !argv.includes("--help")
-    && !argv.includes("-h")
-    && (argv.length !== 2 || argv[1] !== "--json");
-}
 
 function buildCompletion(shell: string): string {
   const commands = [...PUBLIC_COMMAND_ORDER];

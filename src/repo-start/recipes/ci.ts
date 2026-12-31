@@ -55,14 +55,25 @@ export function ciMatch(line: string, packages: Package[], packagePath: string):
   const words = line.trim().split(/\s+/u);
   const [tool, ...rest] = words;
   if (tool === "npm" || tool === "pnpm" || tool === "yarn" || tool === "bun") {
-    let pkg = packagePath;
+    let pkg = packagePath, selected = false;
     const args: string[] = [];
     for (let i = 0; i < rest.length; i++) {
       const word = rest[i]!;
+      if (word === "--") break;
+      if (tool === "pnpm" && (word === "-w" || word === "--workspace-root")) { pkg = ""; continue; }
       const value = (flag: string) => word.startsWith(`${flag}=`) ? word.slice(flag.length + 1) : word === flag ? rest[++i] : undefined;
       const selector = value("--filter") ?? value("-F") ?? value("--workspace") ?? value("-w");
-      if (selector !== undefined) { pkg = packages.find(item => item.name === selector || item.path === selector.replace(/^\.\//u, ""))?.path ?? pkg; continue; }
-      if (tool === "yarn" && word === "workspace") { const name = rest[++i]; pkg = packages.find(item => item.name === name)?.path ?? pkg; continue; }
+      const yarn = tool === "yarn" && word === "workspace";
+      if (selector !== undefined || yarn) {
+        const name = yarn ? rest[++i] : selector;
+        if (selected || !name) return undefined;
+        const matches = packages.filter(item => item.kind === "node" && (item.name === name || (!yarn && item.path === name.replace(/^\.\//u, ""))));
+        // An unmatched or ambiguous selector does not mean the root package.
+        if (matches.length !== 1) return undefined;
+        pkg = matches[0]!.path;
+        selected = true;
+        continue;
+      }
       if (word.startsWith("-")) continue;
       args.push(word);
     }
@@ -171,8 +182,7 @@ export function readGitHub(files: RepoFiles, packages: Package[], disabled?: Rea
           purpose: hit.purpose, package: pkg, command: hit.line, source: "ci", local, origin: { file, pointer: at },
           match: ciMatch(hit.line, packages, pkg),
           checks: [
-            { kind: "key", role: "complete", target: { file, pointer: at } },
-            { kind: "command", role: "supporting", target: { run: hit.line, file, pointer: at } },
+            { kind: "command", role: "complete", target: { run: hit.line, file, pointer: at, checkScript: true } },
           ],
         });
       });
@@ -204,8 +214,7 @@ export function readGitLab(files: RepoFiles, packages: Package[]): Found[] {
       purpose: hit.purpose, package: "", command: hit.line, source: "ci", local, origin: { file, pointer: at },
       match: ciMatch(hit.line, packages, ""),
       checks: [
-        { kind: "key", role: "complete", target: { file, pointer: at } },
-        { kind: "command", role: "supporting", target: { run: hit.line, file, pointer: at } },
+        { kind: "command", role: "complete", target: { run: hit.line, file, pointer: at, checkScript: true } },
       ],
     });
   }

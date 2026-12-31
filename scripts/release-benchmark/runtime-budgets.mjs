@@ -9,12 +9,14 @@ export function evaluateRuntimeBudgets(profiles, budgetsForRuntime) {
     for (const [name, measured] of Object.entries(profile.apiLatencyMs)) {
       compare(violations, `runtime.apiLatencyMs.${profileName}.${name}`, measured.p95, budgetsForRuntime.apiLatencyMs[profileName]?.[name]);
     }
-    for (const [kind, measured] of Object.entries(profile.maintenance)) {
+    for (const [kind, measured] of Object.entries(profile.maintenance ?? {})) {
       compare(violations, `runtime.maintenanceMs.${profileName}.${kind}`, measured.elapsedMs.p95, budgetsForRuntime.maintenanceMs[profileName]?.[kind]);
       compare(violations, `runtime.maintenancePeakRssBytes.${profileName}.${kind}`, measured.peakRssBytes.p95, budgetsForRuntime.maintenancePeakRssBytes[profileName]?.[kind]);
     }
     compare(violations, `runtime.databaseToInputRatio.${profileName}.graph`, profile.database.graph.ratio, budgetsForRuntime.databaseToInputRatio[profileName]?.graph);
-    compare(violations, `runtime.databaseToInputRatio.${profileName}.wiki`, profile.database.wiki.ratio, budgetsForRuntime.databaseToInputRatio[profileName]?.wiki);
+    if (profile.database.wiki !== null) {
+      compare(violations, `runtime.databaseToInputRatio.${profileName}.wiki`, profile.database.wiki.ratio, budgetsForRuntime.databaseToInputRatio[profileName]?.wiki);
+    }
     if (profile.browserHeap) {
       if (profile.browserHeap.outboundRequestCount !== 0) {
         violations.push({ metric: `runtime.outboundRequestCount.${profileName}`, measured: profile.browserHeap.outboundRequestCount, budget: 0, reason: "budget_exceeded" });
@@ -47,20 +49,20 @@ export function candidateRuntimeBudgets(profiles) {
       ]),
     );
     maintenanceMs[profileName] = Object.fromEntries(
-      Object.entries(profile.maintenance).map(([kind, measured]) => [
+      Object.entries(profile.maintenance ?? {}).map(([kind, measured]) => [
         kind,
         runtimeBudgetCandidate(measured.elapsedMs.p95),
       ]),
     );
     maintenancePeakRssBytes[profileName] = Object.fromEntries(
-      Object.entries(profile.maintenance).map(([kind, measured]) => [
+      Object.entries(profile.maintenance ?? {}).map(([kind, measured]) => [
         kind,
         runtimeBudgetCandidate(measured.peakRssBytes.p95),
       ]),
     );
     databaseToInputRatio[profileName] = {
       graph: runtimeBudgetCandidate(profile.database.graph.ratio),
-      wiki: runtimeBudgetCandidate(profile.database.wiki.ratio),
+      ...(profile.database.wiki === null ? {} : { wiki: runtimeBudgetCandidate(profile.database.wiki.ratio) }),
     };
     browserHeapBytes[profileName] = Object.fromEntries(
       Object.entries(profile.browserHeap?.routes ?? {}).map(([route, measured]) => [

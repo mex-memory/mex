@@ -56,6 +56,24 @@ beforeEach(() => {
 afterEach(() => { resetGitPace(); });
 
 describe("slow git at the call sites", () => {
+  it("does not repeat a share or upgrade write after an ambiguous result", () => {
+    for (const args of [
+      ["worktree", "add", "-b", "topic", "dir", "HEAD"],
+      ["worktree", "remove", "dir"], ["branch", "-d", "topic"],
+      ["add", "--", "note.md"], ["commit", "-m", "share"], ["push", "-u", "origin", "topic"],
+      ["-c", "core.hooksPath=disabled", "read-tree", "-mu", "HEAD"],
+      ["symbolic-ref", "HEAD", "refs/heads/topic"], ["symbolic-ref", "--delete", "refs/test"],
+    ]) {
+      for (const failure of ["timeout", "signal", "start"] as const) {
+        resetGitPace();
+        scripted.calls.length = 0;
+        scripted.results = [failure, "ok"];
+        expect(() => shareGit("repo", ...args)).toThrow(/Check the result before trying again/u);
+        expect(scripted.calls.map(call => call.timeout)).toEqual([10_000]);
+      }
+    }
+  });
+
   it("shares from the branch git names, and does not invent one when git does not answer", () => {
     scripted.results = ["ok"];
     scripted.stdout = ["refs/heads/main\n"];

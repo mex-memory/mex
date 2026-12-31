@@ -1,6 +1,6 @@
 import { constants, statSync, openSync, closeSync, fstatSync, readSync, lstatSync, mkdirSync, writeSync, linkSync, unlinkSync, renameSync, fsyncSync } from "node:fs";
 import { join, relative, isAbsolute, sep, dirname, basename } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { absolutePath, realPath } from "../record/project.js";
 import { EntryIdSchema, KnowledgeError, KNOWLEDGE_LIMITS } from "./entry.js";
 
@@ -48,12 +48,40 @@ export function scopePathExists(root: string, scope: string): boolean {
 
 /** Exact regular-file read, bounded even if the file grows while it is open. */
 export function readEntryFile(path: string): string | undefined {
+  return readEntry(path)?.content;
+}
+
+function revisionOfBytes(found: { content: string; bytes: Uint8Array }) {
+  return { content: found.content, size: found.bytes.length, revision: createHash("sha256").update(found.bytes).digest("hex") };
+}
+
+/** A revision is tied to the original bytes, including a UTF-8 BOM or CRLF. */
+export function readEntryRevision(path: string, maxBytes = KNOWLEDGE_LIMITS.entryBytes as number) {
+  const found = readEntry(path, maxBytes);
+  return found && revisionOfBytes(found);
+}
+
+/** Publication recovery reads notes while a pending swap is outstanding. */
+export function readStoreRevision(path: string, maxBytes = KNOWLEDGE_LIMITS.entryBytes as number) {
+  const found = readBoundedText(path, maxBytes);
+  return found && revisionOfBytes(found);
+}
+
+const revisionOf = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
+
+function readEntry(path: string, maxBytes = KNOWLEDGE_LIMITS.entryBytes as number) {
   const check = personalReadGuard(dirname(path));
-  const text = readBoundedTextFile(path, KNOWLEDGE_LIMITS.entryBytes); check(); return text;
+  const found = readBoundedText(path, maxBytes);
+  check();
+  return found;
 }
 /** Host/source text has its own explicit bound; entry reads keep the 64 KiB limit. */
 export function readBoundedTextFile(path: string, maxBytes: number): string | undefined {
-  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > 1024 * 1024) throw new KnowledgeError("STORE_LIMIT", "Invalid text read bound.");
+  return readBoundedText(path, maxBytes)?.content;
+}
+
+function readBoundedText(path: string, maxBytes: number): { content: string; bytes: Uint8Array } | undefined {
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 1 || maxBytes > KNOWLEDGE_LIMITS.scanBytes) throw new KnowledgeError("STORE_LIMIT", "Invalid text read bound.");
   let fd: number;
   let expected;
   try {
@@ -67,7 +95,7 @@ export function readBoundedTextFile(path: string, maxBytes: number): string | un
     if (before.dev !== expected.dev || before.ino !== expected.ino) throw new KnowledgeError("STORE_CHANGED", "A note changed while it was opened; retry the command.");
     if (!before.isFile()) throw new KnowledgeError("UNSAFE_STORE", "A note must be a regular file.");
     if (before.size > BigInt(maxBytes)) throw new KnowledgeError("ENTRY_TOO_LARGE", "File exceeds the size limit.");
-    const bytes = Buffer.alloc(maxBytes + 1);
+    const bytes = Buffer.alloc(Math.min(maxBytes + 1, Number(before.size) + 1));
     let length = 0, read: number;
     do { read = readSync(fd, bytes, length, bytes.length - length, null); length += read; } while (read > 0 && length < bytes.length);
     const after = fstatSync(fd, { bigint: true });
@@ -75,14 +103,20 @@ export function readBoundedTextFile(path: string, maxBytes: number): string | un
     if (before.size !== after.size || before.mtimeNs !== after.mtimeNs || before.ctimeNs !== after.ctimeNs || BigInt(length) !== after.size) {
       throw new KnowledgeError("STORE_CHANGED", "A note changed while it was read; retry the command.");
     }
-    try { return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(0, length)); }
-    catch { throw new KnowledgeError("INVALID_ENTRY", "Entry is not valid UTF-8."); }
+    const exact = bytes.subarray(0, length);
+    try {
+      // Keep decoding fatal, and drop only a leading UTF-8 BOM from the text.
+      let content = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(exact);
+      if (content.startsWith("\uFEFF")) content = content.slice(1);
+      return { content, bytes: exact };
+    } catch { throw new KnowledgeError("INVALID_ENTRY", "Entry is not valid UTF-8."); }
   } finally { closeSync(fd); }
 }
 /** Publish complete bytes without ever replacing an existing stable entry id. */
 export function createEntryFile(directory: string, id: string, content: string): void {
   personalReadGuard(directory)();
   if (!EntryIdSchema.safeParse(id).success) throw new KnowledgeError("INVALID_ID", "Invalid entry id.");
+  // Content is stored as UTF-8, including a leading BOM when the caller restored one.
   if (Buffer.byteLength(content, "utf8") > KNOWLEDGE_LIMITS.entryBytes) throw new KnowledgeError("ENTRY_TOO_LARGE", "Entry exceeds the file size limit.");
   const temporary = join(directory, `.entry-${randomBytes(12).toString("hex")}.tmp`);
   let fd: number | undefined;
@@ -114,7 +148,7 @@ export function createEntryFile(directory: string, id: string, content: string):
 }
 
 /** Caller holds the local record's write transaction to serialize MEX editors. */
-export function replaceEntryFile(directory: string, id: string, expected: string, content: string): void {
+export function replaceEntryFile(directory: string, id: string, expected: string, content: string, expectedRevision?: string): void {
   personalReadGuard(directory)();
   if (!EntryIdSchema.safeParse(id).success) throw new KnowledgeError("INVALID_ID", "Invalid entry id.");
   if (Buffer.byteLength(content, "utf8") > KNOWLEDGE_LIMITS.entryBytes) throw new KnowledgeError("ENTRY_TOO_LARGE", "Entry exceeds the file size limit.");
@@ -142,7 +176,16 @@ export function replaceEntryFile(directory: string, id: string, expected: string
     if (currentDirectory.dev !== originalDirectory.dev || currentDirectory.ino !== originalDirectory.ino || realPath(directory) !== absolutePath(directory)) {
       throw new KnowledgeError("STORE_CHANGED", "The entry directory changed; retry the command.");
     }
-    if (readEntryFile(target) !== expected) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before editing.");
+    const current = readEntryRevision(target);
+    if (expectedRevision !== undefined && current?.revision !== expectedRevision) {
+      throw new KnowledgeError("REVISION_CONFLICT", "The entry changed since it was opened.");
+    }
+    if (expectedRevision === undefined) {
+      const expectedBytes = Buffer.from(expected, "utf8");
+      if (!current || current.size !== expectedBytes.length || current.revision !== revisionOf(expectedBytes)) {
+        throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again before editing.");
+      }
+    }
     renameSync(temporary, target);
   } finally {
     if (fd !== undefined) { try { closeSync(fd); } catch { /* preserve publication outcome */ } }

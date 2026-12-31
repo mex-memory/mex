@@ -439,11 +439,11 @@ describe("readMachineId (read-only)", () => {
   });
 });
 
-// ── readScaffoldId: read-only, no mint ──
+// ── findConfig identity: read-only, no mint ──
 
-describe("readScaffoldId (read-only)", () => {
+describe("findConfig identity (read-only)", () => {
   it("returns scaffold_id from existing config without minting", async () => {
-    const { readScaffoldId } = await import("../src/config.js");
+    const { findConfig } = await import("../src/config.js");
     const fixture = mkdtempSync(join(tmpdir(), "mex-readonly-"));
     const scaffoldRoot = join(fixture, ".mex");
     mkdirSync(scaffoldRoot, { recursive: true });
@@ -454,27 +454,33 @@ describe("readScaffoldId (read-only)", () => {
     );
 
     try {
-      const id = readScaffoldId(scaffoldRoot);
-      expect(id).toBe("existing-id-123");
+      const before = readFileSync(join(scaffoldRoot, "config.json"), "utf-8");
+      const config = findConfig(fixture);
+      expect(config.identity?.scaffold_id).toBe("existing-id-123");
+      expect(readFileSync(join(scaffoldRoot, "config.json"), "utf-8")).toBe(before);
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }
   });
 
   it("returns undefined when no scaffold_id exists (does not mint)", async () => {
-    const { readScaffoldId } = await import("../src/config.js");
+    const { findConfig } = await import("../src/config.js");
     const fixture = mkdtempSync(join(tmpdir(), "mex-noid-"));
     const scaffoldRoot = join(fixture, ".mex");
     mkdirSync(scaffoldRoot, { recursive: true });
+    writeFileSync(join(scaffoldRoot, "ROUTER.md"), "");
     writeFileSync(join(scaffoldRoot, "config.json"), JSON.stringify({ aiTools: ["claude"] }));
 
     try {
-      const id = readScaffoldId(scaffoldRoot);
-      expect(id).toBeUndefined();
+      const before = readFileSync(join(scaffoldRoot, "config.json"), "utf-8");
+      const config = findConfig(fixture);
+      expect(config.identity).toBeUndefined();
+      expect(config.aiTools).toEqual(["claude"]);
 
       // Verify no scaffold_id was written
-      const config = JSON.parse(readFileSync(join(scaffoldRoot, "config.json"), "utf-8"));
-      expect(config).not.toHaveProperty("scaffold_id");
+      const persisted = JSON.parse(readFileSync(join(scaffoldRoot, "config.json"), "utf-8"));
+      expect(persisted).not.toHaveProperty("scaffold_id");
+      expect(readFileSync(join(scaffoldRoot, "config.json"), "utf-8")).toBe(before);
     } finally {
       rmSync(fixture, { recursive: true, force: true });
     }

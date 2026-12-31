@@ -1,5 +1,6 @@
 import { additionalUninstallPaths, installAgents, installationChanges, previewRemovableDirectories, uninstallAgents, type InstallResult } from "./index.js";
 import { recordLocation } from "../record/location.js";
+import { assertPurgeLocation } from "./purge-home.js";
 
 function summary(result: InstallResult) {
   return { agents: result.agents, changes: result.changes.map(change => ({ path: change.path, kind: change.kind,
@@ -8,6 +9,10 @@ function summary(result: InstallResult) {
 
 export async function runInstall(options: { dryRun?: boolean; json?: boolean } = {}): Promise<void> {
   const result = await installAgents(options);
+  if (!options.dryRun && result.agents.some(agent => agent === "claude-code" || agent === "codex")) {
+    const { checkCommandHooks } = await import("./hook-command-check.js");
+    await checkCommandHooks(["install"], "command", { afterInstall: true });
+  }
   const view = summary(result);
   if (options.json) { console.log(JSON.stringify({ dryRun: !!options.dryRun, ...view })); return; }
   if (!result.agents.length) console.log("No supported agent found. Open Claude Code or Codex once, then run mex install.");
@@ -23,6 +28,7 @@ export async function runInstall(options: { dryRun?: boolean; json?: boolean } =
 }
 
 export async function runUninstall(options: { dryRun?: boolean; json?: boolean; purge?: boolean } = {}): Promise<void> {
+  if (options.purge) assertPurgeLocation();
   const changes = installationChanges();
   const paths = [...new Set([...changes.map(change => change.path), ...additionalUninstallPaths()])];
   const preview = previewRemovableDirectories();

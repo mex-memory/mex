@@ -18,10 +18,10 @@ import { Rich, visible } from "../rich.js";
 import { TerminalBlock } from "../select.js";
 
 const ROWS: AnalysisAgentRow[] = [
-  { id: "claude-code", name: "Claude Code", note: "uses your Claude plan · you use it most", cost: "uses your Claude plan" },
-  { id: "codex", name: "Codex", note: "uses your ChatGPT plan", cost: "uses your ChatGPT plan" },
+  { id: "claude-code", name: "Claude Code", note: "uses your Claude Code account · you use it most", cost: "uses your Claude Code account" },
+  { id: "codex", name: "Codex", note: "uses your Codex account", cost: "uses your Codex account" },
 ];
-const LATER = "Deep analysis with more agents comes in MEX 0.9.0.";
+const LATER = "Deep analysis runs with Claude Code and Codex.";
 
 describe("deep analysis screens", () => {
   it("opens details on the list and Escape closes without a decision", async () => {
@@ -57,7 +57,8 @@ describe("deep analysis screens", () => {
     })).toEqual({ choice: "start", index: 1 });
     expect(lines).toContain("[Enter] start (recommended)   [d] details   [s] skip");
     expect(lines).toContain("Stop it: `mex cancel` at any time");
-    expect(lines.join("\n").replace(/\s+/g, " ")).toContain("Start deep analysis with Codex? It uses your ChatGPT plan and runs in the background.");
+    expect(lines.join("\n").replace(/\s+/g, " ")).toContain("Start deep analysis with Codex? It uses your Codex account and runs in the background. Subscription or usage billing depends on the client and is unknown.");
+    expect(lines.join("\n")).not.toMatch(/uses your ChatGPT plan|uses your Claude plan/u);
     expect(lines).toContain("[Enter] start   [b] go back");
     expect(lines.join("")).not.toContain("\x1b");
     expect(keys).toEqual([]);
@@ -212,7 +213,7 @@ describe("deep analysis screens", () => {
       { id: "claude-code", name: "Claude Code", installed: true, cli: "claude", hooks: "supported", sessions7d: 1, runner },
     ];
     expect(agentHookLines(agents, ["claude-code"], {})).toEqual([
-      "Cursor and Antigravity found · full support comes in MEX 0.9.0",
+      "Cursor and Antigravity found · not supported",
       "Codex found · run mex install to add hooks",
     ]);
     expect(agentHookLines(agents.map(agent => ({ ...agent, installed: agent.hooks === "supported" })), ["claude-code", "codex"], {})).toEqual([]);

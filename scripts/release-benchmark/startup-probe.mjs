@@ -35,7 +35,7 @@ const importCpu = process.cpuUsage();
 let importMs = 0, importCpuMs = 0, recorded = false;
 const originalWrite = process.stdout.write;
 process.stdout.write = function (chunk, ...args) {
-  const ready = !recorded && /http:\/\/127\.0\.0\.1:\d+\/#token=/u.test(String(chunk));
+  const ready = !recorded && /http:\/\/127\.0\.0\.1:\d+\/\S*#token=/u.test(String(chunk));
   const now = performance.now();
   const cpu = ready ? process.cpuUsage() : undefined;
   if (ready) {

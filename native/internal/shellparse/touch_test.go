@@ -2,6 +2,7 @@ package shellparse
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -196,5 +197,66 @@ func TestShellWriteNegatives(t *testing.T) {
 		if got := Reads(cmd, root, false); len(got) != 0 {
 			t.Errorf("%q should not read, got %+v", cmd, got)
 		}
+	}
+}
+
+// A target that isn't a literal path is never a named write: the
+// discovered-write snapshot still finds a real change in the checkout.
+func TestExpressionWriteTargetsAreNotNamedFiles(t *testing.T) {
+	for _, cmd := range []string{
+		// Codex 0.170 on Windows: PowerShell redirects to an expression.
+		"$log = 'C:/scratch'; node scripts/run.mjs > (Join-Path $log 'run.log') 2>&1",
+		"npx vitest run src/a.test.ts *> (Join-Path $env:TEMP 'vitest.log')",
+		"go test ./... >> $(mktemp)",
+		"go test ./... > \"${OUT}/go.log\"",
+		"Out-File -FilePath (Join-Path $dir 'a.txt') -InputObject 'x'",
+		"Set-Content -LiteralPath (Join-Path $dir 'a.txt') -Value 'x'",
+		"Set-Content (Join-Path $dir 'a.txt') 'x'",
+		"Add-Content -Path $progress -Value 'done'",
+		"Out-File -FilePath $logPath",
+		"'x' | Tee-Object -FilePath (Join-Path $dir 'tee.log')",
+		"Set-Content -Path @($a)[0] -Value 'x'",
+		"echo x > {a,b}.txt",
+	} {
+		for _, w := range Writes(cmd, root) {
+			if strings.ContainsAny(w.Path, "($@[{") {
+				t.Errorf("%q names %q", cmd, w.Path)
+			}
+		}
+	}
+	// A literal target beside them still counts.
+	if got := Writes("node a.mjs > (Join-Path $d 'x.log'); echo ok > out/ok.txt", root); len(got) != 1 || got[0].Path != root+"/out/ok.txt" {
+		t.Fatalf("literal target: %+v", got)
+	}
+}
+
+// After a cd MEX can't resolve, a relative write lands in an unknown folder.
+func TestWritesAfterAnUnresolvedCdAreUnknown(t *testing.T) {
+	for _, cmd := range []string{
+		"Q=/elsewhere/quote; cd $Q && python - <<'PYEOF'\nt = open(\"h.mts\").read()\nopen(\"k.mts\", \"w\").write(t)\nPYEOF\n",
+		"cd $Q; sed 's/a/b/' h.mts > k.mts",
+		"cd \"$TMPDIR\" && echo x > k.mts",
+		"cd ~/work && echo x > k.mts",
+		"cd - && echo x > k.mts",
+		"cd && echo x > k.mts",
+		"Set-Location $env:TEMP; Set-Content k.mts 'x'",
+		"Set-Location (Join-Path $root 'out'); 'x' > k.mts",
+		"cd a b && echo x > k.mts",
+	} {
+		if got := Writes(cmd, root); len(got) != 0 {
+			t.Errorf("%q names %+v", cmd, got)
+		}
+	}
+	// A variable path is unknown, not relative to the cwd.
+	if got := Writes("Q=/elsewhere; sed 's/a/b/' $Q/h.mts > $Q/k.mts", root); len(got) != 0 {
+		t.Errorf("variable path: %+v", got)
+	}
+	// An absolute write after the unknown cd is still known, and a literal cd still moves.
+	got := Writes("cd $Q && echo x > "+root+"/src/a.ts; cd "+root+"/pkg && echo y > b.ts", root)
+	if len(got) != 2 || got[0].Path != root+"/src/a.ts" || got[1].Path != root+"/pkg/b.ts" {
+		t.Fatalf("known writes: %+v", got)
+	}
+	if got := Writes("Set-Location -Path pkg; Set-Content a.ts 'x'", root); len(got) != 1 || got[0].Path != root+"/pkg/a.ts" {
+		t.Fatalf("Set-Location -Path: %+v", got)
 	}
 }

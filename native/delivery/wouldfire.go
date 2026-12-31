@@ -35,7 +35,7 @@ func WouldFire(items []*entries.Item, edits []WouldFireEdit) []WouldFireMatch {
 	snap, anchors := &entries.Snapshot{}, &entries.Snapshot{}
 	broadLearned := entries.BroadLearned(nil)
 	for _, it := range items {
-		if it == nil || it.Entry == nil || it.Entry.Status == "retired" {
+		if it == nil || it.Entry == nil || it.Entry.Status == "retired" || it.Entry.Unsupported() {
 			continue
 		}
 		item := *it
@@ -80,7 +80,11 @@ func WouldFire(items []*entries.Item, edits []WouldFireEdit) []WouldFireMatch {
 		return out
 	}
 	for _, edit := range edits {
-		for _, c := range moments(toolView{name: contract.ToolEdit, rel: edit.Path}, anchors, nil, nil, broadLearned) {
+		// A committed edit already succeeded. Its changed lines are the
+		// historical evidence for a targeted trial, never today's file.
+		view := toolView{name: contract.ToolEdit, rel: edit.Path, output: &contract.ToolOutput{OK: true},
+			added: boundedText(edit.Added, wouldFireBytes), removed: boundedText(edit.Removed, wouldFireBytes)}
+		for _, c := range moments(view, anchors, nil, nil, broadLearned) {
 			if c.moment == momentAnchor && add(c.item, edit, momentAnchor, "") {
 				return out
 			}

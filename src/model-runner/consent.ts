@@ -1,9 +1,10 @@
 import type { RecordReader, RecordWriter } from "../record/index.js";
 import { TOKEN_CLASSES, type Tokens } from "../record/usage.js";
 
-/** A user-approved job uses the shared queue but spends against its own token ceiling. */
-export interface ConsentedModelBatch { estimate: Tokens; ceiling: number; }
-export interface TokenReservation { tokens: number; ceiling: number; }
+/** Full-history runs still reserve each call. Older approvals retain their numeric limit. */
+type TokenCeiling = number | "unlimited";
+export interface ConsentedModelBatch { estimate: Tokens; ceiling: TokenCeiling; }
+export interface TokenReservation { tokens: number; ceiling: TokenCeiling; }
 export const CEILING_WAIT = "Waiting: the approved learning ceiling is used up. Run `mex learn --raise-ceiling` to review a new limit.";
 
 export function tokenCount(tokens: Tokens): number {
@@ -12,10 +13,14 @@ export function tokenCount(tokens: Tokens): number {
   return total;
 }
 
+export function validTokenCeiling(value: unknown): value is TokenCeiling {
+  return value === "unlimited" || (typeof value === "number" && Number.isSafeInteger(value) && value > 0);
+}
+
 export function tokenReservation(pricing: string): TokenReservation | undefined {
   const value = JSON.parse(pricing)?.tokenReservation as TokenReservation | undefined;
   if (value === undefined) return undefined;
-  if (!value || !Number.isSafeInteger(value.tokens) || value.tokens < 1 || !Number.isSafeInteger(value.ceiling) || value.ceiling < 1) {
+  if (!value || !Number.isSafeInteger(value.tokens) || value.tokens < 1 || !validTokenCeiling(value.ceiling)) {
     throw new Error("Invalid model token reservation.");
   }
   return value;

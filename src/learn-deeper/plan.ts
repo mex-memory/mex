@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { utcDateTime } from "../offset-datetime.js";
 import { LEARNING_AGENTS, modelAgent } from "../model-runner/agents.js";
 import { tokenCount } from "../model-runner/consent.js";
 import { ZERO, type Tokens } from "../record/usage.js";
@@ -6,8 +7,9 @@ import type { Pull } from "./forge.js";
 import { repoPath } from "./git.js";
 import { ImportFile, MAX_SESSIONS, SESSIONS_PER_BATCH } from "./session-import.js";
 import { repository } from "./source.js";
+import { LEARN_KIND } from "./kind.js";
 
-export const LEARN_KIND = "learn-deeper";
+export { LEARN_KIND };
 export const LEARN_COMMAND = "mex learn";
 export const DEEP_ANALYSIS = "Deep analysis";
 /** The review list asks a person about at most this many waiting rules per run; the rest stay listed. */
@@ -29,13 +31,19 @@ export const inputOverhead = 8192;
 // token ceilings and the model's cache-read price see it. Text-only calls need
 // less (2,432 cached on 25 Nov); the reservation stays at the larger prefix.
 export const codexCacheRead = 12_288;
-const iso = z.string().datetime({ offset: true });
+// Zod 3 `datetime({ offset: true })` accepted any four offset digits, such as +99:99.
+// Keep that spelling unchanged so the job's approval check can reject it and ask again.
+// Only a temporary candidate swaps the offset for Z to check the calendar date and clock time.
+const iso = z.string().refine(value => utcDateTime.safeParse(value.replace(/[+-]\d{2}:?\d{2}$/u, "Z")).success);
 const slug = z.object({ host: z.enum(["github.com", "gitlab.com"]), slug: z.string() }).strict()
   .refine(value => repository(value.host, value.slug)?.slug === value.slug);
 
-export const Plan = z.object({
+export const PlanFields = z.object({
   checkout: z.string().min(1).max(4096), head: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u),
   origin: slug, source: slug, visibility: z.enum(["public", "private"]),
+  branch: z.string().min(1).max(255).optional(),
+  detached: z.literal(true).optional(),
+  remoteName: z.string().min(1).max(255).optional(),
   agent: z.enum(LEARNING_AGENTS), setup: z.enum(["mixed", "best-only"]), since: iso, until: iso,
   preferred: z.array(z.string().refine(repoPath)).max(12),
   pulls: z.array(z.object({ number: z.number().int().positive(), at: iso }).strict()).max(MAX_PULLS),
@@ -44,13 +52,22 @@ export const Plan = z.object({
   docs: z.array(z.string().refine(repoPath)).max(MAX_DOCS),
   sessions: z.array(ImportFile).max(MAX_SESSIONS).default([]),
   refresh: z.boolean().default(false),
+  waitForSetup: z.literal(true).optional(),
   gaps: z.array(z.string().max(180)).max(12),
-  estimate: z.number().int().positive(), ceiling: z.number().int().positive(),
+  estimate: z.number().int().positive(),
+  // Preserve the approved scope through pause, replay and upgrade.
+  // An existing numeric ceiling must never acquire broader consent on resume.
+  ceiling: z.union([z.number().int().positive().safe(), z.literal("unlimited")]),
   /** Learn deeper v2: the harvest plan (`harvest/types.ts` HarvestPlan). Its presence selects the v2 pipeline. */
   harvest: z.record(z.string(), z.unknown()).optional(),
   reviewRead: z.literal(true).optional(),
   procedures: z.literal(true).optional(),
+  /** Frozen fork/parent window. Weekly harvest since/until stay incremental. */
+  selection: z.object({ since: iso, until: iso }).strict().optional(),
 }).strict();
+
+export const Plan = PlanFields.refine(plan => plan.ceiling !== "unlimited"
+  || (plan.harvest?.mode === "backfill" && plan.harvest.budget === "unlimited"));
 export type LearningPlan = z.infer<typeof Plan>;
 
 export function orderBackfillPulls(pulls: readonly Pull[]): Pull[] {
@@ -99,5 +116,3 @@ export function quoteTokens(pulls: number, docs: number, agent: LearningPlan["ag
 }
 
 export function quoteCeiling(estimate: number): number { return Math.floor(estimate * 1.5); }
-
-export function estimateMinutes(tokens: number): number { return Math.max(1, Math.ceil(tokens / 12_000)); }

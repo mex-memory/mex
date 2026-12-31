@@ -41,11 +41,15 @@ publish overlays and all 94 comparisons must agree.
 
 Run `npm run build:node`, build the native engine with
 `cargo build --locked --release` from `native/engine`, and build the hook
-with `go build -trimpath -o bin/mex-hook ./cmd/mex-hook` from `native`
-(use `bin/mex-hook.exe` on Windows). Bundle `refresh-replay.ts` to
+with `go build -trimpath -o .scratch/mex-hook ./cmd/mex-hook` from `native`
+(use `.scratch/mex-hook.exe` on Windows). That directory is already ignored,
+so the binary does not dirty the checkout. Set `MEX_HOOK_BINARY` to
+`native/.scratch/mex-hook` relative to the repository root
+(`native/.scratch/mex-hook.exe` on Windows) so the graph gates use that
+reader. Bundle `refresh-replay.ts` to
 `dist/graph-refresh-replay.mjs` using the esbuild options in the release
-workflow. `MEX_GRAPH_ENGINE` and `MEX_HOOK_BINARY` can select other
-locations. The first run fetches the pins into `MEX_GATE_CACHE` and later
+workflow. `MEX_GRAPH_ENGINE` can select another engine location.
+The first run fetches the pins into `MEX_GATE_CACHE` and later
 runs reuse the verified shallow history. The report records check counts.
 
 Hook timing runs the real Go no-op process test, with its existing 17 ms p95
@@ -65,9 +69,17 @@ JSONL recordings. Its manifest pins the data and the expected replies. The
 adapter builds the hook, indexes a fresh copy of the fixture, stores the
 entry verdicts, and feeds the recordings into the agents' hook entry points
 in fresh homes. It replays the recorded tool inputs and results as data.
+Events take the hosts' shapes: Claude Code gets a PostToolUse or
+PostToolUseFailure per call and then the batch, and Codex gets its shell
+calls as `Bash`. Each turn the agent worked in ends in a Stop. When a Stop
+sends the agent back, the next Stop goes out at once, marked as continuing,
+as the host sends it.
 
 Each session runs twice. All replies must match the reviewed expected bytes
-in the same event order. The comparison replaces per-run receipt IDs with a
+in the same event order. The hook is the behavior-test build
+(`-tags=mex_behavior_test`): record writes and the start brief get seconds
+instead of milliseconds, so a loaded machine can't drop a write or a brief
+entry and change a reply. Hook speed is measured by its own tests. The comparison replaces per-run receipt IDs with a
 fixed marker. The adapter checks that stale and broken entries contribute
 no claim text or full delivery receipts. It also probes the delivery
 verdict for each of those entries and prices each session's input, cache
@@ -79,6 +91,18 @@ install the Go modules beforehand. The replay needs only those local tools
 and the committed corpus. The [corpus README](replay-corpus/README.md) shows
 how to add a public harness session and regenerate and review the manifest.
 Gate reports contain only the outcome and counted checks.
+
+**Stop replay (local, not a gate).** `stop-replay.mjs` replays your own saved
+Claude Code transcripts and Codex rollouts through a built hook and lists
+each Stop send-back with its turn, reason, the turn's commands with their
+exit codes, and its edits, for a person to label right or wrong. `prepare`
+adds a detached worktree at a commit and turns MEX on there in a scratch
+home without models. `run` makes each session's file changes in that
+checkout before their PostToolUse and puts every file back after the
+session. It never runs a session's commands, so files those commands wrote
+and the times on disk that the generated-file and lockfile checks read are
+not reproduced. Its output holds your sessions' commands: keep it outside
+the repository.
 
 **Three-repo upgrade.** `upgrade-corpus/` holds preserved MEX 0.8 scaffolds as
 data, one JSON bundle per project, pinned by `manifest.json`, whose digest is

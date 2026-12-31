@@ -10,14 +10,18 @@ const PULLS_PER_REQUEST = 4;
 export async function githubRepository(client: ForgeClient): Promise<RepositoryAccess> {
   const before = client.redirectCount();
   const metadata = object((await client.get(`/repos/${client.repo.slug}`))?.value);
-  const original = metadata?.fork === true ? object(metadata.source) : metadata;
-  const source = typeof original?.full_name === "string" && repository("github.com", original.full_name);
-  if (!source || typeof original?.private !== "boolean" || typeof metadata?.private !== "boolean") throw new SourceError("unavailable");
-  if (client.redirectCount() > before && source.slug.toLowerCase() !== client.repo.slug.toLowerCase()) {
+  const source = typeof metadata?.full_name === "string" && repository("github.com", metadata.full_name);
+  if (!source || typeof metadata?.private !== "boolean") throw new SourceError("unavailable");
+  const redirected = client.redirectCount() > before;
+  // A same-host redirect may rename the repository. Without that redirect, a
+  // different full_name is not this checkout's source.
+  if (!redirected && source.slug.toLowerCase() !== client.repo.slug.toLowerCase()) throw new SourceError("unavailable");
+  if (redirected && source.slug.toLowerCase() !== client.repo.slug.toLowerCase()) {
     client.renamed = source;
     client.repo = source;
   }
-  return { source, visibility: metadata.private || original.private ? "private" : "public" };
+  const upstream = metadata.fork === true ? object(metadata.source) : undefined;
+  return { source, visibility: metadata.private || upstream?.private === true ? "private" : "public" };
 }
 
 export async function githubInventory(client: ForgeClient, window: SourceWindow, limit: number): Promise<Inventory> {

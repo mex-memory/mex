@@ -111,7 +111,7 @@ test('the aggregate covers every gating job and advisory performance has no PR t
 test('statechart qualification includes every skill surface and excludes ordinary prose', () => {
   const workflow = parse(readFileSync(new URL('../../.github/workflows/statechart-checker.yml', import.meta.url), 'utf8'));
   const triggers = (path) => workflow.on.pull_request.paths.some((pattern) => matchesGlob(path, pattern));
-  for (const path of ['src/statechart/checker.ts', 'skills/mex-statechart/upstream/scripts/lib.mjs', '.claude/skills/mex-statechart/SKILL.md', '.agents/skills/mex-statechart/SKILL.md', 'packages/hub-contracts/src/statechart.ts', 'packages/hub-web/src/pages/DiagramsPage.tsx', 'packages/hub-web/src/components/StatechartCanvas.tsx', 'scripts/statechart-pack-smoke.mjs', 'vitest.statechart.config.ts', 'package.json', 'package-lock.json', '.github/workflows/statechart-checker.yml']) assert.equal(triggers(path), true, path);
+  for (const path of ['src/statechart/checker.ts', 'skills/mex-statechart/upstream/scripts/lib.mjs', '.claude/skills/mex-statechart/SKILL.md', '.agents/skills/mex-statechart/SKILL.md', 'packages/hub-contracts/src/statechart.ts', 'scripts/statechart-pack-smoke.mjs', 'vitest.statechart.config.ts', 'package.json', 'package-lock.json', '.github/workflows/statechart-checker.yml']) assert.equal(triggers(path), true, path);
   for (const path of ['docs/extractors.md', 'src/knowledge/store.ts', 'packages/hub-web/src/pages/RelaysPage.tsx', 'src/hub/setup/engine.ts', 'packages/hub-web/src/styles/relay.module.css']) assert.equal(triggers(path), false, path);
   assert.deepEqual(workflow.on.push.branches, ['main', 'next']);
   // Superseded pull request runs are cancelled; pushes to next/main never are.

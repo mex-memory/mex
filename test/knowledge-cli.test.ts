@@ -1,12 +1,13 @@
 import { DatabaseSync } from "node:sqlite";
-import { openRecord } from "../src/record/index.js";
+import { openRecord, openRecordReadOnly, type RecordReader } from "../src/record/index.js";
+import { AGENT_VARIABLES } from "../src/repo-start/caller.js";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { serializeEntry, parseEntry } from "../src/knowledge/entry.js";
+import { serializeEntry, parseEntry, type KnowledgeEntry } from "../src/knowledge/entry.js";
 
 const cli = join(dirname(fileURLToPath(import.meta.url)), "..", "dist", "cli.js");
 let root: string, repo: string, mexBase: string;
@@ -173,7 +174,7 @@ describe("shipped knowledge commands", () => {
     expect(run(["hints", "status", "--json"]).json()).toMatchObject({ active: 0, confirmed: 1, expiryMonths: 6 });
     expect(readFileSync(file, "utf8")).toBe(original);
     expect(existsSync(join(repo, ".mex"))).toBe(false);
-  });
+  }, 40_000);
   it("keeps empty hint status and invalid expiry configuration noninitializing", () => {
     expect(run(["hints", "status", "--json"], repo, true).json()).toMatchObject({ active: 0, expiryMonths: 6, lastRefresh: null });
     expect(run(["hints", "refresh", "--json"], repo, true).json()).toMatchObject({ imported: 0 });
@@ -241,4 +242,188 @@ it.each(["temporary path", "path with dot"])("honors wrong --all-along for a del
   const retired=run(["wrong",id,"The assertion was always wrong.","--all-along","--json"]);
   expect(retired.status,retired.stdout+retired.stderr).toBe(0);expect(retired.json()).toMatchObject({level:"hint",status:"retired"});
   expect(run(["report","--json"]).json().advisories).toEqual([expect.objectContaining({entry:id,origin:{kind:"wrong-all-along",evidence:"person-confirmed"}})]);
+});
+
+describe("team-only --apply and --expect", () => {
+  const person: NodeJS.ProcessEnv = Object.fromEntries(AGENT_VARIABLES.map(key => [key, ""]));
+  const shared = "Fixtures use fixed data because failures must reproduce.";
+  const mine = "My local fixtures live beside each test because that is quicker.";
+  const correction = "Fixtures use recorded data because seeds alone are insufficient.";
+  const stale = `2026-11-14T00:00:00.000Z~${"a".repeat(64)}`;
+  const flagSets = (revision: string) => [["--apply", "--expect", revision], ["--apply"], ["--expect", revision]];
+  const command = (args: string[], env: NodeJS.ProcessEnv = {}) => run([...args, "--json"], repo, false, { ...person, ...env });
+  const ok = (args: string[]) => {
+    const result = command(args);
+    expect(result.status, result.stdout + result.stderr).toBe(0);
+    return result.json();
+  };
+  const refused = (args: string[], code = "STALE_PREVIEW", env: NodeJS.ProcessEnv = {}) => {
+    const result = command(args, env);
+    expect(result.status, result.stdout + result.stderr).toBe(1);
+    expect(result.json()).toMatchObject({ ok: false, error: { code } });
+    return result;
+  };
+  const fact = (id: string, text: string, over: Partial<KnowledgeEntry["mex"]> = {}) => serializeEntry({
+    mex: { id, kind: "rule", scope: ["**"], source: { type: "person", ref: "person typed this fact", quote: text }, evidence: "person", one_line: text, checks: [], status: "active", created: "2026-11-14", ...over }, text,
+  });
+  const put = (directory: string, id: string, content: string) => {
+    mkdirSync(directory, { recursive: true });
+    const file = join(directory, `${id}.md`);
+    writeFileSync(file, content);
+    return file;
+  };
+  const team = (id: string, content = fact(id, shared)) => put(join(repo, ".mex/learned"), id, content);
+  function record<T>(read: (reader: RecordReader, projectId: string) => T): T {
+    const reader = openRecordReadOnly({ home: join(mexBase, ".mex"), isNetwork: () => false })!;
+    try { return read(reader, reader.checkout(repo)!.project_id); } finally { reader.close(); }
+  }
+  const store = (kind: "notes" | "hints" = "notes") => join(mexBase, ".mex", "projects", record((_, projectId) => projectId), kind);
+  const personal = (id: string, content = fact(id, mine)) => put(store(), id, content);
+  const tombstone = (id: string) => record((reader, projectId) => reader.setting(projectId, `knowledge.retired.${id}`));
+  /** Registers the project so hand-written personal notes have a store. */
+  const register = () => ok(["note", "Release notes live in the changes file."]).entry.mex.id as string;
+  const change = (name: string, id: string) => [name, id, name === "edit" ? correction : "No longer current."];
+
+  it.each(["edit", "forget", "wrong"])("refuses a previewed team %s once a personal note shadows its id", name => {
+    register();
+    const id = "mx_shadow1", teamFile = team(id), args = change(name, id);
+    const preview = ok(args);
+    expect(preview.applied).toBe(false);
+    const revision: string = preview.preview.revision;
+    const file = personal(id);
+    const before = { personal: readFileSync(file), team: readFileSync(teamFile) };
+    for (const flags of [...flagSets(revision), ["--expect", ""]]) {
+      refused([...args, ...flags]);
+      expect(readFileSync(file)).toEqual(before.personal);
+      expect(readFileSync(teamFile)).toEqual(before.team);
+      expect(tombstone(id)).toBeUndefined();
+    }
+    expect(ok(["expand", id])).toMatchObject({ level: "personal", entry: { text: mine } });
+    // Controls: the same preview applies to the team entry, and the plain command changes the personal note.
+    rmSync(file);
+    expect(ok([...args, "--apply", "--expect", revision]).ok).toBe(true);
+    const applied = parseEntry(readFileSync(teamFile, "utf8"));
+    if (name === "edit") expect(applied.text).toBe(correction);
+    else expect(applied.mex.status).toBe("retired");
+    writeFileSync(file, before.personal);
+    if (name === "edit") {
+      expect(ok(args)).toMatchObject({ ok: true, level: "personal", entry: { text: correction } });
+      expect(parseEntry(readFileSync(file, "utf8")).text).toBe(correction);
+    } else {
+      expect(ok(args)).toMatchObject({ ok: true, level: "personal", status: "retired" });
+      expect(tombstone(id)).toContain("No longer current.");
+    }
+  }, 40_000);
+
+  it("refuses team flags on a saved note, a note an agent saved and a waiting suggestion", () => {
+    const id = register();
+    const file = join(store(), `${id}.md`), before = readFileSync(file);
+    refused(["edit", id, correction, "--apply", "--expect", "stale"]);
+    refused(["forget", id, "--apply", "--expect", "stale"]);
+    refused(["wrong", id, "No longer current.", "--all-along", "--apply", "--expect", stale]);
+    const human = run(["forget", id, "--apply", "--expect", "stale"], repo, false, person);
+    expect(human.status).toBe(1); expect(human.stderr).toContain("--apply and --expect");
+    expect(readFileSync(file)).toEqual(before); expect(tombstone(id)).toBeUndefined();
+
+    const noted = command(["note", "Deploys wait for the nightly build."], { CLAUDECODE: "1" }).json().entry.mex.id as string;
+    const notedFile = join(store(), `${noted}.md`), notedBefore = readFileSync(notedFile);
+    refused(["edit", noted, correction, "--apply", "--expect", stale]);
+    refused(["forget", noted, "--expect", stale]);
+    expect(readFileSync(notedFile)).toEqual(notedBefore); expect(tombstone(noted)).toBeUndefined();
+
+    const suggestion = "mx_suggest1";
+    const waiting = personal(suggestion, fact(suggestion, "Keep request IDs in log records.", {
+      source: { type: "review", producer: "learn-deeper", ref: "https://github.com/example/repo/pull/4" }, evidence: "review", status: "proposed",
+    }));
+    const waitingBefore = readFileSync(waiting);
+    for (const name of ["edit", "forget", "wrong"]) refused([...change(name, suggestion), "--apply", "--expect", stale]);
+    expect(readFileSync(waiting)).toEqual(waitingBefore); expect(tombstone(suggestion)).toBeUndefined();
+
+    expect(ok(["forget", suggestion])).toMatchObject({ level: "personal", status: "retired" });
+    expect(parseEntry(readFileSync(waiting, "utf8")).mex.status).toBe("retired");
+    expect(ok(["forget", id])).toMatchObject({ level: "personal", status: "retired" });
+  }, 40_000);
+
+  it("refuses team flags before confirming or retiring a hint", () => {
+    const directory = join(root, "claude-host/projects/fixture-project/memory"); mkdirSync(directory, { recursive: true });
+    writeFileSync(join(directory, "fixtures.md"), "Fixtures use fixed input because failures must reproduce.\n");
+    writeFileSync(join(directory, "another.md"), "Compiler tests use recorded failures because diagnostics must remain stable.\n");
+    expect(ok(["hints", "refresh"])).toMatchObject({ imported: 2 });
+    const first: string = ok(["recall", "fixtures", "--agent", "codex"]).entries[0].id;
+    const second: string = ok(["recall", "compiler", "--agent", "codex"]).entries[0].id;
+    const file = join(store("hints"), `${first}.md`), before = readFileSync(file);
+    for (const name of ["edit", "forget", "wrong"]) refused([...change(name, first), "--apply", "--expect", stale]);
+    refused([...change("edit", first), "--expect", stale]);
+    refused([...change("forget", first), "--apply"]);
+    expect(readFileSync(file)).toEqual(before);
+    expect(existsSync(join(store(), `${first}.md`))).toBe(false);
+    expect(tombstone(first)).toBeUndefined();
+    expect(ok(["hints", "status"])).toMatchObject({ active: 2, confirmed: 0 });
+    expect(ok(change("edit", first))).toMatchObject({ level: "personal", entry: { text: correction } });
+    expect(ok(change("forget", second))).toMatchObject({ level: "hint", status: "retired" });
+  }, 40_000);
+
+  it("refuses team flags for a missing target without creating storage", () => {
+    for (const name of ["edit", "forget", "wrong"]) refused([...change(name, "mx_absent1"), "--apply", "--expect", stale]);
+    expect(existsSync(mexBase)).toBe(false);
+  });
+
+  it.each(["forget", "wrong"])("refuses team flags on %s of a note withheld for a secret", name => {
+    register();
+    const id = "mx_secret1", file = personal(id, fact(id, "A synthetic credential ghp_" + "x".repeat(36)));
+    const before = readFileSync(file);
+    refused(["expand", id], "SECRET_FOUND");
+    for (const flags of flagSets(stale)) refused([...change(name, id), ...flags]);
+    expect(readFileSync(file)).toEqual(before); expect(tombstone(id)).toBeUndefined();
+    expect(ok(change(name, id))).toMatchObject({ level: "personal", status: "retired" });
+    expect(tombstone(id)).toContain("No longer current.");
+  }, 40_000);
+
+  it("refuses team flags before an agent's wrong report is recorded", () => {
+    const id = register(), teamFile = team("mx_report1");
+    const file = join(store(), `${id}.md`), before = { personal: readFileSync(file), team: readFileSync(teamFile) };
+    const agent = { CODEX_THREAD_ID: "fixture-thread" };
+    const reports = () => record(reader => ({
+      review: reader.all("SELECT id FROM review"),
+      jobs: reader.all("SELECT id FROM jobs WHERE kind='judge'"),
+      holds: reader.all("SELECT key FROM settings WHERE key LIKE 'learning.report.%'"),
+    }));
+    const untouched = reports();
+    for (const flags of flagSets(stale)) refused(["wrong", id, "not-applicable", ...flags], "STALE_PREVIEW", agent);
+    refused(["wrong", "mx_report1", "not-applicable", "--apply", "--expect", stale], "STALE_PREVIEW", agent);
+    expect(reports()).toEqual(untouched);
+    expect(readFileSync(file)).toEqual(before.personal); expect(readFileSync(teamFile)).toEqual(before.team);
+    expect(tombstone(id)).toBeUndefined();
+    // Control: without the flags the report reaches the native probe, absent here.
+    const plain = refused(["wrong", id, "not-applicable"], "STORE_UNAVAILABLE", { ...agent, MEX_HOOK_BINARY: join(root, "missing-hook") });
+    expect(plain.json().error.message).toContain("agent report");
+  }, 40_000);
+
+  it.each([["alias", "aliases", "fixture pack"], ["ask", "asks", "where do fixed test inputs live?"]] as const)("refuses a previewed team %s change once a personal note shadows its id", (kind, field, aid) => {
+    register();
+    const id = "mx_shadow2", teamFile = team(id, fact(id, shared, { [field]: [aid] }));
+    const args = [kind, id, "remove", aid];
+    const revision: string = ok(args).preview.revision;
+    const file = personal(id, fact(id, mine, { [field]: [aid] }));
+    const before = { personal: readFileSync(file), team: readFileSync(teamFile) };
+    const verdicts = () => record(reader => reader.all("SELECT text FROM aid_verdicts"));
+    // An over-long aid gets its verdict without the native ranker.
+    const add = [kind, id, "add", "x".repeat(121)];
+    for (const target of [args, add]) {
+      refused([...target, "--apply", "--expect", revision]);
+      refused([...target, "--expect", revision]);
+      refused([...target, "--apply"], "PREVIEW_REQUIRED");
+    }
+    expect(verdicts()).toEqual([]);
+    expect(readFileSync(file)).toEqual(before.personal); expect(readFileSync(teamFile)).toEqual(before.team);
+    expect(ok(add)).toMatchObject({ ok: true, kept: false });
+    expect(verdicts()).toHaveLength(1);
+    expect(ok(args)).toMatchObject({ ok: true, kept: true, level: "personal", [field]: [] });
+    expect(parseEntry(readFileSync(file, "utf8")).mex[field]).toBeUndefined();
+    rmSync(file);
+    expect(ok([...args, "--expect", revision])).toMatchObject({ applied: false, preview: { revision } });
+    expect(readFileSync(teamFile)).toEqual(before.team);
+    expect(ok([...args, "--apply", "--expect", revision])).toMatchObject({ ok: true, level: "team", [field]: [] });
+    expect(parseEntry(readFileSync(teamFile, "utf8")).mex[field]).toBeUndefined();
+  }, 40_000);
 });

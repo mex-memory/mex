@@ -15,6 +15,7 @@ The markdown files carry a `<!-- mex-tool-config -->` marker on the line after t
 | GitHub Copilot | `copilot-instructions.md` → copy to `.github/` in project root |
 | OpenCode | `opencode.json` → copy to `.opencode/` in project root |
 | Codex (OpenAI) | `AGENTS.md` plus copied `.agents/skills/mex-*` project skills |
+| Pi | Copy `.mex/AGENTS.md` to `AGENTS.md` in project root |
 | Any other tool | Point agent to `.mex/AGENTS.md` |
 
 ## Setup

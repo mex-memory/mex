@@ -6,12 +6,22 @@ import { npm, run, npmEnvironment } from './commands.mjs';
 import { binaryFor, optionalFor } from './plan.mjs';
 
 const wasiFiles = ['mex-graph.wasm', 'wasi-engine.mjs', 'mex-graph-wasi-notices.txt'];
+const packedTextLimit = 16 * 1024 * 1024;
+
+function normalizeLines(text) {
+  return String(text).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+}
+
+async function packedMember(path, member) {
+  return run('tar', ['-xOf', basename(path), member], { cwd: dirname(path), maxBuffer: packedTextLimit });
+}
 
 export async function packedManifest(file) {
-  return JSON.parse(await run('tar', ['-xOf', basename(file), 'package/package.json'], { cwd: dirname(resolve(file)) }));
+  return JSON.parse(await packedMember(resolve(file), 'package/package.json'));
 }
 export function checkManifest(manifest, entry, plan) {
   if (manifest.name !== entry.name || manifest.version !== plan.version) throw new Error('Packed name/version mismatch');
+  if (manifest.license !== 'MIT') throw new Error('Packed license mismatch');
   if (entry.target) {
     const [os, cpu] = entry.target.split('-');
     if (JSON.stringify(manifest.os) !== JSON.stringify([os]) || JSON.stringify(manifest.cpu) !== JSON.stringify([cpu])) throw new Error('Packed platform constraints mismatch');
@@ -70,6 +80,8 @@ export async function verifyBundle(directory, plan) {
   if (JSON.stringify(readdirSync(directory).sort()) !== JSON.stringify(expectedFiles)) throw new Error('Unexpected release bundle contents');
   const lines = readFileSync(join(directory, 'SHA256SUMS'), 'utf8').trim().split('\n');
   if (lines.length !== plan.packages.length) throw new Error('Wrong number of package checksums');
+  const projectLicense = normalizeLines(readFileSync(new URL('../../LICENSE', import.meta.url), 'utf8'));
+  const projectNotices = normalizeLines(readFileSync(new URL('../../THIRD_PARTY_NOTICES.md', import.meta.url), 'utf8'));
   for (const [index, entry] of plan.packages.entries()) {
     const path = resolve(directory, entry.file), st = lstatSync(path);
     if (!st.isFile() || st.isSymbolicLink() || st.size > 100 * 1024 * 1024) throw new Error('Invalid tarball');
@@ -79,8 +91,17 @@ export async function verifyBundle(directory, plan) {
     const members = (await run('tar', ['-tzf', basename(path)], { cwd: dirname(path) })).trim().split(/\r?\n/);
     const required = entry.target
       ? ['package/bin/' + binaryFor(entry), 'package/bin/THIRD-PARTY-NOTICES.txt']
-      : wasiFiles.map((file) => 'package/dist/' + file);
+      : [...wasiFiles.map((file) => 'package/dist/' + file), 'package/LICENSE', 'package/THIRD_PARTY_NOTICES.md'];
     if (required.some((file) => !members.includes(file))) throw new Error(`Packed binary, runner or license inventory missing: ${entry.name}`);
+    if (entry.target) {
+      const inventory = normalizeLines(await packedMember(path, 'package/bin/THIRD-PARTY-NOTICES.txt'));
+      if (!inventory.includes(projectLicense)) throw new Error(`Packed project license text missing: ${entry.name}`);
+    } else {
+      const wasiInventory = normalizeLines(await packedMember(path, 'package/dist/mex-graph-wasi-notices.txt'));
+      if (!wasiInventory.includes(projectLicense)) throw new Error(`Packed project license text missing: ${entry.name}`);
+      if (normalizeLines(await packedMember(path, 'package/LICENSE')) !== projectLicense) throw new Error(`Packed LICENSE mismatch: ${entry.name}`);
+      if (normalizeLines(await packedMember(path, 'package/THIRD_PARTY_NOTICES.md')) !== projectNotices) throw new Error(`Packed THIRD_PARTY_NOTICES.md mismatch: ${entry.name}`);
+    }
   }
   return plan.packages.length;
 }

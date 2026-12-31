@@ -11,7 +11,9 @@ import { readEntryFile, personalReadGuard } from "../../knowledge/files.js";
 import { parseEntry, serializeEntry, type KnowledgeEntry } from "../../knowledge/entry.js";
 import { entryLabel } from "../../knowledge/labels.js";
 import { saveTombstone } from "../../knowledge/state.js";
+import { producerEntryId } from "../../knowledge/producers.js";
 import { note } from "../../knowledge/store.js";
+import { isUnsupportedInference } from "../../knowledge/unsupported.js";
 import { enqueueJob, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { hash, position } from "../../judge/evidence.js";
 import { ModelWaitError } from "../../model-runner/index.js";
@@ -195,6 +197,72 @@ it.each(["prepared", "backed-up", "swapped"])("recovers a dead writer before com
   if (phase === "swapped") renameSync(stage, join(parent, "notes"));
   expect(() => readEntryFile(join(parent, "notes", [...before.files.keys()][0]! + ".md"))).toThrow("consolidated");
   recoverNotes(writer, project); expect(snapshotNotes(writer, project)).toEqual(before);
+});
+it("keeps unsupported inferences out of grouping targets and still consolidates a delivered control", async () => {
+  const template = ".github/pull_request_template.md", generated = "out/api.ts";
+  const followId = producerEntryId("code-facts", `follow\n${template}\nCHANGELOG.md`);
+  const historyId = producerEntryId("code-facts", `generated\nhistory\n${generated}`);
+  const changesetId = producerEntryId("code-facts", "follow\nchangeset");
+  const followText = "LEGACY_TEMPLATE_FOLLOW_TEXT update CHANGELOG.md from the pull request template.";
+  const historyText = "LEGACY_HISTORY_PITFALL_TEXT out/api.ts is generated from history.";
+  const changesetText = "Changes under the packages need a changeset.";
+  const notesDir = join(home, "projects", project, "notes"); mkdirSync(notesDir, { recursive: true });
+  const writeNote = (entry: KnowledgeEntry) => {
+    const path = join(notesDir, `${entry.mex.id}.md`), raw = serializeEntry(entry);
+    writeFileSync(path, raw); return { path, raw };
+  };
+  const follow: KnowledgeEntry = { text: followText, mex: { id: followId, kind: "procedure", scope: ["**"], evidence: "mined",
+    source: { type: "docs", ref: template, producer: "code-facts" }, one_line: followText, checks: [], status: "active", created: "2026-06-01",
+    when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }] } };
+  const history: KnowledgeEntry = { text: historyText, mex: { id: historyId, kind: "pitfall", scope: [generated], evidence: "mined",
+    source: { type: "mined", ref: generated, producer: "code-facts" }, one_line: historyText, checks: [], status: "active", created: "2026-06-01" } };
+  const changeset: KnowledgeEntry = { text: changesetText, mex: { id: changesetId, kind: "procedure", scope: ["packages/**"], evidence: "mined",
+    source: { type: "config", ref: ".changeset/config.json", producer: "code-facts" }, one_line: changesetText, checks: [], status: "active", created: "2026-06-01",
+    when: [{ type: "file", match: "literal", pattern: ".changeset/*.md" }] } };
+  const edited: KnowledgeEntry = { text: "Update CHANGELOG.md for user-facing API changes.", mex: { id: producerEntryId("code-facts", `follow\n${template}\ndocs/api.md`),
+    kind: "rule", scope: ["**"], evidence: "person", source: { type: "person", ref: "mex edit 2026-12-01T00:00:00.000Z", quote: "Update CHANGELOG.md for user-facing API changes." },
+    one_line: "Update CHANGELOG.md for user-facing API changes.", checks: [], status: "active", created: "2026-06-01" } };
+  expect(isUnsupportedInference(follow)).toBe(true); expect(isUnsupportedInference(history)).toBe(true);
+  expect(isUnsupportedInference(changeset)).toBe(false); expect(isUnsupportedInference(edited)).toBe(false);
+  const kept = note({ text: "Tests use vitest." }, { home, projectPath: root }, new Date(old));
+  const stored = [follow, history, changeset, edited].map(writeNote);
+  const incoming = candidate("Prefer explicit fixtures.", "s2", recent); incoming.source.delivered = [followId, historyId, changesetId];
+  batch("aa".repeat(32), [incoming]);
+  const prompts: string[] = [];
+  deps.model = vi.fn(async request => { prompts.push(request.prompt); return { selectedModel: "fake", usage, text: JSON.stringify({ groups: [{ members: [0], target: null, relation: "duplicate" }] }) }; });
+  await apply();
+  expect(prompts).toHaveLength(1);
+  const grouping = JSON.parse(prompts[0]!.split("Input follows as JSON:\n")[1]!) as {
+    candidates: Array<{ source: { delivered: string[] } }>; notes: Array<{ id: string; text: string }>;
+  };
+  expect(grouping.candidates[0]!.source.delivered).toEqual([followId, historyId, changesetId]);
+  expect(grouping.notes.map(note => note.id)).not.toContain(followId);
+  expect(grouping.notes.map(note => note.id)).not.toContain(historyId);
+  expect(prompts[0]).not.toContain(followText); expect(prompts[0]).not.toContain(historyText);
+  expect(JSON.stringify(grouping)).not.toContain(followText); expect(JSON.stringify(grouping)).not.toContain(historyText);
+  expect(prompts[0]).toContain(changesetId); expect(prompts[0]).toContain(changesetText);
+  expect(prompts[0]).toContain(edited.mex.id); expect(prompts[0]).toContain(kept.entry.mex.id);
+  expect(grouping.notes.map(note => note.id)).toEqual(expect.arrayContaining([changesetId, edited.mex.id, kept.entry.mex.id]));
+  expect(notes().some(entry => entry.mex.status === "active" && entry.text === "Prefer explicit fixtures.")).toBe(true);
+  expect(notes().find(entry => entry.mex.id === changesetId)?.text).toBe(changesetText);
+  expect(writer.setting(project, `learning.pending.${"aa".repeat(32)}`)).toBeUndefined();
+  for (const file of stored) expect(readFileSync(file.path, "utf8")).toBe(file.raw);
+});
+it("rejects an unsupported id as a grouping target and leaves stored bytes unchanged", async () => {
+  const template = ".github/pull_request_template.md";
+  const followId = producerEntryId("code-facts", `follow\n${template}\nCHANGELOG.md`);
+  const followText = "LEGACY_TEMPLATE_FOLLOW_TEXT update CHANGELOG.md from the pull request template.";
+  const notesDir = join(home, "projects", project, "notes"); mkdirSync(notesDir, { recursive: true });
+  const follow: KnowledgeEntry = { text: followText, mex: { id: followId, kind: "procedure", scope: ["**"], evidence: "mined",
+    source: { type: "docs", ref: template, producer: "code-facts" }, one_line: followText, checks: [], status: "active", created: "2026-06-01",
+    when: [{ type: "file", match: "literal", pattern: "CHANGELOG.md" }] } };
+  const path = join(notesDir, `${followId}.md`), raw = serializeEntry(follow); writeFileSync(path, raw);
+  const before = snapshotNotes(writer, project);
+  batch("bb".repeat(32), [candidate()]);
+  grouping([{ members: [0], target: followId, relation: "duplicate" }]);
+  await expect(apply()).rejects.toThrow();
+  expect(snapshotNotes(writer, project)).toEqual(before);
+  expect(readFileSync(path, "utf8")).toBe(raw);
 });
 it("refuses stale or redirected stores without losing a note", () => {
   const before = snapshotNotes(writer, project); note({ text: "Concurrent note." }, { home, projectPath: root }, new Date(old));

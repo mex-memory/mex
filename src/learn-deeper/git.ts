@@ -11,6 +11,7 @@ import { containedDirectory } from "../knowledge/files.js";
 import { stripHidden } from "../knowledge/gates.js";
 import { ruleFormat } from "../knowledge/rule-files.js";
 import { safePath } from "./harvest/evidence.js";
+import { shortHash } from "../record/project.js";
 import { bindGitCheckout } from "../record/git-checkout.js";
 import { repositoryFromRemote, type Repository } from "./source.js";
 
@@ -65,10 +66,10 @@ export async function command(root: string, executable: string, args: string[], 
   return result.error || (requireQuiet && result.stderr) ? undefined : result.stdout;
 }
 
-/** Optional history may use complete records from the newest end of a bounded sample. */
-export async function historyPrefix(root: string, args: string[], limit: number, timeout: number):
+/** A bounded Git history read can return complete records from the beginning of a page. */
+export async function historyPrefix(root: string, args: string[], limit: number, timeout: number, signal?: AbortSignal):
 Promise<{ text: string; truncated: boolean } | undefined> {
-  const { error, stdout, stderr } = await git(root, "git", args, undefined, limit, timeout);
+  const { error, stdout, stderr } = await git(root, "git", args, undefined, limit, timeout, signal);
   if (!error) return { text: stdout, truncated: false };
   if (!stderr && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && error.message.startsWith("stdout ")) {
     return { text: stdout, truncated: true };
@@ -95,20 +96,59 @@ export async function diffText(root: string, before: string, after: string, limi
   }
 }
 
-/** Git answered. `repo` is absent when origin is missing or is not GitHub or GitLab. */
-export type RemoteRead = { ok: true; repo?: Repository } | { ok: false };
+/** Git answered. `repo` is absent when no unique GitHub or GitLab remote is selected.
+ * `unsupported` is a configured origin that is not a review host: do not substitute another remote. */
+export type RemoteRead = { ok: true; repo?: Repository; name?: string; ambiguous?: true; unsupported?: true } | { ok: false };
 
-/** A timeout or a git failure is not "no remote". Exit 2 is git saying origin is not configured. */
+/** A timeout or a git failure is not "no remote". Exit 2 is git saying that remote is not configured. */
 function remoteIsMissing(error: GitFailure, stderr: string): boolean {
   if (error.killed || error.signal || error.code === "ETIMEDOUT") return false;
   return Number(error.code) === 2 || /no such remote/i.test(`${stderr}\n${error.message}`);
 }
 
-export async function readRemote(root: string, signal?: AbortSignal): Promise<RemoteRead> {
-  const result = await git(root, "git", ["remote", "get-url", "origin"], undefined, 64 << 10, GIT_METADATA_MS, signal);
+async function remoteUrl(root: string, name: string, signal?: AbortSignal): Promise<{ ok: true; url?: string } | { ok: false }> {
+  const result = await git(root, "git", ["remote", "get-url", name], undefined, 64 << 10, GIT_METADATA_MS, signal);
   if (result.error) return remoteIsMissing(result.error, result.stderr) ? { ok: true } : { ok: false };
-  const repo = repositoryFromRemote(result.stdout.trim());
-  return repo ? { ok: true, repo } : { ok: true };
+  const url = result.stdout.trim();
+  return url ? { ok: true, url } : { ok: true };
+}
+
+async function remoteNames(root: string, signal?: AbortSignal): Promise<string[] | undefined> {
+  const listed = await command(root, "git", ["remote"], undefined, 64 << 10, GIT_METADATA_MS, false, signal);
+  if (listed === undefined) return undefined;
+  return listed.split(/\r?\n/u).map(name => name.trim()).filter(Boolean);
+}
+
+/** Alternative remotes are inspected only when origin is missing. */
+export const REMOTE_SCAN_LIMIT = 16;
+
+/**
+ * Prefer a valid `origin`. A configured origin that is not GitHub or GitLab is
+ * unsupported: do not substitute another remote. Only when origin is missing,
+ * use the single remaining GitHub or GitLab remote. Two or more alternatives
+ * stay unresolved. A long remote list is not scanned.
+ */
+export async function readRemote(root: string, signal?: AbortSignal): Promise<RemoteRead> {
+  const origin = await remoteUrl(root, "origin", signal);
+  if (!origin.ok) return { ok: false };
+  if (origin.url) {
+    const originRepo = repositoryFromRemote(origin.url);
+    return originRepo ? { ok: true, repo: originRepo, name: "origin" } : { ok: true, unsupported: true };
+  }
+  const names = await remoteNames(root, signal);
+  if (!names) return { ok: false };
+  if (names.length > REMOTE_SCAN_LIMIT) return { ok: true, ambiguous: true };
+  const found: Array<{ name: string; repo: Repository }> = [];
+  for (const name of names) {
+    if (name === "origin") continue;
+    const read = await remoteUrl(root, name, signal);
+    if (!read.ok) return { ok: false };
+    const repo = read.url ? repositoryFromRemote(read.url) : undefined;
+    if (repo) found.push({ name, repo });
+  }
+  if (found.length > 1) return { ok: true, ambiguous: true };
+  const only = found[0];
+  return only ? { ok: true, repo: only.repo, name: only.name } : { ok: true };
 }
 
 export async function origin(root: string): Promise<Repository | undefined> {
@@ -120,6 +160,16 @@ const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 export async function revision(root: string): Promise<string | undefined> {
   const value = (await command(root, "git", ["rev-parse", "--verify", "HEAD^{commit}"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
   return value && SHA.test(value) ? value : undefined;
+}
+
+export type CheckoutRef = { head: string; branch: string; detached?: undefined } | { head: string; detached: true; branch?: undefined };
+
+/** Branch name, or a detached HEAD, at the current revision. */
+export async function checkoutRef(root: string): Promise<CheckoutRef | undefined> {
+  const head = await revision(root);
+  if (!head) return undefined;
+  const branch = (await command(root, "git", ["symbolic-ref", "--quiet", "--short", "HEAD"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
+  return branch ? { head, branch } : { head, detached: true };
 }
 
 export function repoPath(value: unknown): value is string {
@@ -150,9 +200,14 @@ function knowledgePath(path: string): boolean {
     && !/^patterns\/(?:index|readme)\.md$/iu.test(path);
 }
 
-function scratchPath(home: string, jobId: string, create: boolean): string | undefined {
+// SQLite can write a temporary index and still fail to open the immutable
+// snapshot if the final path exceeds MAX_PATH. Leave room for the checkout
+// digest and snapshot suffix, while keeping all source bytes inside MEX home.
+const compactScratch = (home: string) => process.platform === "win32" && home.length > 98;
+
+function scratchPath(home: string, jobId: string, create: boolean, compact = compactScratch(home)): string | undefined {
   if (!/^[a-f0-9-]{36}$/u.test(jobId)) throw new Error("Invalid learning job identity.");
-  return containedDirectory(home, ["learn-checks", jobId], create);
+  return containedDirectory(home, compact ? ["lc", shortHash(jobId)] : ["learn-checks", jobId], create);
 }
 
 const REMOVAL_BUSY = new Set(["EBUSY", "EPERM", "EACCES", "ENOTEMPTY"]);
@@ -196,7 +251,12 @@ async function removeScratch(dir: string): Promise<void> {
 
 /** A resumed owner reclaims only the abandoned staging directories for its own job. */
 export async function clearLearningChecks(home: string, jobId: string): Promise<void> {
-  const root = scratchPath(home, jobId, false);
+  await clearBatches(scratchPath(home, jobId, false));
+  // A previous version may have staged this job under its original UUID.
+  if (compactScratch(home)) await clearBatches(scratchPath(home, jobId, false, false));
+}
+
+async function clearBatches(root: string | undefined): Promise<void> {
   if (!root) return;
   const entries = await readdir(root, { withFileTypes: true });
   if (entries.length > 16 || entries.some(item => !item.isDirectory() || !/^batch-[A-Za-z0-9]{6}$/u.test(item.name))) {

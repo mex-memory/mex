@@ -7,22 +7,28 @@ import { CheckSchema, type EntryCheck } from "../knowledge/entry.js";
  * One retry: on a busy machine the evaluator can miss a record lock or start
  * slowly, and a missed answer would count a true claim as not kept.
  */
-export async function nativeRequest(request: Record<string, unknown>): Promise<unknown> {
+export async function nativeRequest(request: Record<string, unknown>, signal?: AbortSignal): Promise<unknown> {
   const binary = nativeBinary();
   if (!binary) throw new Error("The judge needs the installed check evaluator.");
   let reason = "";
   for (let attempt = 0; attempt < 2; attempt++) {
-    const answer = await askNative(binary, request);
-    if (answer.ok) return answer.result;
-    reason = answer.reason;
+    signal?.throwIfAborted();
+    const answer = await askNative(binary, request, signal);
+    if (!answer.ok) { reason = answer.reason; continue; }
+    // A busy store can still return a valid report. Retry a requested write.
+    if (request.action === "evaluate" && request.store === true && !(answer.result as NativeReport).stored) {
+      reason = "could not save results";
+      continue;
+    }
+    return answer.result;
   }
   throw new Error(`The judge's check evaluator could not answer${reason ? ` (${reason})` : ""}.`);
 }
 
-function askNative(binary: string, request: Record<string, unknown>): Promise<{ ok: true; result: unknown } | { ok: false; reason: string }> {
+function askNative(binary: string, request: Record<string, unknown>, signal?: AbortSignal): Promise<{ ok: true; result: unknown } | { ok: false; reason: string }> {
   return new Promise(resolve => {
     const child = execFile(binary, ["--check-run"], {
-      encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true,
+      encoding: "utf8", timeout: 60_000, maxBuffer: 16 * 1024 * 1024, windowsHide: true, signal,
       env: { ...process.env, MEX_BACKGROUND: "1" },
     }, (error, stdout) => {
       const failure = error ? error.message.split("\n")[0]!.slice(0, 200) : "";

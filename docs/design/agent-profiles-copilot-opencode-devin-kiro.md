@@ -99,3 +99,11 @@ a later change.
 - Devin: tool names, a detection signal, and whether the hooks also run from
   Devin's own settings.
 - Kiro: `session_id`, the `tool_response` shape.
+
+## Recent team decisions
+
+Claude Code and Codex use the checked session brief and the normal read and
+edit delivery paths for recent team decisions. An adapter needs a session-start
+event, a repository-relative target for successful reads and edits, and the
+same session and agent IDs across events so the delivery record can keep each
+decision to one send per context epoch.

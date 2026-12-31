@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createBenchmarkEnvironment } from "./environment.mjs";
-import { copyReleaseFixture, createReleaseFixture, prepareReleaseFixtureTools } from "./fixtures.mjs";
+import { copyReleaseFixture, createReleaseFixture } from "./fixtures.mjs";
 import { startHub } from "./hub.mjs";
 
 const root = fileURLToPath(new URL("../../", import.meta.url));
@@ -23,7 +23,7 @@ const report = {
   node: process.version, platform: process.platform, architecture: process.arch,
   repositoryHead: null, dirty: null, profile: "small", status: "not-needed", samples: [],
 };
-let workRoot, tools, active;
+let workRoot, active;
 try {
   const head = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8", timeout: 5_000, windowsHide: true });
   if (head.status !== 0 || !/^[a-f0-9]{40,64}$/u.test(head.stdout.trim())) throw new Error("Checkout identity is unavailable.");
@@ -41,8 +41,7 @@ try {
     workRoot = mkdtempSync(join(tmpdir(), "mex-startup-diagnostic-"));
     const environment = createBenchmarkEnvironment(workRoot);
     const cliPath = join(root, "dist", "cli.js");
-    tools = prepareReleaseFixtureTools({ cliPath, environment });
-    const fixture = createReleaseFixture({ destination: join(workRoot, "base"), profileName: "small", cliPath, environment, fixtureTools: tools });
+    const fixture = createReleaseFixture({ destination: join(workRoot, "base"), profileName: "small", cliPath, environment });
     for (let index = 0; index < 10; index++) {
       try {
         const samplePath = join(workRoot, "sample-" + index + ".json");
@@ -50,7 +49,10 @@ try {
         active = await startHub({
           projectRoot, cliPath: fileURLToPath(new URL("./startup-probe.mjs", import.meta.url)),
           startupTimeoutMs: 10_000,
-          environment: { ...environment, MEX_STARTUP_DIAGNOSTIC_CLI: cliPath, MEX_STARTUP_DIAGNOSTIC_SAMPLE: samplePath },
+          environment: {
+            ...environment, MEX_HOME: join(workRoot, "cold-home-" + index),
+            MEX_STARTUP_DIAGNOSTIC_CLI: cliPath, MEX_STARTUP_DIAGNOSTIC_SAMPLE: samplePath,
+          },
         });
         const readyMs = active.readyMs;
         await active.close();
@@ -77,7 +79,6 @@ try {
   report.status = "failed";
   report.reason = "diagnostic-unavailable";
 } finally {
-  try { tools?.cleanup(); } catch { report.cleanup = "retained"; }
   if (workRoot) {
     try {
       // Never follow links or junctions while removing the generated fixture.

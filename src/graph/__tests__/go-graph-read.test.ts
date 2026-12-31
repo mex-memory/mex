@@ -20,6 +20,8 @@ import { recordCheck } from "../../knowledge/check.js";
 import { parseEntry, serializeEntry, validateEntry, type EntryCheck } from "../../knowledge/entry.js";
 import { containedDirectory, createEntryFile, readEntryFile } from "../../knowledge/files.js";
 import { upgradeEntryChecks } from "../../knowledge/check-upgrade.js";
+import { readLegacyScaffold } from "../../upgrade/legacy-reader.js";
+import { convertLegacy } from "../../upgrade/convert-legacy.js";
 
 const enabled = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && spawnSync("go", ["version"], { encoding: "utf8" }).status === 0;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -251,6 +253,31 @@ describe.skipIf(!enabled)("graph reads in Go", () => {
     })));
     expect(upgradeEntryChecks(options).upgraded).toBe(0);
     expect(parseEntry(readEntryFile(join(notes, `${mined}.md`))!).mex.checks.map((check) => check.kind)).toEqual(["source"]);
+  });
+
+  it("leaves a converted personal source document's legacy grounding unknown after graph rebuild", () => {
+    const options = { projectPath: checkout, env: { ...process.env, MEX_HOOK_BINARY: hook } };
+    const node = ask("callers", "twice").symbol!.id;
+    const id = "mx_01arz3ndektsv4rrffq69g5fav";
+    const text = `---\nmex:\n  id: ${id}\n  type: fact\n  status: promoted\n  grounds_to:\n    - node: ${node}\n      fingerprint: mh:1:ab\n      file: src/shapes.ts\n---\n# Cache\n\`twice\` still names the original imported fact.\n`;
+    mkdirSync(join(checkout, ".mex", "context"), { recursive: true });
+    writeFileSync(join(checkout, ".mex", "context", "imported.md"), text);
+    const notes = containedDirectory(home, ["projects", projectId, "notes"], true)!;
+    try {
+      const snapshot = readLegacyScaffold(checkout);
+      const conversion = convertLegacy(snapshot, "2026-11-20");
+      const candidate = conversion.candidates.find((item) => item.entry.mex.id === id);
+      expect(candidate?.entry.mex).toMatchObject({ source: { type: "docs", ref: ".mex/context/imported.md" }, evidence: "docs" });
+      expect(candidate?.entry.mex.checks.some((check) => check.kind === "legacy-grounding")).toBe(true);
+      const content = serializeEntry(candidate!.entry);
+      createEntryFile(notes, id, content);
+      expect(upgradeEntryChecks(options)).toMatchObject({ upgraded: 0 });
+      expect(readEntryFile(join(notes, `${id}.md`))).toBe(content);
+      expect(parseEntry(content).mex.checks.map((check) => check.kind)).toContain("legacy-grounding");
+    } finally {
+      rmSync(join(notes, `${id}.md`), { force: true });
+      rmSync(join(checkout, ".mex"), { recursive: true, force: true });
+    }
   });
 
   it("records calls relations from the graph", () => {

@@ -12,6 +12,7 @@ package hook
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -69,7 +70,8 @@ type leverOptions struct {
 // delivery's; it never fails the call.
 func levers(ev contract.Event, h home, recordDirectory string, now time.Time, captureOn bool) (reply contract.Reply, observation *localrecord.LeverObservation) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			noteHookError(recordDirectory, ev.Agent, string(ev.Kind), errPanic, fmt.Sprint(r), now)
 			reply = contract.Reply{}
 			observation = nil
 		}
@@ -91,8 +93,12 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 	if !enabled && !nudgeEvent {
 		return
 	}
+	if faultFeature(recordDirectory, ev.Agent, string(ev.Kind), codeLever, now, activityFor(ev, now)) {
+		return
+	}
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, recordDirectory))
 	if err != nil {
+		noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now, activityFor(ev, now))
 		return
 	}
 	defer hooks.Close()
@@ -100,6 +106,11 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 	// Nudge memory is separate from presentation, including while output is off.
 	if nudgeEvent {
 		err = hooks.UpdateLeverState(ev.Agent, ev.SessionID, ev.AgentID, now, prune, true, func(data []byte, _ *localrecord.OutlineGuard) ([]byte, error) {
+			// Startup already pruned stale rows. A new session has no
+			// topic to remember until its first substantive prompt.
+			if prune && len(data) == 0 {
+				return nil, nil
+			}
 			state := &leverState{}
 			if len(data) > 0 {
 				if err := json.Unmarshal(data, state); err != nil {
@@ -118,6 +129,7 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 			return json.Marshal(state)
 		})
 		if err != nil {
+			noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now, activityFor(ev, now))
 			reply.PersonLine = ""
 		}
 	}
@@ -216,6 +228,7 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 		return nil, nil
 	})
 	if err != nil {
+		noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now, activityFor(ev, now))
 		return contract.Reply{PersonLine: nudgeLine}, nil
 	}
 	if reply.PersonLine == "" {

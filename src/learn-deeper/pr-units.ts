@@ -1,18 +1,52 @@
 import { carriesNoRule } from "./chatter.js";
 import type { Candidate, DiscussionLine } from "./harvest/types.js";
+import { parseMarkdown } from "../markdown.js";
+import { visit } from "unist-util-visit";
 
 export const TRIAGE_LIMIT = 60_000;
 const TRIAGE_TEXT_BUDGET = TRIAGE_LIMIT - 4_000;
 export const maintainerLine = (line: Pick<DiscussionLine, "role">) => line.role.startsWith("maintainer");
 
 interface UnitLine { candidate?: string; kind?: Candidate["kind"]; line: DiscussionLine }
-export interface PRUnit { header: string; groupedHeader?: string; lines: UnitLine[] }
-export interface TriageLine extends UnitLine { id: string }
+export interface PRUnit { header: string; groupedHeader?: string; description?: string; lines: UnitLine[] }
+export interface TriageLine extends UnitLine { id: string; originalText?: string }
 
 const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim();
 const clip = (text: string, limit: number) => text.length > limit ? text.slice(0, limit).trimEnd() : text;
 const PULL_GROUP = new Set<Candidate["kind"]>(["conversation", "review-summary", "review-thread", "pr-text", "closed-pr"]);
 const FILE_GROUPS = 6;
+
+export function withoutCode(text: string): string {
+  if (!/[\r\n]|^\s{4}/u.test(text)) return text;
+  const lines = text.split(/\r\n?|\n/u);
+  const omit = new Set<number>();
+  visit(parseMarkdown(text), "code", node => {
+    if (node.position) for (let n = node.position.start.line - 1; n < node.position.end.line; n++) omit.add(n);
+  });
+  let before = 0, after = 0, indent = "";
+  for (const [i, line] of lines.entries()) {
+    if (omit.has(i)) continue;
+    const hunk = /^([ \t]*(?:>[ \t]*)*)@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/u.exec(line);
+    if (hunk) {
+      indent = hunk[1]!;
+      before = Number(hunk[2] ?? 1);
+      after = Number(hunk[3] ?? 1);
+      omit.add(i);
+      continue;
+    }
+    const body = line.startsWith(indent) ? line.slice(indent.length) : "";
+    if (((before > 0 || after > 0) && /^[-+ ]/u.test(body)) || body === "\\ No newline at end of file") {
+      if (body[0] !== "+") before--;
+      if (body[0] !== "-") after--;
+      omit.add(i);
+    } else {
+      before = after = 0;
+      if (/^(?:diff --git |index [a-f\d]+\.\.[a-f\d]+|--- (?:a\/|\/dev\/null)|[+]{3} (?:b\/|\/dev\/null))/u.test(line.trimStart())
+        || /^(?: {4,}|\t)[-+]\S/u.test(line)) omit.add(i);
+    }
+  }
+  return omit.size ? lines.filter((_, i) => !omit.has(i)).join("\n").trim() : text;
+}
 
 function groupChildren(files: readonly string[], from: number): [string, string[]][] {
   const children = new Map<string, string[]>();
@@ -70,7 +104,7 @@ export function reviewUnits(candidates: readonly Candidate[], version: number): 
 
 export function prUnits(candidates: readonly Candidate[], dropChatter = false): PRUnit[] {
   const descriptions = new Set(candidates.filter(item => item.kind === "pr-text").map(item => item.pull));
-  const units = new Map<string, { header: string; heading: string; description: string; lines: Map<string, UnitLine>;
+  const units = new Map<string, { header: string; heading: string; description: string; rawDescription?: string; lines: Map<string, UnitLine>;
     files?: Set<string>; fileCount: number }>();
   for (const candidate of candidates) {
     const key = unitKey(candidate);
@@ -85,7 +119,8 @@ export function prUnits(candidates: readonly Candidate[], dropChatter = false): 
       const extra = (changedPaths?.length ?? 0) - 15;
       const description = prText && !descriptions.has(pull) ? "Description: " + clip(oneLine(prText), 600) : "";
       unit = { header: [heading, files && ("Files: " + files + (extra > 0 ? " (+" + extra + " more)" : "")), description]
-        .filter(Boolean).join("\n"), heading, description, lines: new Map(), files: group ? new Set() : undefined, fileCount: 0 };
+        .filter(Boolean).join("\n"), heading, description, rawDescription: description ? prText : undefined,
+        lines: new Map(), files: group ? new Set() : undefined, fileCount: 0 };
       units.set(key, unit);
     }
     if (unit.files) {
@@ -105,23 +140,32 @@ export function prUnits(candidates: readonly Candidate[], dropChatter = false): 
     }
   }
   return [...units.values()].filter(unit => [...unit.lines.values()].some(item => item.candidate && maintainerLine(item.line)))
-    .map(({ header, heading, description, files, fileCount, lines }) => {
+    .map(({ header, heading, description, rawDescription, files, fileCount, lines }) => {
       const summary = files && changedFilesLine([...files], Math.max(files.size, fileCount));
       return { header, ...(summary ? { groupedHeader: [heading, summary, description].filter(Boolean).join("\n") } : {}),
-        lines: [...lines.values()].sort((a, b) => a.line.at.localeCompare(b.line.at)) };
+        ...(rawDescription ? { description: rawDescription } : {}), lines: [...lines.values()].sort((a, b) => a.line.at.localeCompare(b.line.at)) };
     });
 }
 
-export function renderUnits(units: readonly PRUnit[], { shareHunks = false, groupFiles = false } = {}) {
+export function renderUnits(units: readonly PRUnit[], { shareHunks = false, groupFiles = false, textOnly = false } = {}) {
   const lines = new Map<string, TriageLine>();
   const hunks = new Map<string, string>();
-  const text = units.map(unit => [(groupFiles && unit.groupedHeader) || unit.header, ...unit.lines.map(item => {
+  const header = (unit: PRUnit) => {
+    const header = (groupFiles && unit.groupedHeader) || unit.header;
+    if (!textOnly || !header.includes("\nDescription: ")) return header;
+    const original = unit.description ?? header.split("\nDescription: ")[1]!;
+    // Saved batches may have flattened their descriptions before retaining the raw text.
+    const description = !unit.description && /`{3,}|~{3,}|@@ -/u.test(original) ? "" : clip(oneLine(withoutCode(original)), 600);
+    return header.split("\nDescription: ")[0] + (description ? "\nDescription: " + description : "");
+  };
+  const text = units.map(unit => [header(unit), ...unit.lines.map(item => {
     const id = "i" + (lines.size + 1);
-    lines.set(id, { ...item, id });
     const { line, kind } = item;
+    const prose = textOnly ? withoutCode(line.text) : line.text;
+    lines.set(id, { ...item, id, ...(prose !== line.text ? { line: { ...line, text: prose }, originalText: line.text } : {}) });
     const where = [kind === "review-summary" ? "review summary" : undefined, line.path].filter(Boolean).join(", ");
-    const discussion = "[" + id + "] " + line.role + (where ? " (" + where + ")" : "") + ": " + line.text.replace(/\r?\n/gu, "\n    ");
-    if (!line.hunk) return discussion;
+    const discussion = "[" + id + "] " + line.role + (where ? " (" + where + ")" : "") + ": " + prose.replace(/\r?\n/gu, "\n    ");
+    if (textOnly || !line.hunk) return discussion;
     const code = line.hunk.replace(/\r?\n/gu, "\n    ");
     if (!shareHunks) return discussion + "\n    Code: " + code;
     const key = JSON.stringify([line.path, line.hunk]);

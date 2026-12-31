@@ -149,6 +149,7 @@ func freeStage(ev contract.Event, h home, recordDirectory string) {
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, recordDirectory))
 	if err != nil {
 		judge()
+		queueStage(recordDirectory, ev.ProjectID, ev.Checkout)
 		return
 	}
 	defer hooks.Close()
@@ -162,8 +163,19 @@ func freeStage(ev contract.Event, h home, recordDirectory string) {
 	if err == nil {
 		rebuildOnFlip(report, recordDirectory, ev.ProjectID, ev.Checkout)
 	}
-	if err == nil && report.Unfinished && takeStageLock(recordDirectory, ev.Checkout, time.Now()) && !startDetachedStage(ev.ProjectID, ev.Checkout) {
-		_ = os.Remove(stageLockPath(recordDirectory, ev.Checkout))
+	// What the budget or a busy store left undone goes to a detached run,
+	// which waits for the store as long as it needs. A failed write here
+	// otherwise stored nothing until some later hook happened to re-check.
+	if err != nil || report.Unfinished {
+		queueStage(recordDirectory, ev.ProjectID, ev.Checkout)
+	}
+}
+
+// queueStage starts one detached full stage for a checkout, unless one is
+// already running.
+func queueStage(recordDirectory, projectID, checkout string) {
+	if takeStageLock(recordDirectory, checkout, time.Now()) && !startDetachedStage(projectID, checkout) {
+		_ = os.Remove(stageLockPath(recordDirectory, checkout))
 	}
 }
 
@@ -227,7 +239,10 @@ func checkStage(args []string, getenv Env) int {
 		return 0
 	}
 	defer os.Remove(stageLockPath(recordDirectory, args[1]))
-	hooks, err := localrecord.OpenHooks(hooksLocation(h, recordDirectory))
+	// Nothing waits on this run. With a hook's budget a busy or just-created
+	// store made it give up before storing a single verdict, and the next
+	// sessions then had none to read.
+	hooks, err := localrecord.OpenHooksUnhurried(hooksLocation(h, recordDirectory))
 	if err != nil {
 		return 0
 	}

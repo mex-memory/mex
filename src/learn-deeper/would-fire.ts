@@ -5,12 +5,14 @@
  */
 import { spawnSync } from "node:child_process";
 import { nativeBinary } from "../knowledge/check.js";
+import { parseEntry } from "../knowledge/entry.js";
 import { command } from "./git.js";
+import { LEARNED_TRIAL_LABEL } from "./trial-outcomes.js";
 
 export const WOULD_FIRE_LIMITS = { commits: 20, files: 200, lines: 3, logBytes: 4 << 20 } as const;
 
 export interface PastEdit { commit: string; path: string; added: string; removed: string; addedLines: Array<{ line: number; text: string }> }
-export interface WouldFireLine { entryId: string; commit: string; path: string; kind: "stop" | "show"; line?: number; hypothetical: true }
+export interface WouldFireLine { entryId: string; commit: string; path: string; kind: "stop" | "show"; line?: number; hypothetical: true; trial?: true }
 
 /** Parse `git log -p -U0` output (commits marked with a NUL line) into one edit per changed file. */
 export function parseEdits(log: string): PastEdit[] {
@@ -68,12 +70,17 @@ export function wouldFire(entryFiles: readonly string[], edits: readonly PastEdi
   let offset = 0;
   while (offset < entryFiles.length && stops.length < WOULD_FIRE_LIMITS.lines) {
     const entries: string[] = [];
+    const trials = new Set<string>();
     let entryBytes = 0;
     while (offset < entryFiles.length && entries.length < 64) {
       const json = JSON.stringify(entryFiles[offset]!);
       entryBytes += Buffer.byteLength(json) + 1;
       if (entries.length && entryBytes > 3 << 20) break;
       entries.push(json);
+      try {
+        const { mex } = parseEntry(entryFiles[offset]!);
+        if (mex.status === "active" && mex.source.label?.startsWith(LEARNED_TRIAL_LABEL)) trials.add(mex.id);
+      } catch { /* The native replay also skips malformed entries. */ }
       offset++;
     }
     const timeout = Math.floor(deadline - performance.now());
@@ -90,7 +97,7 @@ export function wouldFire(entryFiles: readonly string[], edits: readonly PastEdi
     for (const match of reply.matches) {
       if (seen.has(match.entry)) continue;
       seen.add(match.entry);
-      const item = { entryId: match.entry, commit: match.commit, path: match.path };
+      const item = { entryId: match.entry, commit: match.commit, path: match.path, ...(trials.has(match.entry) ? { trial: true as const } : {}) };
       if (match.type === "anchor-touch") {
         shown.push({ ...item, kind: "show", hypothetical: true });
       } else {

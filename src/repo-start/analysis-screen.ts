@@ -17,9 +17,9 @@ export type AnalysisAnswer = AnalysisChoice | boolean;
 export interface AnalysisAgentRow {
   id: string;
   name: string;
-  /** Shown on the row: a plan, or why this installed agent cannot run. */
+  /** Shown on the row: the signed-in account, or why this installed agent cannot run. */
   note: string;
-  /** "uses your Claude plan" or "uses your ChatGPT plan". Empty when the row cannot run. */
+  /** "uses your Claude Code account" or "uses your Codex account". Empty when the row cannot run. */
   cost: string;
   disabled?: boolean;
 }
@@ -54,6 +54,10 @@ export async function presentAnalysisOffer(options: {
   rows: readonly AnalysisAgentRow[];
   focus?: number;
   details: (index: number) => readonly Detail[];
+  /** Checkout, revision, source and refresh, shown before paid work is accepted. */
+  consent?: () => readonly Detail[];
+  /** Shown on the confirm screen, not only in extra details. */
+  confirmNote?: string;
   comingSoon: string;
   read?: () => Promise<string>;
   /** Tests: the terminal the real key reader uses, instead of stdin. */
@@ -77,12 +81,13 @@ export async function presentAnalysisOffer(options: {
   let armGuard = false;
   const block = rich ? options.block ?? new TerminalBlock() : undefined;
   const labelWidth = Math.max(...rows.map(row => visible(row.name)));
-  const table = (index: number) => options.details(index).flatMap(([label, value]) => {
+  const table = (rows: readonly Detail[]) => rows.flatMap(([label, value]) => {
     if (!rich) return wrap(`${label}: ${value}`, plainWidth, 2);
     const width = Math.max(20, Math.min(100, columns) - MARGIN.length - 18);
     const text = label === "Stop it" ? rich.commands(value) : rich.codeTint(value);
     return wrapText(text, width).map((line, i) => `${MARGIN}${rich.dim(pad(i ? "" : label, 17))}${line}`);
   });
+  const consentTable = () => table(options.consent?.() ?? []);
   const agentLines = (focus: number) => rows.flatMap((row, i) => {
     const focused = i === focus;
     if (rich) {
@@ -102,10 +107,12 @@ export async function presentAnalysisOffer(options: {
     options.onFocus?.(focus);
     const row = rows[focus]!;
     if (phase === "confirm") {
-      const question = `Start deep analysis with ${row.name}? It ${row.cost} and runs in the background.`;
+      const question = `Start deep analysis with ${row.name}? It ${row.cost} and runs in the background. Subscription or usage billing depends on the client and is unknown. Usage depends on how much history mex reads.`;
+      const honesty = options.confirmNote;
+      const consent = consentTable();
       const lines = rich
-        ? [...rich.text([question]), "", confirmKeys(rich)]
-        : [...wrap(question, plainWidth, 0), "", CONFIRM_KEYS];
+        ? [...rich.text([question, ...(honesty ? [honesty] : [])]), ...(consent.length ? ["", ...consent] : []), "", confirmKeys(rich)]
+        : [...wrap(question, plainWidth, 0), ...(honesty ? wrap(honesty, plainWidth, 0) : []), ...(consent.length ? ["", ...consent] : []), "", CONFIRM_KEYS];
       if (block) block.draw(lines);
       else for (const line of lines) write(line);
       return;
@@ -116,10 +123,12 @@ export async function presentAnalysisOffer(options: {
       ...(rich ? [...rich.section("DEEP ANALYSIS"), ...rich.text([introduction]), ...rich.text(notices().map(line => rich.codeTint(line)), true)]
         : ["Deep analysis", ...wrap(introduction, plainWidth, 0), ...notices().flatMap(line => wrap(line, plainWidth, 0))]),
       "",
+      ...consentTable(),
+      ...(options.consent ? [""] : []),
       ...agentLines(focus),
       "",
       ...later,
-      ...(open ? ["", ...table(focus)] : []),
+      ...(open ? ["", ...table(options.details(focus))] : []),
       "",
       listKeys(rich),
       hint,
@@ -206,7 +215,7 @@ export function renderReviewProgress(progress: {
   const hostName = (progress?.access?.source.host ?? options.host) === "gitlab.com" ? "GitLab" : "GitHub";
   const requests = hostName === "GitLab" ? "merge requests" : "pull requests";
   const waiting = progress?.waitingUntil && progress.waitingUntil > now
-    ? ` · GitHub asked MEX to wait ${Math.ceil((progress.waitingUntil - now) / 1000)} s` : "";
+    ? ` · ${hostName} asked MEX to wait ${Math.ceil((progress.waitingUntil - now) / 1000)} s` : "";
   const reading = waiting || (progress?.reading ? ` · ${progress.reading}` : "");
   const label = liveWidth !== undefined || progress?.listed === undefined ? requests : `${requests} with comments or descriptions from people`;
   const countText = total === 0 ? `No ${label}.`

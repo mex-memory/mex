@@ -1,19 +1,16 @@
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
+  writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { memberArtifactPath, serializeMemberArtifact } from "../codecs.js";
-import {
-  atomicCreateArtifact,
-  atomicReplaceArtifact,
-} from "../filesystem.js";
+import { atomicReplaceArtifact } from "../filesystem.js";
 import { revisionOf } from "../revision.js";
-import { generateArtifactId } from "../ulid.js";
 
 const publicationFault = vi.hoisted(() => ({ enabled: false }));
 const stagingEdit = vi.hoisted(() => ({ target: "", stagedPath: "" }));
@@ -63,7 +60,8 @@ describe("contained artifact publication failure", () => {
     const path = ".mex/local/agent-preferences.json";
     const absolutePath = join(root, path);
     const before = '{"schemaVersion":1,"mode":"manual"}\n';
-    atomicCreateArtifact(root, path, before);
+    mkdirSync(dirname(absolutePath), { recursive: true });
+    writeFileSync(absolutePath, before, { flag: "wx" });
     stagingEdit.target = absolutePath;
     expect(() => atomicReplaceArtifact(root, path, revisionOf(before), "replacement\n", 1024, "exact"))
       .toThrowError(expect.objectContaining({ problem: expect.objectContaining({ code: "REVISION_CONFLICT" }) }));
@@ -75,25 +73,12 @@ describe("contained artifact publication failure", () => {
   it("preserves canonical bytes and removes staged and lock files when replacement fails", () => {
     const root = mkdtempSync(join(tmpdir(), "mex-artifact-publish-failure-"));
     roots.push(root);
-    const id = generateArtifactId("member", {
-      now: Date.UTC(2026, 7, 23),
-      random: new Uint8Array(10).fill(7),
-    });
-    const path = memberArtifactPath(id);
-    const absolutePath = join(root, ...path.split("/"));
-    const before = serializeMemberArtifact({
-      id,
-      displayName: "Before Publish",
-      gitAliases: [],
-      active: true,
-    });
-    const after = serializeMemberArtifact({
-      id,
-      displayName: "After Publish",
-      gitAliases: [],
-      active: true,
-    });
-    atomicCreateArtifact(root, path, before);
+    const path = ".mex/learned/mx_publication.md";
+    const absolutePath = join(root, path);
+    const before = "# Before publish\n\nKeep the original note.\n";
+    const after = "# After publish\n\nThis revision must never land.\n";
+    mkdirSync(dirname(absolutePath), { recursive: true });
+    writeFileSync(absolutePath, before, { flag: "wx" });
 
     publicationFault.enabled = true;
     expect(() => atomicReplaceArtifact(root, path, revisionOf(before), after, 64 * 1024))
@@ -101,6 +86,6 @@ describe("contained artifact publication failure", () => {
     publicationFault.enabled = false;
 
     expect(readFileSync(absolutePath, "utf8")).toBe(before);
-    expect(readdirSync(dirname(absolutePath))).toEqual([`${id}.md`]);
+    expect(readdirSync(dirname(absolutePath))).toEqual(["mx_publication.md"]);
   });
 });

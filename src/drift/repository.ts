@@ -27,7 +27,7 @@ export class RepositoryInventory {
 
   private listFiles(): string[] | null {
     try {
-      const output = execFileSync("git", ["ls-files", "-z", "--cached"], {
+      const output = execFileSync("git", ["ls-files", "-z", "--cached", "--recurse-submodules"], {
         windowsHide: true,
         cwd: this.root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
       });

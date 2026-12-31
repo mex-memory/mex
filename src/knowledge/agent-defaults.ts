@@ -80,6 +80,11 @@ export interface DefaultsReport {
   omitted: Omission[];
   unavailable: string[];
   enabled: boolean;
+  /**
+   * Whether any rule file carries the defaults. False means only Codex gets
+   * them, from its session start. Reports saved before this field are read as true.
+   */
+  inFiles?: boolean;
 }
 export interface AgentDefaults {
   rules: typeof rules;
@@ -168,11 +173,12 @@ export function parseDefaultsReport(value: string | undefined): DefaultsReport |
       enabled: z.boolean(), available: z.number().int().min(0).max(rules.length),
       omitted: z.array(z.object({ id: z.string(), reason: z.enum(["conflict", "repeat", "related rule"]), path: z.string() })),
       unavailable: z.array(z.string()),
+      inFiles: z.boolean().optional(),
     }).parse(JSON.parse(value));
   } catch { return undefined; }
 }
 
-/** One line for the setup screen and `mex status`: what was added, where, and what was left out. */
+/** One line for the setup screen and `mex doctor`: what was added, where, and what was left out. */
 export function defaultsSummary(report: DefaultsReport, agentInstructions = true): string {
   if (!report.enabled) return "Defaults: off";
   const count = report.available === 1 ? "1 rule" : `${report.available} rules`;
@@ -181,7 +187,8 @@ export function defaultsSummary(report: DefaultsReport, agentInstructions = true
   const agents = earlyAgentsEnabled() ? report.unavailable : report.unavailable.filter(name =>
     name === agentName("claude-code") || name === agentName("codex") || name === NO_NATIVE_DEFAULTS);
   const unavailable = agents.length ? ` · not available for ${agents.join(", ")}` : "";
-  const where = agentInstructions ? "added to your agents' instructions" : "available for supported agents";
+  const where = !agentInstructions ? "available for supported agents"
+    : report.inFiles === false ? "given to Codex when a session starts" : "added to your agents' instructions";
   return `Defaults: ${count} against common agent mistakes, ${where}${omitted}${unavailable}`;
 }
 

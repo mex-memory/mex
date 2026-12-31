@@ -73,7 +73,7 @@ func TestErrorsNoticeOncePerNewErrors(t *testing.T) {
 	noteHookError(dir, "claude-code", "Stop", errDelivery, "boom", now.Add(-26*time.Hour))
 	noteHookError(dir, "codex", "Stop", errPanic, "boom", now.Add(-time.Hour))
 	line, mark := errorsNotice(dir, now)
-	if line != "MEX · 2 hook errors yesterday, your agent kept working · `mex doctor`" {
+	if line != "MEX · 2 hook errors yesterday, your agent kept working · run mex doctor in a terminal" {
 		t.Fatalf("line: %q", line)
 	}
 	markErrorsShown(dir, mark)
@@ -82,7 +82,7 @@ func TestErrorsNoticeOncePerNewErrors(t *testing.T) {
 	}
 	// A new error after the line ran is announced on its own.
 	noteHookError(dir, "codex", "Stop", errParse, "bad json", now.Add(2*time.Minute))
-	if line, _ := errorsNotice(dir, now.Add(3*time.Minute)); line != "MEX · 1 hook error today, your agent kept working · `mex doctor`" {
+	if line, _ := errorsNotice(dir, now.Add(3*time.Minute)); line != "MEX · 1 hook error today, your agent kept working · run mex doctor in a terminal" {
 		t.Fatalf("line: %q", line)
 	}
 	// Older errors read "since <date>".
@@ -104,5 +104,21 @@ func TestHookErrorsIgnoreAForeignFile(t *testing.T) {
 	noteHookError(dir, "codex", "Stop", errPanic, "boom", time.Now())
 	if e := loadHookErrors(hookErrorsPath(dir)); e.Version != hookErrorsVersion || e.Counts[errPanic] != 1 {
 		t.Fatalf("%+v", e)
+	}
+}
+
+func TestDashboardThresholdOutlivesRecentDetails(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	for i := range 3 {
+		noteHookErrorCode(dir, "claude-code", "Stop", errDelivery, codeNotice, "fixture", now.Add(time.Duration(i)*time.Second))
+	}
+	for i := range hookErrorsKept + 1 {
+		noteHookErrorCode(dir, "claude-code", "Stop", errBusy, codeLocked, "fixture", now.Add(time.Duration(i+3)*time.Second))
+	}
+	errors := loadHookErrors(hookErrorsPath(dir))
+	claude := errors.LastThree["claude-code"]
+	if len(errors.Recent) != hookErrorsKept || errors.Recent[0].Code != codeLocked || len(claude[codeNotice]) != 3 || len(claude[codeLocked]) != 0 {
+		t.Fatalf("threshold history lost or includes lock contention: %+v", claude)
 	}
 }

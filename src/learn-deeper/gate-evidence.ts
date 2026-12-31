@@ -4,6 +4,7 @@ import { globPrefix, globToRegExp } from "../file-index/glob.js";
 import { backgroundEnvironment } from "../filter/environment.js";
 import { GENERATED_MARK, ruleFormat } from "../knowledge/rule-files.js";
 import type { PinnedTree } from "./git.js";
+import { documentPathKind } from "./harvest/documents.js";
 import { excerpt, safePath, safeRaw } from "./harvest/evidence.js";
 import type { GateRule } from "./norm-gate.js";
 
@@ -37,6 +38,10 @@ export interface GateEvidence {
   earlier: { id: string; claim: string }[];
   drafts: { id: string; claim: string; scope: string[] }[];
   named: ReadonlyMap<string, NamedEvidence[]>;
+  /** Contributor guidance can qualify a review without being a standing agent instruction. */
+  guides?: ReadonlyMap<string, EvidenceFile[]>;
+  /** New jobs may cite a target's own search excerpts from a listed agent file. */
+  namedInstructionCitations?: boolean;
   /** The defaults selected for the checkout, when the setting is on. */
   defaults?: readonly string[];
 }
@@ -264,7 +269,7 @@ function needlesFor(name: string): string[] {
 interface Match { path: string; line: number }
 interface Lookup { hits: Map<string, Match[]>; complete: boolean }
 /** Grep the commit once. Only file and line coordinates survive this pass. */
-async function lookupNames(tree: PinnedTree, needles: readonly string[]): Promise<Lookup> {
+export async function lookupNames(tree: PinnedTree, needles: readonly string[]): Promise<Lookup> {
   const hits = new Map<string, Match[]>();
   if (!needles.length) return { hits, complete: true };
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(tree.head)) return { hits, complete: false };
@@ -324,21 +329,468 @@ async function readGroups<T, R>(items: readonly T[], read: (item: T) => Promise<
   return results;
 }
 
+// A named symbol can occur hundreds of times in examples before its exception
+// in a contributor guide. Rank complete lines, independently of code search.
+async function contributorEvidence(files: readonly string[], rules: readonly GateRule[], read: (path: string) => Promise<string[] | undefined>) {
+  const guides = new Map<string, EvidenceFile[]>();
+  const targets = rules.filter(rule => rule.source === "review" && rule.support?.length);
+  if (!targets.length || !files.length) return guides;
+  const documents = await readGroups(files, async path => ({ path, lines: await read(path) ?? [] }));
+  for (const rule of targets) {
+    const text = safeRaw(rule.text)?.toLowerCase();
+    if (!text) continue;
+    const terms = [...new Set(namesOf(rule, text, []).map(name => name.toLowerCase())
+      .filter(name => /^[\w.-]{3,64}$/u.test(name)))];
+    if (!terms.length) continue;
+    const words = new Set(text.match(/[\w-]{4,}/gu));
+    const matches: { score: number; path: string; lines: string[]; at: number }[] = [];
+    for (const { path, lines } of documents) {
+      for (let at = 0; at < lines.length; at++) {
+        const raw = lines[at]!.trim();
+        if (!raw || Buffer.byteLength(raw) > 420) continue;
+        const line = raw.toLowerCase().replace(/<[^>]*>/gu, " ");
+        const hits = terms.filter(term => containsNeedle(line, term));
+        if (!hits.length) continue;
+        const qualifiers = /\b(?:if|unless|except|instead|may|can|optional|only|must|never|required)\b/u.test(line);
+        const overlap = [...new Set(line.match(/[\w-]{4,}/gu))].filter(word => words.has(word)).length;
+        // A mention of a project or file alone says nothing about the rule.
+        if (!qualifiers && hits.length === 1 && overlap < 2) continue;
+        if (hits.every(term => PATH_SUFFIX.test(term)) && overlap < 4) continue;
+        matches.push({ score: hits.length * 2 + overlap + (qualifiers ? 4 : 0), path, lines, at });
+      }
+    }
+    const selected: EvidenceFile[] = [];
+    for (const { path, lines, at } of matches.sort((a, b) => b.score - a.score)) {
+      if (selected.some(file => file.path === path && file.lines.some(site => Math.abs(site.line - at - 1) <= 1))) continue;
+      const indexes = [at];
+      for (const direction of [-1, 1]) for (const step of [1, 2]) {
+        const i = at + direction * step, line = lines[i]?.trim();
+        if (!line || Buffer.byteLength(line) > 160) break;
+        if (!/^<[^>]*>$/u.test(line)) indexes.push(i);
+      }
+      const site = { path, lines: fileLines(lines, indexes, 5, 420) };
+      if (bytes([...selected, site]) > 1_600) continue;
+      selected.push(site);
+      if (selected.length === 2) break;
+    }
+    if (selected.length) guides.set(rule.id, selected);
+  }
+  return guides;
+}
+
+const MAKE_FILE = /(?:^|\/)(?:makefile|gnumakefile)$/iu;
+const VITEST_CONFIG = /(?:^|\/)vitest\.config\.[cm]?[jt]s$/iu;
+const MAKE_TARGET = /^([A-Za-z0-9_][\w./+-]*)\s*::?\s*(?:[^:=\n]|$)/u;
+const LITERAL_PREREQ = /^[A-Za-z0-9_][\w./+-]*$/u;
+const TEST_FILE = /\b(?:[\w*?-]+\/)*[\w*?-]+\.(?:test|spec)(?:\.[\w*?-]+)+\b|\b(?:[\w*?-]+\/)*[\w*?-]+\.(?:test|spec)\.[cm]?[jt]sx?\b/giu;
+const SERVER_MARKER = /(?:^|[\s`'"(\[])\.server(?:\.\*|\.[cm]?[jt]sx?)?(?=$|[\s`'")\],.;:])|\*\.server(?:\.\*|\.[cm]?[jt]sx?)?|\b(?!(?:entry|root|handler)\.server\b)[\w-]+\.server\.[cm]?[jt]sx?\b/iu;
+const TEST_DISCOVERY = /\b(?:vitest|jest|mocha|node:test|test runner|testrunner)\b|\bdiscover(?:s|ed|y)?\s+tests?\b|\btest files?\s+(?:are\s+)?discover/iu;
+const MAX_CHECK_FILES = 6;
+const MAX_MAKE_SCAN = 2_000;
+const MAX_VITEST_SCAN = 400;
+const MAX_CHECK_LINES = 8;
+const MAX_CHECK_TARGETS = 4;
+const MAX_EXTRA_READS = 8;
+const MAX_EXTRA_BYTES = 1_600;
+const MAKE_FLAG_ARG = /^(?:-C|-f|-I|-o|-W|--directory|--file|--makefile|--include-dir|--assume-old|--what-if|--new-file)$/u;
+const MAKE_DIR_OR_FILE = /^(?:-C|-f|--directory|--file|--makefile)$/u;
+const MAKE_SHORT_DIR_OR_FILE = /^-[^-]*[Cf]/u;
+const MAKE_ENGLISH = /^(?:sure|certain|sense)$/iu;
+
+interface MakeBlock { names: string[]; decl: number; recipe: number[]; prereqs: string[] }
+
+function ruleHaystack(rule: GateRule): string | undefined {
+  return safeRaw([rule.text, rule.document?.quote, ...(rule.support ?? [])].filter(Boolean).join("\n"));
+}
+
+function makeDirOrFileOverride(flag: string): boolean {
+  const name = flag.replace(/=.*$/u, "");
+  return MAKE_DIR_OR_FILE.test(name) || MAKE_SHORT_DIR_OR_FILE.test(name);
+}
+
+function makeTargetsOf(text: string): string[] {
+  const names: string[] = [];
+  for (const match of text.matchAll(/\bmake\b/giu)) {
+    let rest = text.slice((match.index ?? 0) + match[0].length);
+    let overridden = false;
+    for (;;) {
+      const flag = rest.match(/^\s+(--?[\w-]+)/u);
+      if (!flag) break;
+      if (makeDirOrFileOverride(flag[1]!)) { overridden = true; break; }
+      rest = rest.slice(flag[0].length);
+      if (!MAKE_FLAG_ARG.test(flag[1]!)) continue;
+      const arg = rest.match(/^\s+([^\s-]\S*)/u);
+      if (arg) rest = rest.slice(arg[0].length);
+    }
+    if (overridden) continue;
+    const target = rest.match(/^\s+([A-Za-z0-9_][\w./+-]*)/u)?.[1];
+    if (!target || MAKE_ENGLISH.test(target)) continue;
+    names.push(target);
+  }
+  return [...new Set(names)].slice(0, MAX_CHECK_TARGETS);
+}
+
+function testFilesOf(text: string): string[] {
+  return [...new Set([...text.matchAll(TEST_FILE)].map(match => match[0]))].slice(0, MAX_CHECK_TARGETS);
+}
+
+function serverDiscoveryOf(text: string): boolean {
+  return SERVER_MARKER.test(text) && TEST_DISCOVERY.test(text);
+}
+
+function documentAnchors(rule: GateRule): string[] {
+  return [...(rule.documentPaths ?? []), ...(rule.document?.path ? [rule.document.path] : [])];
+}
+
+function scopeFolder(scope: string): string | undefined {
+  const value = cleanPath(scope.trim());
+  if (!value || value === "**" || value === "*") return undefined;
+  if (value === ".") return ".";
+  if (/^(?:[a-z]+:|\/)|(?:^|\/)\.\.(?:\/|$)/iu.test(value)) return undefined;
+  const stripped = value.replace(/\/\*\*.*$/u, "").replace(/\/+$/u, "");
+  if (!stripped || stripped === "**" || GLOB.test(stripped)) return undefined;
+  if (PATH_SUFFIX.test(stripped) || posix.basename(stripped).includes(".")) return posix.dirname(stripped);
+  return stripped;
+}
+
+function localityFolders(rule: GateRule): string[] {
+  const folders: string[] = [];
+  const add = (folder: string) => {
+    const value = folder === "." ? "." : cleanPath(folder).replace(/\/$/u, "");
+    if (!value || folders.includes(value) || folders.length >= MAX_CHECK_FILES) return;
+    folders.push(value);
+  };
+  for (const anchor of documentAnchors(rule).slice(0, MAX_CHECK_FILES)) add(posix.dirname(cleanPath(anchor)));
+  for (const scope of rule.scope.slice(0, MAX_NAMES)) {
+    const folder = scopeFolder(scope);
+    if (folder) add(folder);
+  }
+  return folders.length ? folders : ["."];
+}
+
+function applicableCheck(path: string, folders: readonly string[]): boolean {
+  const dir = posix.dirname(path);
+  return folders.some(folder => {
+    if (folder === "." || folder === "") return dir === ".";
+    if (dir === ".") return true;
+    return dir === folder || folder.startsWith(dir + "/") || dir.startsWith(folder + "/");
+  });
+}
+
+function rankedApplicable(paths: readonly string[], folders: readonly string[]): string[] {
+  const applicable = paths.filter(path => applicableCheck(path, folders))
+    .sort((a, b) => byDepth(b, a) || compare(a, b));
+  if (applicable.length <= MAX_CHECK_FILES) return applicable;
+  const kept = applicable.slice(0, MAX_CHECK_FILES);
+  const root = applicable.find(path => posix.dirname(path) === ".");
+  if (root && !kept.includes(root)) kept[kept.length - 1] = root;
+  return kept;
+}
+
+function parseMake(lines: string[]): MakeBlock[] {
+  const blocks: MakeBlock[] = [];
+  const limit = Math.min(lines.length, MAX_MAKE_SCAN);
+  for (let i = 0; i < limit; i++) {
+    const raw = lines[i]!;
+    if (!raw.trim() || raw.trimStart().startsWith("#") || raw.startsWith("\t") || raw.startsWith(" ")) continue;
+    const line = raw.replace(/#.*$/u, "").trimEnd();
+    if (!MAKE_TARGET.test(line) || /(?<![:]):?=/.test(line) || line.startsWith(".")) continue;
+    const colon = line.search(/::?/u);
+    if (colon < 1) continue;
+    const names = line.slice(0, colon).trim().split(/\s+/u).filter(name => LITERAL_PREREQ.test(name));
+    if (!names.length) continue;
+    const rest = line.slice(colon).replace(/^::?/u, "");
+    const [deps, inline] = rest.split(";", 2);
+    const prereqs = (deps ?? "").split(/\s+/u).filter(token => token && token !== "|" && LITERAL_PREREQ.test(token));
+    const recipe: number[] = [];
+    if (inline?.trim()) recipe.push(i);
+    for (let j = i + 1; j < limit && lines[j]!.startsWith("\t"); j++) recipe.push(j);
+    blocks.push({ names, decl: i, recipe, prereqs });
+  }
+  return blocks;
+}
+
+function takeIndexed(lines: string[], indexes: readonly number[], take: number): EvidenceLine[] {
+  const picked: EvidenceLine[] = [];
+  const seen = new Set<number>();
+  for (const i of indexes) {
+    if (picked.length >= take || seen.has(i)) continue;
+    const text = lines[i]?.trim();
+    if (!text) continue;
+    seen.add(i);
+    picked.push({ line: i + 1, text: excerpt(text, 180) });
+  }
+  return picked;
+}
+
+function orderedSite(path: string, lines: EvidenceLine[]): EvidenceFile | undefined {
+  if (!lines.length) return undefined;
+  return { path, lines: [...lines].sort((a, b) => a.line - b.line) };
+}
+
+function makePriority(lines: string[], targets: readonly string[]): number[] {
+  const blocks = parseMake(lines);
+  const required: number[] = [];
+  const optional: number[] = [];
+  for (const target of targets) {
+    const block = blocks.find(item => item.names.includes(target));
+    if (!block) continue;
+    required.push(block.decl, ...block.recipe);
+    for (const prereq of block.prereqs.slice(0, MAX_CHECK_TARGETS)) {
+      const next = blocks.find(item => item.names.includes(prereq));
+      if (!next) continue;
+      optional.push(next.decl, ...next.recipe);
+    }
+  }
+  return [...required, ...optional];
+}
+
+function stripJsComments(lines: readonly string[]): string[] | undefined {
+  const out: string[] = [];
+  let block = false, quote = "", escape = false;
+  for (const line of lines) {
+    let visible = "";
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i]!, next = line[i + 1];
+      if (block) {
+        if (ch === "*" && next === "/") { block = false; i++; }
+        continue;
+      }
+      if (quote) {
+        visible += ch;
+        if (escape) { escape = false; continue; }
+        if (ch === "\\") { escape = true; continue; }
+        if (quote === "`" && ch === "$" && next === "{") return undefined;
+        if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === "'" || ch === '"' || ch === "`") { quote = ch; visible += ch; continue; }
+      if (ch === "/" && next === "*") { block = true; i++; continue; }
+      if (ch === "/" && next === "/") break;
+      visible += ch;
+    }
+    if (quote === "'" || quote === '"') {
+      if (!escape) return undefined;
+      escape = false;
+    } else if (quote === "`" && escape) escape = false;
+    out.push(visible);
+  }
+  if (block || quote || escape) return undefined;
+  return out;
+}
+
+function skipJsSpace(text: string, index: number): number {
+  while (index < text.length && /\s/u.test(text[index]!)) index++;
+  return index;
+}
+
+function readJsQuoted(text: string, index: number): { value: string; end: number } | undefined {
+  const quote = text[index];
+  if (quote !== "'" && quote !== '"' && quote !== "`") return undefined;
+  let value = "", escape = false;
+  for (let i = index + 1; i < text.length; i++) {
+    const ch = text[i]!;
+    if (escape) { value += ch; escape = false; continue; }
+    if (ch === "\\") { escape = true; continue; }
+    if (quote === "`" && ch === "$" && text[i + 1] === "{") return undefined;
+    if (ch === quote) return { value, end: i + 1 };
+    value += ch;
+  }
+  return undefined;
+}
+
+function lineAtOffset(starts: readonly number[], offset: number): number {
+  let line = 0;
+  for (let i = 0; i < starts.length; i++) {
+    if (starts[i]! > offset) break;
+    line = i;
+  }
+  return line;
+}
+
+function parseVitestInclude(visible: readonly string[], start: number, limit: number):
+{ end: number; globs: string[] } | undefined {
+  const slice = visible.slice(start, limit);
+  const starts: number[] = [];
+  let text = "";
+  for (const [i, line] of slice.entries()) {
+    starts.push(text.length);
+    text += line;
+    if (i < slice.length - 1) text += "\n";
+  }
+  const keyword = text.search(/\binclude\b/u);
+  if (keyword < 0) return undefined;
+  let i = skipJsSpace(text, keyword + "include".length);
+  if (text[i] !== ":") return undefined;
+  i = skipJsSpace(text, i + 1);
+  const globs: string[] = [];
+  if (text[i] === "'" || text[i] === '"' || text[i] === "`") {
+    const quoted = readJsQuoted(text, i);
+    if (!quoted) return undefined;
+    globs.push(quoted.value);
+    return { end: start + lineAtOffset(starts, quoted.end - 1), globs };
+  }
+  if (text[i] !== "[") return undefined;
+  i = skipJsSpace(text, i + 1);
+  while (i < text.length) {
+    if (text[i] === "]") return globs.length ? { end: start + lineAtOffset(starts, i), globs } : undefined;
+    const quoted = readJsQuoted(text, i);
+    if (!quoted) return undefined;
+    globs.push(quoted.value);
+    i = skipJsSpace(text, quoted.end);
+    if (text[i] === ",") i = skipJsSpace(text, i + 1);
+    else if (text[i] !== "]") return undefined;
+  }
+  return undefined;
+}
+
+function vitestExcerpt(path: string, lines: string[]): EvidenceFile | undefined {
+  const indexes: number[] = [];
+  const visible = stripJsComments(lines);
+  if (!visible) return undefined;
+  const limit = Math.min(visible.length, MAX_VITEST_SCAN);
+  for (let i = 0; i < limit; i++) {
+    const line = visible[i]!;
+    if (/\benvironment\b/u.test(line)) indexes.push(i);
+    if (!/\binclude\b/u.test(line)) continue;
+    const parsed = parseVitestInclude(visible, i, limit);
+    if (!parsed) return undefined;
+    for (let j = i; j <= parsed.end; j++) if (visible[j]?.trim()) indexes.push(j);
+    i = parsed.end;
+  }
+  return orderedSite(path, takeIndexed(lines, indexes, MAX_CHECK_LINES));
+}
+
+function citedPath(items: readonly NamedEvidence[], path: string): boolean {
+  return items.some(item => item.name === path);
+}
+
+function extraBytes(items: readonly NamedEvidence[], base: number): number {
+  return bytes(items.slice(base));
+}
+
+function addDiscoveryItem(items: NamedEvidence[], site: EvidenceFile, base: number): boolean {
+  if (!site.lines.length || items.length >= MAX_NAMES || citedPath(items, site.path)) return false;
+  const lines = site.lines.slice(0, MAX_CHECK_LINES);
+  const item: NamedEvidence = { name: site.path, status: "found", sites: [{ path: site.path, lines }] };
+  items.push(item);
+  while (lines.length && extraBytes(items, base) > MAX_EXTRA_BYTES) lines.pop();
+  if (!lines.length || extraBytes(items, base) > MAX_EXTRA_BYTES) {
+    items.pop();
+    return false;
+  }
+  item.sites[0]!.lines = [...lines].sort((a, b) => a.line - b.line);
+  return true;
+}
+
+function mergeMakeSite(path: string, lines: string[], targets: readonly string[]): EvidenceFile | undefined {
+  const picked = takeIndexed(lines, makePriority(lines, targets), MAX_CHECK_LINES);
+  return picked.length ? { path, lines: picked } : undefined;
+}
+
+function extraCheckReader(read: (path: string) => Promise<string[] | undefined>, loaded: (path: string) => boolean) {
+  const cache = new Map<string, string[] | undefined>();
+  let reads = 0;
+  return async (path: string) => {
+    if (cache.has(path)) return cache.get(path);
+    if (cache.size >= MAX_EXTRA_READS) return undefined;
+    if (!loaded(path)) {
+      if (reads >= MAX_EXTRA_READS) return undefined;
+      reads++;
+    }
+    const lines = await read(path);
+    cache.set(path, lines);
+    return lines;
+  };
+}
+
+async function supplementDocumentChecks(rules: readonly GateRule[], named: Map<string, NamedEvidence[]>,
+  ranked: readonly string[], read: (path: string) => Promise<string[] | undefined>,
+  loaded: (path: string) => boolean): Promise<void> {
+  const docs = rules.filter(rule => rule.source === "docs");
+  if (!docs.length) return;
+  const makeFiles = ranked.filter(path => MAKE_FILE.test(path));
+  const vitestFiles = ranked.filter(path => VITEST_CONFIG.test(path));
+  const readCheck = extraCheckReader(read, loaded);
+  for (const rule of docs) {
+    const text = ruleHaystack(rule);
+    if (!text) continue;
+    const items = named.get(rule.id) ?? [];
+    const base = items.length;
+    const folders = localityFolders(rule);
+    const targets = makeTargetsOf(text);
+    if (targets.length && makeFiles.length) {
+      const remaining = new Set(targets);
+      let added = 0;
+      for (const folder of folders) {
+        for (const path of rankedApplicable(makeFiles, [folder])) {
+          if (!remaining.size || added >= MAX_SITES || items.length >= MAX_NAMES) break;
+          const lines = await readCheck(path);
+          if (!lines) continue;
+          const hits = [...remaining].filter(target => makePriority(lines, [target]).length);
+          if (!hits.length) continue;
+          const site = mergeMakeSite(path, lines, hits);
+          if (!site) continue;
+          if (addDiscoveryItem(items, site, base)) added++;
+          for (const target of hits) remaining.delete(target);
+          break;
+        }
+      }
+    }
+    if ((testFilesOf(text).length || serverDiscoveryOf(text)) && vitestFiles.length) {
+      let added = 0;
+      const seen = new Set<string>();
+      for (const folder of folders) {
+        if (added >= MAX_SITES || items.length >= MAX_NAMES) break;
+        for (const path of rankedApplicable(vitestFiles, [folder])) {
+          if (seen.has(path)) break;
+          const lines = await readCheck(path);
+          const site = lines && vitestExcerpt(path, lines);
+          if (!site) continue;
+          seen.add(path);
+          if (addDiscoveryItem(items, site, base)) added++;
+          break;
+        }
+      }
+    }
+    if (items.length) named.set(rule.id, items);
+  }
+}
+
 export async function collectGateEvidence(tree: PinnedTree, rules: readonly GateRule[],
-  earlier: readonly { id: string; claim: string }[] = []): Promise<GateEvidence> {
+  earlier: readonly { id: string; claim: string }[] = [], checkGuides = false, batchReads = false,
+  documentChecks = false): Promise<GateEvidence> {
   const paths = [...tree.paths()].filter(path => safePath(path) && !PRIVATE_PATH.test(path));
   const ranked = [...paths].sort(byDepth);
+  const guidePaths = checkGuides ? ranked.filter(path =>
+    /^(?:(?:\.github|docs?)\/)?(?:contributing|development|hacking|conventions|style)(?:\.[^/]+)?$/iu.test(path)
+      && documentPathKind(path) === "doc").slice(0, 4) : [];
   const cache = new Map<string, Promise<string[] | undefined>>();
+  const parse = (path: string, raw: string | undefined) =>
+    raw === undefined ? undefined : linesOf(raw, instructionPath(path) || guidePaths.includes(path));
   const read = (path: string) => {
-    if (!cache.has(path)) cache.set(path, tree.read(path).then(raw => raw === undefined ? undefined : linesOf(raw, instructionPath(path))));
+    if (!cache.has(path)) cache.set(path, tree.read(path).then(raw => parse(path, raw)));
     return cache.get(path)!;
+  };
+  // Preserve the selected files and their order. Bound even the single-file
+  // fallback in readMany if a batch fails.
+  const preload = async (files: string[]) => {
+    if (!batchReads || files.length < 3) {
+      await readGroups(files, read);
+      return;
+    }
+    for (let i = 0; i < files.length; i += 16) {
+      const group = files.slice(i, i + 16);
+      const bodies = await tree.readMany(group);
+      group.forEach((path, index) => cache.set(path, Promise.resolve(parse(path, bodies[index]))));
+    }
   };
   const manifests = ranked.filter(path => MANIFEST.test(posix.basename(path))).slice(0, 12);
   const locks = ranked.filter(path => LOCK.test(posix.basename(path))).slice(0, 12);
   const configs = ranked.filter(path => CONFIG.test(posix.basename(path))).slice(0, 12);
   const workflows = ranked.filter(path => CI.test(path)).slice(0, 12);
   const instructions = ranked.filter(instructionPath).slice(0, 12);
-  await readGroups([...new Set([...manifests, ...configs, ...workflows, ...instructions])], read);
+  await preload([...new Set([...manifests, ...configs, ...workflows, ...instructions])]);
 
   const manifestFiles = await Promise.all(manifests.map(async path => ({ path, lines: manifestLines(path, await read(path) ?? []) })));
   const configFiles = await Promise.all(configs.map(async path => ({ path, lines: headerLines(await read(path) ?? [], 32) })));
@@ -377,7 +829,7 @@ export async function collectGateEvidence(tree: PinnedTree, rules: readonly Gate
       if (sitesToRead.size >= MAX_SITE_READS) break;
     }
   }
-  await readGroups([...sitesToRead], read);
+  await preload([...sitesToRead]);
   const named = new Map<string, NamedEvidence[]>();
   for (const { id, names } of requests) {
     const items: NamedEvidence[] = [];
@@ -406,6 +858,7 @@ export async function collectGateEvidence(tree: PinnedTree, rules: readonly Gate
     named.set(id, items);
   }
 
+  if (documentChecks) await supplementDocumentChecks(rules, named, ranked, read, path => cache.has(path));
   return {
     manifests: packFiles([...locks.map(path => ({ path, lines: [] })), ...manifestFiles], 3_400),
     configs: packFiles(configFiles, 3_200),
@@ -419,7 +872,7 @@ export async function collectGateEvidence(tree: PinnedTree, rules: readonly Gate
       const safe = safeRaw(text);
       return safe === undefined ? [] : [{ id: excerpt(id, 120), claim: excerpt(safe, 260), scope: scope.slice(0, 3) }];
     }), 3_000),
-    named,
+    named, ...(checkGuides ? { guides: await contributorEvidence(guidePaths, rules, read) } : {}),
   };
 }
 

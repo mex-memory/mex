@@ -12,10 +12,10 @@
  * with the index about what the scaffold contains.
  */
 import { diagnostic, type WikiDiagnostic } from "../model/diagnostic.js";
-import type { RawHeading } from "../markdown/parse.js";
+import { parseWikiMarkdown } from "../markdown/codec.js";
+import { parseDocument, type RawHeading } from "../markdown/parse.js";
 import type { ParsedFile } from "../markdown/contract.js";
 import { discoverMarkdownFiles } from "../index/discover.js";
-import { parseCached, parseDocumentCached, type ParseCache } from "../operations/locate.js";
 import type { EntityTypeRegistry } from "../model/entity.js";
 import { readContainedSource } from "../index/source-read.js";
 import {
@@ -56,11 +56,6 @@ export interface InventoryOptions {
   registry?: EntityTypeRegistry;
   /** Injectable so a test can make one file unreadable without touching disk. */
   readFile?: (absolutePath: string) => string;
-  /**
-   * Reuse this run's parses. A migration takes two inventories, and the second
-   * is over a tree whose changed files this run has already parsed.
-   */
-  parseCache?: ParseCache;
 }
 
 function message(error: unknown): string {
@@ -106,13 +101,12 @@ export function inventoryScaffold(options: InventoryOptions): ScaffoldInventory 
       continue;
     }
     corpusBytes = addWikiCorpusBytes(corpusBytes, Buffer.byteLength(text, "utf8"));
-    const parsed = parseCached(
-      { scaffoldRoot: root, ...(options.registry === undefined ? {} : { registry: options.registry }), ...(options.parseCache === undefined ? {} : { parseCache: options.parseCache }) },
-      entry.path,
-      absolutePath,
-      text,
+    const parsed = parseWikiMarkdown(
+      options.registry === undefined
+        ? { path: entry.path, text }
+        : { path: entry.path, text, registry: options.registry },
     );
-    const headings = parseDocumentCached(options.parseCache, absolutePath, text).headings;
+    const headings = parseDocument(text).headings;
     files.push({ path: entry.path, absolutePath, text, parsed, headings });
   }
 

@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord, openRecordReadOnly, type RecordWriter, type JobState } from "../index.js";
 import {
-  blockedReason, canTransition, describeJob, enqueueJob, JOB_STATES, JOB_TRANSITIONS, listJobs, recoverInterruptedJobs,
-  registerJobKind, requestJob, requeueReadyJobs, runOneBatch, type BatchResult, type JobRow,
+  blockedReason, canTransition, describeJob, jobTokenDetails, enqueueJob, JOB_STATES, JOB_TRANSITIONS, listJobs, recoverInterruptedJobs,
+  registerJobKind, requestJob, resumeApprovedJob, requeueReadyJobs, runOneBatch, type BatchResult, type JobRow,
 } from "../jobs.js";
 
 let home: string, writer: RecordWriter;
@@ -44,6 +44,31 @@ afterEach(() => {
   writer.close();
   vi.restoreAllMocks();
   if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
+it("clears old diagnostic copies only for finished learning jobs in their own project at startup", () => {
+  const scope = project("learn"), other = project("other");
+  const diagnostic = (id: string) => "learning.deep.recent.unparsed." + id;
+  const jobRow = writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,reason,created_at,updated_at)
+    VALUES (?,?,?,?,?,'2026-01-01','2026-01-01')`);
+  const keep = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
+  for (const [id, kind, state] of [
+    ["a", "learn-deeper", "done"], ["b", "learn-deeper-weekly", "failed"], ["c", "learn-deeper", "paused"],
+    ["d", "learn-deeper-weekly", "waiting"], ["e", "test-batches", "done"], ["f", "learn-deeper", "queued"],
+  ]) {
+    jobRow.run(id, scope, kind, state, "fixture");
+    keep.run(scope, diagnostic(id), "private");
+  }
+  keep.run(scope, diagnostic("unknown"), "private");
+  keep.run(scope, diagnostic("a.extra"), "private");
+  keep.run(other, diagnostic("a"), "private");
+  keep.run(scope, "learning.deep.v2.c.reply.recent.decisions", "resume");
+  expect(recoverInterruptedJobs(writer, "test", () => false, true)).toBe(0);
+  expect(writer.setting(scope, diagnostic("a"))).toBeUndefined();
+  expect(writer.setting(scope, diagnostic("b"))).toBeUndefined();
+  for (const id of ["c", "d", "e", "f", "unknown", "a.extra"]) expect(writer.setting(scope, diagnostic(id))).toBe("private");
+  expect(writer.setting(other, diagnostic("a"))).toBe("private");
+  expect(writer.setting(scope, "learning.deep.v2.c.reply.recent.decisions")).toBe("resume");
 });
 
 describe("job states", () => {
@@ -159,6 +184,59 @@ describe("batches and checkpoints", () => {
     expect(requestJob(writer, a.id, "pause").state).toBe("paused");
     expect(requestJob(writer, a.id, "cancel").state).toBe("cancelled");
   });
+  it("leaves a waiting job unchanged when an approved resume snapshot is stale", async () => {
+    registerJobKind({ name: "test-approved-resume", label: "Approved resume", scope: "machine", sideEffects: "none",
+      cancel: () => 0, runBatch: () => ({ checkpoint: { step: 1 }, wait: "Waiting for approval", progress: "batch 1 of 2" }) });
+    const { job: queued } = enqueueJob(writer, { kind: "test-approved-resume", params: { ceiling: 1 } });
+    await runOneBatch(writer, "background:1:x");
+    const before = job(queued.id);
+    expect(before).toMatchObject({ state: "waiting", reason: "Waiting for approval", checkpoint: '{"step":1}', progress: "batch 1 of 2" });
+    const approved = { state: "waiting" as const, params: before.params, reason: before.reason, checkpoint: before.checkpoint };
+    const nextParams = JSON.stringify({ ceiling: 2 });
+    const nextCheckpoint = '{"step":1,"raised":true}';
+    expect(resumeApprovedJob(writer, queued.id, { ...approved, checkpoint: '{"step":0}' }, nextParams, nextCheckpoint)).toMatchObject(before);
+    expect(resumeApprovedJob(writer, queued.id, { ...approved, params: '{"ceiling":0}' }, nextParams, nextCheckpoint)).toMatchObject(before);
+    expect(resumeApprovedJob(writer, queued.id, { ...approved, reason: "Waiting for something else" }, nextParams, nextCheckpoint)).toMatchObject(before);
+    expect(job(queued.id)).toMatchObject({
+      state: "waiting", params: before.params, reason: before.reason, checkpoint: before.checkpoint, progress: before.progress, request: null,
+    });
+    expect(writer.setting("manual-job", queued.id)).toBeUndefined();
+  });
+  it("does not resume an approved waiting job that already has a cancel request", async () => {
+    registerJobKind({ name: "test-approved-cancel", label: "Approved cancel", scope: "machine", sideEffects: "none",
+      cancel: () => 0, runBatch: () => ({ checkpoint: { step: 1 }, wait: "Waiting for approval", progress: "batch 1 of 2" }) });
+    const { job: queued } = enqueueJob(writer, { kind: "test-approved-cancel", params: { ceiling: 1 } });
+    await runOneBatch(writer, "background:1:x");
+    writer.db.prepare("UPDATE jobs SET request='cancel' WHERE id=?").run(queued.id);
+    const before = job(queued.id);
+    expect(resumeApprovedJob(writer, queued.id, {
+      state: "waiting", params: before.params, reason: before.reason, checkpoint: before.checkpoint,
+    }, JSON.stringify({ ceiling: 2 }), '{"step":1,"raised":true}')).toMatchObject(before);
+    expect(job(queued.id)).toMatchObject({
+      state: "waiting", params: before.params, reason: before.reason, checkpoint: before.checkpoint,
+      progress: before.progress, request: "cancel",
+    });
+    expect(writer.setting("manual-job", queued.id)).toBeUndefined();
+  });
+  it("resumes a matching waiting snapshot with the approved params and checkpoint", async () => {
+    registerJobKind({ name: "test-approved-match", label: "Approved match", scope: "machine", sideEffects: "none",
+      runBatch: () => ({ checkpoint: { step: 1 }, wait: "Waiting for approval", progress: "batch 1 of 2" }) });
+    const { job: queued } = enqueueJob(writer, { kind: "test-approved-match", params: { ceiling: 1 } });
+    await runOneBatch(writer, "background:1:x");
+    const before = job(queued.id);
+    const nextParams = JSON.stringify({ ceiling: 2 });
+    const nextCheckpoint = '{"step":1,"raised":true}';
+    expect(resumeApprovedJob(writer, queued.id, {
+      state: "waiting", params: before.params, reason: before.reason, checkpoint: before.checkpoint,
+    }, nextParams, nextCheckpoint)).toMatchObject({
+      state: "queued", params: nextParams, checkpoint: nextCheckpoint, reason: null, failures: 0, request: null,
+      progress: before.progress, batch: before.batch, results: before.results,
+    });
+    expect(writer.setting("manual-job", queued.id)).toBe("true");
+    expect(resumeApprovedJob(writer, queued.id, {
+      state: "waiting", params: nextParams, reason: null, checkpoint: nextCheckpoint,
+    }, nextParams)).toMatchObject({ state: "queued", params: nextParams, checkpoint: nextCheckpoint });
+  });
 });
 
 describe("concurrency rules", () => {
@@ -250,7 +328,9 @@ describe("the jobs list", () => {
       expect(text).not.toContain(" tokens");
       expect(text).toContain(`Test batches · repo-a (${join(home, "repo-a")})`);
       const json = JSON.parse(JSON.stringify(items.map(({ id: _id, ...item }) => item)));
-      expect(json[7]).toMatchObject({ position: 8, state: "running", doing: "batch 3 of 10", tokens: { used: 100, estimate: 5000 } });
+      expect(json[7]).toMatchObject({ position: 8, state: "running", doing: "batch 3 of 10", tokens: { used: 100 } });
+      expect(json[7].tokens).toEqual({ used: 100 });
+      expect(jobTokenDetails(items[7]!)).toEqual(["100 tokens"]);
       expect(json[4]).toMatchObject({ state: "done", doing: null });
     } finally { read.close(); }
   });
@@ -258,5 +338,63 @@ describe("the jobs list", () => {
     writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,owner,tokens_used,created_at,updated_at)
       VALUES('j',NULL,'test-machine','running','batch 2 of 3','background:999999:x',0,'2026','2026')`).run();
     expect(listJobs(reader())[0]!.doing).toBe("interrupted; resumes from its last batch when the background process starts again");
+  });
+});
+
+describe("seeding a queued job", () => {
+  const setting = (key: string) => writer.db.prepare("SELECT value FROM settings WHERE scope='seed' AND key=?").get(key) as { value: string } | undefined;
+  const seedRow = (db: import("node:sqlite").DatabaseSync, jobId: string, createdAt: string) =>
+    db.prepare("INSERT INTO settings(scope,key,value) VALUES('seed',?,?)").run(jobId, createdAt);
+
+  it("writes the seed in the insert transaction with the new job's id and time", () => {
+    const projectId = project("seeded");
+    const { job: queued, existing } = enqueueJob(writer, { kind: "test-batches", projectId, seed: seedRow });
+    expect(existing).toBe(false);
+    expect(setting(queued.id)?.value).toBe(queued.created_at);
+  });
+
+  it("rolls the job back with a seed that throws, and skips the seed for a job already open", () => {
+    const projectId = project("refused");
+    expect(() => enqueueJob(writer, { kind: "test-batches", projectId, seed: (db, jobId, createdAt) => {
+      seedRow(db, jobId, createdAt);
+      throw new Error("approval expired");
+    } })).toThrow("approval expired");
+    expect(writer.db.prepare("SELECT count(*) AS n FROM jobs WHERE project_id=?").get(projectId)).toEqual({ n: 0 });
+    expect(writer.db.prepare("SELECT count(*) AS n FROM settings WHERE scope='seed'").get()).toEqual({ n: 0 });
+
+    const first = enqueueJob(writer, { kind: "test-batches", projectId });
+    const seed = vi.fn(seedRow);
+    const again = enqueueJob(writer, { kind: "test-batches", projectId, seed });
+    expect(again).toMatchObject({ existing: true, job: { id: first.job.id } });
+    expect(seed).not.toHaveBeenCalled();
+  });
+
+  it("queueJob passes the seed through and leaves the pending marker only for a queued job", async () => {
+    const { queueJob } = await import("../background.js");
+    const { existsSync, rmSync: remove } = await import("node:fs");
+    const marker = join(writer.location.home, "jobs-pending");
+    remove(marker, { force: true });
+    const projectId = project("queued");
+    expect(() => queueJob(writer, { kind: "test-batches", projectId, seed: () => { throw new Error("stale quote"); } })).toThrow("stale quote");
+    expect(existsSync(marker)).toBe(false);
+    const { job: queued } = queueJob(writer, { kind: "test-batches", projectId, seed: seedRow });
+    expect(setting(queued.id)?.value).toBe(queued.created_at);
+    expect(existsSync(marker)).toBe(true);
+  });
+});
+
+describe("queueing deep analysis", () => {
+  it("clears a skipped offer in the same transaction as the job, and keeps it when the caller's seed refuses", async () => {
+    const { queueLearning, dismissLearning, learningDismissed } = await import("../../learn-deeper/queue.js");
+    const projectId = project("learning");
+    const plan = { checkout: join(home, "learning"), agent: "codex", estimate: 10 } as never;
+    dismissLearning(writer, projectId, "2026-12-01T00:00:00Z");
+    expect(() => queueLearning(writer, projectId, plan, () => { throw new Error("stale quote"); })).toThrow("stale quote");
+    expect(learningDismissed(writer, projectId)).toBe(true);
+    expect(writer.db.prepare("SELECT count(*) AS n FROM jobs WHERE project_id=?").get(projectId)).toEqual({ n: 0 });
+    const seen: string[] = [];
+    const { job: queued } = queueLearning(writer, projectId, plan, (_db, jobId) => { seen.push(jobId); });
+    expect(seen).toEqual([queued.id]);
+    expect(learningDismissed(writer, projectId)).toBe(false);
   });
 });

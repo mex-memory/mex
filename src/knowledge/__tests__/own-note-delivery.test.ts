@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,7 +9,7 @@ import { setCheckoutEnabled } from "../../controls/index.js";
 import { buildIndex } from "../../file-index/build.js";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import { AGENT_VARIABLES } from "../../repo-start/caller.js";
-import { forget } from "../mutations.js";
+import { edit, forget } from "../mutations.js";
 import { parseEntry, serializeEntry } from "../entry.js";
 import { note } from "../store.js";
 
@@ -47,6 +48,59 @@ it("stores the release procedure verbatim with checks for both named scripts", (
     { file: "package.json", pointer: "/scripts/release:prepare" },
     { file: "package.json", pointer: "/scripts/release:publish" },
   ]);
+});
+
+it("records a new personal scope and replaces it with the corrected claim's evidence", () => {
+  const saved = note({ text: "Use the stable endpoint handlers.", scope: ["api/**"] }, options).entry;
+  expect(saved.mex.checks).toMatchObject([{ kind: "scope", role: "supporting", target: { glob: "api/**" }, saw: { count: 1 } }]);
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { verify: "vitest" } }));
+  const id = saved.mex.id;
+  const changed = edit(id, { text: "This keeps failures reproducible.", oneLine: "Run `npm run verify`.", scope: ["**"] }, options).entry;
+  expect(changed.mex.checks).toMatchObject([{ kind: "key", role: "supporting", target: { file: "package.json", pointer: "/scripts/verify" } }]);
+  const cleared = edit(id, { text: "Prefer deterministic inputs." }, options).entry;
+  expect(cleared.mex.checks).toEqual([]);
+  const scoped = edit(id, { text: "Prefer deterministic inputs.", scope: ["api/endpoint.ts"] }, options).entry;
+  expect(scoped.mex.checks).toMatchObject([{ kind: "scope", target: { glob: "api/endpoint.ts" } }]);
+  expect(parseEntry(readFileSync(join(home, "projects", writer.checkout(root)!.project_id, "notes", id + ".md"), "utf8"))).toEqual(scoped);
+});
+
+it("never verifies an edited value against the old wording of the other field", async () => {
+  writeFileSync(join(root, "api", "port.ts"), "export const PORT = 3000;\n");
+  await buildIndex({ root, projectId: writer.checkout(root)!.project_id, recordDirectory: writer.location.directory, workers: 0 });
+  const old = "Use PORT 3000 in api/port.ts.", next = "Use PORT 4000 in api/port.ts.";
+  const saved = note({ text: old }, options).entry;
+  expect(saved.mex.checks).toMatchObject([{ kind: "value", role: "complete", saw: { value: 3000 } }]);
+  for (const [oneLine, text] of [[next, old], [old, next]]) {
+    const changed = edit(saved.mex.id, { oneLine, text }, options).entry;
+    expect(changed.mex.checks).toMatchObject([{ kind: "symbol", role: "supporting", target: { file: "api/port.ts", symbol: "PORT" } }]);
+  }
+});
+
+it.each([true, false])("keeps a proposal's evidence only if its claim is unchanged (rewrite %s)", rewrite => {
+  const id = "mx_deep" + "a".repeat(32), project = writer.checkout(root)!.project_id;
+  const directory = join(home, "projects", project, "notes");
+  mkdirSync(directory, { recursive: true });
+  const original = "Run npm run obsolete before merging.";
+  const raw = serializeEntry({ text: original, mex: {
+    id, kind: "rule", status: "proposed", scope: ["**"], one_line: original, created: "2026-12-18", evidence: "review",
+    source: { type: "review", producer: "learn-deeper", ref: "https://github.com/acme/api/pull/32", quote: original },
+    checks: [{ kind: "source", role: "supporting", target: { file: "old.ts" }, saw: { hash: "sha256:" + "a".repeat(64) }, files: {} }],
+  } });
+  writeFileSync(join(directory, id + ".md"), raw);
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { obsolete: "vitest" } }));
+  const revision = createHash("sha256").update(raw).digest("hex");
+  const input = rewrite ? { text: "Use the public handlers.", scope: ["api/**"] } : { text: original };
+  const saved = edit(id, input, options, new Date(), revision, { approveProposal: true }).entry;
+  expect(saved.mex.status).toBe("active");
+  if (rewrite) {
+    expect(saved.mex.source).toMatchObject({ type: "person", quote: input.text });
+    expect(saved.mex.source.producer).toBeUndefined();
+    expect(saved.mex.checks).toMatchObject([{ kind: "scope", role: "supporting", target: { glob: "api/**" } }]);
+  } else {
+    expect(saved.mex.source.producer).toBe("learn-deeper");
+    expect(saved.mex.checks).toEqual(parseEntry(raw).mex.checks);
+  }
+  expect(parseEntry(readFileSync(join(directory, id + ".md"), "utf8"))).toEqual(saved);
 });
 
 let session = 0;

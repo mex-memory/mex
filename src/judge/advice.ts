@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
+import { utcDateTime } from "../offset-datetime.js";
 import { openHooksReadOnly, openRecord, openRecordReadOnly, type RecordWriter, type RecordReader } from "../record/index.js";
 import { shortHash } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
@@ -20,7 +21,7 @@ const Effect = z.object({ version: z.literal(1), key: z.string().regex(/^[a-f0-9
 const Context = z.object({ version: z.literal(1), branch: z.string().max(512), head: z.string().max(64), entry_hash: z.string(), verdict: z.string(), inputs_hash: z.string() });
 const Advisory = z.object({ version: z.literal(1), id: z.string().regex(/^advice\.[a-f0-9]{24}$/u), checkout: z.string(), branch: z.string(), entry: z.string(), entry_hash: z.string(),
   head: z.string().nullable(),
-  title: z.string().max(1024), text: z.string().max(2048), origin: Origin, label: z.enum(["checked by checks", "checked by model", "person-confirmed"]), at: z.string().datetime(),
+  title: z.string().max(1024), text: z.string().max(2048), origin: Origin, label: z.enum(["checked by checks", "checked by model", "person-confirmed"]), at: utcDateTime,
   receipts: z.array(z.object({ id: z.string().max(128), session: z.string().max(512), agent: z.string().max(128), epoch: z.number().int(), before_change: z.boolean(),
     effects: z.array(Effect).max(64), partial: z.boolean() })).max(128), partial: z.boolean() });
 export type AdviceAdvisory = z.infer<typeof Advisory>;

@@ -14,7 +14,7 @@ import { parseEdits } from "../../learn-deeper/would-fire.js";
 import { parseVerify, VERIFY_TIMEOUT_MS } from "../../learn-deeper/verify.js";
 import { learnedQuestionsKey, learnedRefusalKey, learnedReviewedKey, learnedWaitingKey } from "../../knowledge/mutations.js";
 import { ZERO } from "../../record/usage.js";
-import { reviewLearned } from "../review-list.js";
+import { listLearnedRules, reviewLearned } from "../review-list.js";
 import { settleLearned } from "../rule-questions.js";
 
 let suite: string, binary: string, base: string, root: string, home: string, project: string, writer: RecordWriter;
@@ -28,13 +28,13 @@ beforeAll(async () => {
 }, 300_000);
 afterAll(() => rmSync(suite, { recursive: true, force: true }));
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(suite, "case-"))); root = join(base, "repo"); home = join(base, "home");
+  base = realpathSync(mkdtempSync(join(suite, "case-"))); root = join(base, "repo"); home = join(base, ".mex");
   mkdirSync(join(root, "src"), { recursive: true });
   git("init", "-q", "-b", "main"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
   writeFileSync(join(root, "package.json"), '{"scripts":{"test":"vitest"}}\n');
   writeFileSync(join(root, "src", "api.ts"), "export const ok = 1;\n");
   git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
-  vi.stubEnv("MEX_HOOK_BINARY", binary); vi.stubEnv("MEX_HOME", home);
+  vi.stubEnv("MEX_HOOK_BINARY", binary); vi.stubEnv("MEX_HOME", base);
   writer = openRecord(options()); project = writer.checkout(root)!.project_id;
 });
 afterEach(() => { vi.unstubAllEnvs(); writer.close(); rmSync(base, { recursive: true, force: true }); });
@@ -81,7 +81,7 @@ it("lists learned rules, shows what would have stopped the person's own commits,
   expect(text).toContain("Scoped trials");
   expect(text).toContain("1. [ ] Log through apiLogger");
   expect(text).toContain("2. [ ] Read config");
-  expect(text).toMatch(/Would have stopped an edit at [0-9a-f]{7} src\/api\.ts:2/u);
+  expect(text.replace(/\s+/gu, " ")).toMatch(/Would have stopped an edit at [0-9a-f]{7} src\/api\.ts:2\. On trial\./u);
   expect(text).toContain(a.entryId);
   expect(text).toContain("mex rules --learned");
   expect(writer.setting(project, learnedTrialKey(a.entryId))).toBe("permanent");
@@ -92,6 +92,29 @@ it("lists learned rules, shows what would have stopped the person's own commits,
   expect(await settleLearned({ root, projectId: project, write: line => after.push(line), mode: { color: false, ascii: true } as never, interactive: true, env: process.env, home, keys: async () => "enter" })).toBeUndefined();
   expect(after).toEqual([]);
   expect(await reviewLearned({ root, projectId: project, write: () => {}, mode: { color: false, ascii: true } as never, interactive: true, env: process.env, home, keys: async () => "q" })).toBeUndefined();
+});
+
+it("includes matching live trials in setup replay data with no open questions", async () => {
+  const [hit, miss] = await propose([
+    { ...learned("replay-hit", "Use the request logger.", "console.log(", "active"), label: LEARNED_TRIAL_LABEL + "Fixture" },
+    { ...learned("replay-miss", "Use the pooled client.", "new Client(", "active"), label: LEARNED_TRIAL_LABEL + "Fixture" },
+  ], options());
+  if (hit?.status !== "accepted" || miss?.status !== "accepted") throw new Error(JSON.stringify([hit, miss]));
+  writeFileSync(join(root, "src", "api.ts"), "console.log('request');\n");
+  git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "log request");
+  await finishedRun([hit, miss].map(({ entryId }) => ({ id: entryId, status: "active", claim: "" })));
+  const lines: string[] = [];
+  const result = await settleLearned({ root, projectId: project, write: line => lines.push(line),
+    mode: { plain: true, color: false, ascii: true, width: 110 }, interactive: true, env: process.env, home,
+    keys: async () => { throw new Error("Matching live trials should not ask a question"); } });
+  expect(result?.replay).toEqual([{ entryId: hit.entryId, commit: git("rev-parse", "HEAD"),
+    path: "src/api.ts", kind: "stop", line: 1, trial: true, hypothetical: true }]);
+  expect(lines.join(" ")).toContain("On trial.");
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  try {
+    await listLearnedRules(root, true);
+    expect(JSON.parse(log.mock.lastCall![0]).replay).toEqual(result?.replay);
+  } finally { log.mockRestore(); }
 });
 
 it("leaves unticked rules waiting, and asks nothing without a terminal", async () => {
@@ -139,6 +162,26 @@ it("drops only unticked trials when the bulk choice is saved", async () => {
   expect(parseEntry(readFileSync(notePath(dropped.entryId), "utf8")).mex.status).toBe("retired");
   expect(writer.setting(project, learnedRefusalKey(dropped.entryId))).toBeTruthy();
   expect(parseEntry(readFileSync(notePath(waiting.entryId), "utf8")).mex.status).toBe("proposed");
+});
+
+it("keeps a repo-wide process rule in the repo-wide group", async () => {
+  const handIn = { type: "hand-in" as const, match: "structural" as const, pattern: "hand-in" };
+  const trial = (key: string, claim: string, scope: string[]) => ({
+    ...learned(key, claim, "commit", "active"), label: LEARNED_TRIAL_LABEL + "Fixture",
+    anchors: { scope, when: [handIn] },
+  });
+  const [wide, file] = await propose([
+    trial("wide-hand-in", "Commit messages start with a conventional prefix.", ["**"]),
+    trial("file-hand-in", "Update the changelog fragment in src/api.ts.", ["src/api.ts"]),
+  ], options());
+  if (wide?.status !== "accepted" || file?.status !== "accepted") throw new Error(JSON.stringify([wide, file]));
+  await finishedRun([wide, file].map(result => ({ id: result.entryId, claim: "", status: "active" as const })));
+  const lines: string[] = [];
+  expect(await reviewLearned({ root, projectId: project, write: line => lines.push(line),
+    mode: { plain: true, color: false, ascii: true, width: 80 }, interactive: true, env: process.env, home,
+    keys: async () => "q" })).toBeUndefined();
+  expect(lines).toContain("Repo-wide trials");
+  expect(lines).toContain("Scoped trials");
 });
 
 it("lists a review row from a weekly run that failed", async () => {
@@ -233,6 +276,8 @@ it("renders the entry rationale, short fix and source safely at 80 columns", asy
   const entry = parseEntry(raw);
   entry.text = "Use the checked decoder. It handles caf\u00e9 records and \x1b[31mrecovers\x1b[0m safely. " + "More context. ".repeat(8);
   entry.mex.fix = { snippet: "return checkedDecode(record);", path: "src/api.ts", commit: git("rev-parse", "HEAD"), lines: "1-1" };
+  entry.mex.practice = { verdict: "followed", form: "pr-title", check: { form: "pr-title", pattern: "." },
+    n: 10, follows: 9, newest: 10, prs: [10, 9, 8, 7, 6, 5, 4, 3, 2, 1], until: "2026-05-01T00:00:00.000Z" };
   writeFileSync(notePath(result.entryId), serializeEntry(entry));
   await finishedRun([{ id: result.entryId, claim: "Old receipt claim", status: "proposed" }]);
   const lines: string[] = [];
@@ -240,6 +285,7 @@ it("renders the entry rationale, short fix and source safely at 80 columns", asy
     interactive: true, env: process.env, home, keys: async () => "q" });
   expect(lines).toContain("1. [ ] Use the checked decoder.");
   expect(lines.join(" ")).toContain("Why: It handles cafe records and recovers safely.");
+  expect(lines.join(" ")).toContain("Followed in 9 of the team's last 10 matching pull requests.");
   expect(lines).toContain("   Fix: return checkedDecode(record);");
   expect(lines.join(" ")).toContain("Source: PR #1 - https://github.com/acme/app/pull/1");
   expect(lines.every(line => line.length <= 80 && /^[ -~]*$/u.test(line))).toBe(true);

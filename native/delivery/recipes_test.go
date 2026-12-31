@@ -46,6 +46,35 @@ func TestMomentRecipeAtTheFirstEditInItsArea(t *testing.T) {
 	if out := f.send(f.event(contract.PostToolBatch, editDone(f, "internal/fourslash/tests/b_test.go", "y"))); strings.Contains(out, "updatefailing") {
 		t.Fatalf("sent twice: %q", out)
 	}
+	if got := f.rows("entry_id='mx_fourgen' AND action='given'"); len(got) != 1 || got[0] != "mx_fourgen:given:edit:one-line" {
+		t.Errorf("wrong receipt for the one-line recipe: %v", got)
+	}
+	mustBeEmpty(t, f.start("resume"))
+}
+
+func TestFileScopedProcedureFollowsOnlyTheObservedEdit(t *testing.T) {
+	for _, agent := range []string{"codex", "claude-code"} {
+		t.Run(agent, func(t *testing.T) {
+			f := newFixture(t)
+			f.agent = agent
+			line := "After changes to src/parse.ts, run vitest test/parse.test.ts."
+			f.entry(spec{id: "mx_fix11111111111111111111111111111111", kind: "procedure", level: "personal",
+				scope: "src/parse.ts", source: "observed", producer: "fail-pass", evidence: "observed",
+				ref: "capture journal", label: "found by Codex", oneLine: line, text: line + " This caught an invalid parse."})
+			start := f.start("startup")
+			kind := contract.PostTool
+			if agent == "claude-code" {
+				kind = contract.PostToolBatch
+			}
+			other := f.send(f.event(kind, editDone(f, "src/format.ts", "y")))
+			if strings.Contains(start+other, "test/parse.test.ts") {
+				t.Fatal("file-specific check sent before its file was edited")
+			}
+			target := f.send(f.event(kind, editDone(f, "src/parse.ts", "z")))
+			mustHave(t, target, line)
+			mustBeEmpty(t, f.start("resume"))
+		})
+	}
 }
 
 func TestMomentRecipeStaysOutsideItsArea(t *testing.T) {

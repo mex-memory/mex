@@ -35,3 +35,14 @@ it("follows a same-host rename and reports a redirect it cannot follow as a move
   const down = vi.fn(async () => { throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } }); });
   await expect(githubRepository(client(down))).rejects.toThrow(/could not be reached/u);
 });
+
+it("keeps a fork as the repository instead of its ultimate source", async () => {
+  const request = vi.fn(async () => Response.json({
+    full_name: "example/fork", private: true, fork: true,
+    parent: { full_name: "example/parent" }, source: { full_name: "root/upstream", private: false },
+  }));
+  const fork = new ForgeClient({ host: "github.com", slug: "example/fork" }, "fixture-token", request, 0);
+  await expect(githubRepository(fork)).resolves.toEqual({
+    source: { host: "github.com", slug: "example/fork" }, visibility: "private",
+  });
+});

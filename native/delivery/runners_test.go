@@ -35,6 +35,14 @@ func TestCommandCoverProbes(t *testing.T) {
 	if commandCoversTests("ctest -N", newScriptCover(t.TempDir())) || testCommand("ctest -N") {
 		t.Fatal("ctest -N counted as tests")
 	}
+	for _, command := range []string{"go test -list .", "go test -run=X -list=Y ./...", "go test --list .", "cargo test --no-run", "dotnet test --list-tests", "pytest --collect-only"} {
+		if commandCoversTests(command, newScriptCover(t.TempDir())) || testCommand(command) {
+			t.Errorf("%s counted as test execution", command)
+		}
+	}
+	if !testCommand("go test ./list") {
+		t.Error("a package named list counted as listing tests")
+	}
 	echo := coverRepo(t, map[string]string{"scripts/lint.mjs": "console.log('--test')\nconsole.log('npm test')\n"})
 	if commandCoversTests("echo \"npm test --test\"", echo) || commandCoversTests("node scripts/lint.mjs", echo) {
 		t.Fatal("an echo of --test counted as tests")

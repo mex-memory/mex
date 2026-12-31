@@ -1,6 +1,5 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { parseJsonc } from "../../jsonc.js";
 import type { DriftIssue } from "../../types.js";
 import {
   ANCHOR_FILES,
@@ -18,15 +17,16 @@ import {
  * and nothing else in `mex check` notices, because every other checker
  * validates the scaffold's contents rather than its reachability.
  *
- * Setup now writes the pointer itself, but this check is the durable half: it
+ * The 0.8 scaffold still needs that pointer. This check is the durable half: it
  * keeps working when the anchor is deleted later, restored from a template, or
- * replaced by a teammate who never ran setup.
+ * replaced by a teammate. Repair is a manual edit of the anchor, or `mex upgrade`
+ * to import the 0.8 scaffold.
  *
  * See https://github.com/mex-memory/mex/issues/106
  */
 
 const FIX_HINT =
-  "Add a line naming `.mex/ROUTER.md` to it, or rerun `mex setup` to have one appended.";
+  "Add a line naming `.mex/ROUTER.md` to it, or run `mex upgrade` to import the 0.8 scaffold.";
 
 /**
  * Whether the scaffold records an explicit decision to install no tool config.
@@ -58,8 +58,7 @@ function anchorPointsAtScaffold(projectRoot: string, path: string, format: strin
     return false;
   }
   if (format === "json") {
-    // OpenCode reads its config as JSONC; only setup, which re-serializes it, needs strict JSON.
-    const instructions = opencodeInstructions(content, parseJsonc);
+    const instructions = opencodeInstructions(content);
     if (instructions === null) return false;
     return instructions.some((entry) => entry.startsWith(".mex/") || referencesScaffold(entry));
   }
@@ -95,7 +94,8 @@ export function checkAnchorLink(projectRoot: string, scaffoldRoot: string): Drif
         line: null,
         message:
           "The scaffold is populated but no AI tool config exists to load it, so no agent will read it. "
-          + `Run \`mex setup\` to create one (${ANCHOR_FILES.map((a) => a.path).join(", ")}).`,
+          + `Add a line naming \`.mex/ROUTER.md\` to one of ${ANCHOR_FILES.map((a) => a.path).join(", ")}, `
+          + "or run `mex upgrade` to import the 0.8 scaffold.",
       },
     ];
   }

@@ -28,6 +28,7 @@ export interface ModelProcessOptions {
   totalTimeoutMs?: number;
   maxLineBytes?: number;
   requestedModel?: string;
+  requireEffort?: boolean;
   automatic?: AutomaticModelBatch;
   consented?: ConsentedModelBatch;
   executionDirectory?: string;
@@ -53,7 +54,7 @@ export async function runModelProcess(
   try {
     // In Claude argv, the optional prompt can occupy index 1.
     const effortIndex = tool === "claude" ? invocation.args.indexOf(CLAUDE_EFFORT_FLAG, 2) : -1;
-    if (effortIndex < 0) return await runOwnedProcess(tool, invocation, cwd, options, admission);
+    if (effortIndex < 0 || options.requireEffort) return await runOwnedProcess(tool, invocation, cwd, options, admission);
     if (!claudeEffortUnsupported) {
       const started = performance.now();
       try { return await runOwnedProcess(tool, invocation, cwd, options, admission, true); }

@@ -7,7 +7,6 @@ import { AI_TOOLS } from "../types.js";
 import { runDriftCheck } from "../drift/index.js";
 import { isCliAvailable } from "../cli-tools.js";
 import { buildSyncBrief, buildCombinedBrief, flaggedWikiEntities, type FlaggedEntity } from "./brief-builder.js";
-import { rebuildWikiIndexAfterSync } from "./wiki-index.js";
 import { findScaffoldFiles } from "../drift/index.js";
 import { captureGroundingBaselines, groundingReviewNodeIds, loadGroundingRuntime, persistMovedGroundings, previewGroundingBaseline, type MovedByNeighborsNotice } from "../graph/runtime.js";
 import { wikiGroundingDocumentReader } from "../wiki/grounding/document-reader.js";
@@ -17,12 +16,6 @@ import { buildAgentCommand } from "../agent-command.js";
 import { createAgentPromptSession } from "../agent-prompt.js";
 
 const INTERACTIVE_AI_TIMEOUT_MS = 15 * 60_000;
-
-export interface RunToolInteractiveOptions {
-  /** Sync keeps its bounded default; setup passes null for a user-driven session. */
-  timeoutMs?: number | null;
-  usagePurpose?: string;
-}
 
 function askUser(question: string): Promise<string> {
   const rl = createInterface({ input: process.stdin, output: process.stdout });
@@ -38,13 +31,12 @@ export function runToolInteractive(
   tool: AiTool,
   brief: string,
   cwd: string,
-  options: RunToolInteractiveOptions = {},
 ): boolean {
   if (AI_TOOLS[tool].cli === null) return false;
   // Long sync briefs exceed Windows .cmd limits even when correctly escaped.
   // Reuse setup's private file transport; keep small existing invocations intact.
   const session = Buffer.byteLength(brief, "utf8") > 1_024 ? createAgentPromptSession(brief, cwd) : null;
-  const invocation = buildAgentCommand(tool, session?.instruction ?? brief, "interactive")!;
+  const invocation = buildAgentCommand(tool, session?.instruction ?? brief)!;
   // cross-spawn resolves Windows `.cmd`/`.bat` wrappers (npm installs `claude`
   // as `claude.cmd`) and escapes args correctly — plain spawnSync throws ENOENT
   // on Windows, and `shell: true` mangles the multi-line prompt (issue #85).
@@ -52,15 +44,13 @@ export function runToolInteractive(
     const result = crossSpawn.sync(invocation.command, invocation.args, {
       cwd,
       stdio: "inherit",
-      ...(options.timeoutMs === null
-        ? {}
-        : { timeout: options.timeoutMs ?? INTERACTIVE_AI_TIMEOUT_MS }),
+      timeout: INTERACTIVE_AI_TIMEOUT_MS,
     });
     // A spawn failure (ENOENT, etc.) must not be mistaken for success.
     if (result.error) return false;
     return result.status === 0;
   } finally {
-    recordInteractiveLaunch({ agent: tool, purpose: options.usagePurpose ?? "sync.interactive", projectPath: cwd });
+    recordInteractiveLaunch({ agent: tool, purpose: "sync.interactive", projectPath: cwd });
     session?.cleanup();
   }
 }
@@ -116,8 +106,6 @@ interface SyncDependencies {
   ask?: (question: string) => Promise<string>;
   runAgent?: typeof runToolInteractive;
   reviewGrounding?: boolean;
-  /** Rebuilds the Wiki index after a session that reviewed Wiki entities. */
-  rebuildWikiIndex?: (config: MexConfig) => Promise<{ entityCount: number }>;
 }
 
 /** Findings `sync` reports but never hands to an AI session. */
@@ -127,6 +115,11 @@ const SYNC_NOTICE_CODES: ReadonlySet<DriftIssue["code"]> = new Set([
   "GROUNDING_MOVED",
   "GROUNDING_NEARBY_DRIFT",
 ]);
+
+/** Protected mixed-shape findings stay visible and never become an agent repair. */
+function isProtectedMixedShape(issue: DriftIssue): boolean {
+  return issue.code === "GROUNDING_MIXED_SHAPE" && issue.entity !== undefined;
+}
 
 /** Run targeted sync: detect → brief → AI → verify → ask → loop */
 export async function runSync(
@@ -155,7 +148,7 @@ export async function runSync(
       if (repairRuntime) {
         const notices: MovedByNeighborsNotice[] = [];
         try {
-          persistMovedGroundings(config, scaffoldFiles, repairRuntime, notices);
+          persistMovedGroundings(config, scaffoldFiles, repairRuntime, notices, wikiGroundingDocumentReader);
         } catch {
           // Drift check owns the user-facing degradation warning; sync continues.
         } finally {
@@ -174,11 +167,24 @@ export async function runSync(
     // A body that changed only in comments (#236) needs a review of the new
     // body, not an AI session over prose that still describes the code.
     const commentOnly = report.issues.filter((i) => i.code === "GROUNDING_COMMENT_DRIFT");
+    // persistMovedGroundings rewrites ordinary moves. Wiki entity metadata is
+    // left as written, so a remaining GROUNDING_MOVED is still outstanding.
+    const outstandingMoves = report.issues.filter((i) => i.code === "GROUNDING_MOVED");
+    reportOutstandingMoves(outstandingMoves);
+    const mixedShapeReviews = report.issues.filter(isProtectedMixedShape);
+    reportProtectedMixedShape(mixedShapeReviews);
     // A move and a change away from the fact are notices too: the link's
     // verdict is not `changed`, so nothing in the prose is in question.
     const issues = report.issues.filter((i) => !SYNC_NOTICE_CODES.has(i.code));
 
     if (issues.length === 0) {
+      if (outstandingMoves.length > 0) {
+        console.log(chalk.yellow("Grounding moves remain. Wiki entity metadata was left unchanged."));
+        if (commentOnly.length > 0) {
+          await offerCommentOnlyReview(config, commentOnly, opts.dryRun === true, dependencies, ask);
+        }
+        return;
+      }
       if (commentOnly.length === 0) {
         console.log(chalk.green("✓ No drift detected. Everything is in sync."));
       } else {
@@ -215,7 +221,16 @@ export async function runSync(
       return;
     }
 
-    const targets = groupIntoTargets(relevantIssues);
+    const grouped = groupIntoTargets(relevantIssues);
+    // A file whose only remaining finding is a protected mixed-shape split is
+    // a person review. Do not launch or retry an agent to consolidate it.
+    const targets = grouped.filter((target) =>
+      target.issues.some((issue) => !isProtectedMixedShape(issue)));
+
+    if (targets.length === 0) {
+      console.log(chalk.yellow("Split grounding stores remain. Review them by file and entity id. Wiki entity metadata was left unchanged."));
+      return;
+    }
 
     console.log(
       chalk.bold(`\n${targets.length} file(s) need attention:\n`)
@@ -319,24 +334,10 @@ export async function runSync(
       }
     }
 
-    // The session may have re-recorded or rewritten Wiki entities. Rebuild the
-    // index so `wiki query`, `wiki for-code` and the Hub show it; a rebuild that
-    // fails stops sync loudly rather than leave the index silently behind.
     const reviewed = flaggedWikiEntities(targets);
-    if (ok && reviewed.length > 0) {
-      try {
-        const rebuilt = await (dependencies.rebuildWikiIndex ?? rebuildWikiIndexAfterSync)(config);
-        console.log(chalk.dim(`Rebuilt the Wiki index (${rebuilt.entityCount} entities).`));
-      } catch (error) {
-        console.error(chalk.red(`✗ Wiki index rebuild failed: ${error instanceof Error ? error.message : String(error)}`));
-        process.exitCode = 1;
-        return;
-      }
-    }
-
     // Step 4: Verify
     const postReport = await runDriftCheck(config);
-    reportStillFlagged(reviewed, postReport.issues);
+    reportStillFlagged(reviewed, postReport.issues, ok);
     const scoreDelta = postReport.score - report.score;
     const deltaStr =
       scoreDelta > 0
@@ -359,13 +360,24 @@ export async function runSync(
       (i) => i.severity === "warning"
     ).length;
 
+    const remainingMoves = postReport.issues.filter((i) => i.code === "GROUNDING_MOVED");
+    if (remainingMoves.length > 0) reportOutstandingMoves(remainingMoves);
+    const remainingMixedShape = postReport.issues.filter(isProtectedMixedShape);
+    if (remainingMixedShape.length > 0) reportProtectedMixedShape(remainingMixedShape);
+
     if (remainingErrors === 0 && !opts.includeWarnings) {
-      if (remainingWarnings > 0) {
+      if (remainingMoves.length > 0) {
+        console.log(chalk.yellow("Grounding moves remain. Wiki entity metadata was left unchanged."));
+      } else if (remainingMixedShape.length > 0) {
+        console.log(chalk.yellow("Split grounding stores remain. Review them by file and entity id. Wiki entity metadata was left unchanged."));
+      } else if (remainingWarnings > 0) {
         console.log(
           chalk.dim(
             `${remainingWarnings} warning(s) remain (use --warnings to include them).`
           )
         );
+      } else if (!ok || reviewed.length > 0) {
+        console.log(chalk.yellow("Drift check found no remaining issues. That is not semantic approval of the reviewed claims."));
       } else {
         console.log(chalk.green("✓ All issues resolved."));
       }
@@ -373,7 +385,21 @@ export async function runSync(
     }
 
     if (postReport.score === 100) {
-      console.log(chalk.green("✓ Perfect score. All issues resolved."));
+      if (remainingMoves.length > 0) {
+        console.log(chalk.yellow("Grounding moves remain. Wiki entity metadata was left unchanged."));
+      } else if (remainingMixedShape.length > 0) {
+        console.log(chalk.yellow("Split grounding stores remain. Review them by file and entity id. Wiki entity metadata was left unchanged."));
+      } else if (!ok || reviewed.length > 0) {
+        console.log(chalk.yellow("Drift check found no remaining issues. That is not semantic approval of the reviewed claims."));
+      } else {
+        console.log(chalk.green("✓ Perfect score. All issues resolved."));
+      }
+      return;
+    }
+
+    // Wiki entity GONE/warnings stay on human review. Do not start another
+    // agent cycle for those leftovers, including after a failed session.
+    if (actionableSyncIssues(postReport.issues, opts.includeWarnings === true).length === 0) {
       return;
     }
 
@@ -394,22 +420,61 @@ export async function runSync(
 }
 
 /**
- * Name every reviewed Wiki entity that `check` still flags: the agent was
- * unsure, or the link is missing or ambiguous and could not be re-recorded.
- * Said plainly, so nothing reads as reviewed that was not.
+ * Name every reviewed Wiki entity after the agent session. A vanished flag,
+ * a failed or successful agent, an unavailable graph, or missing metadata is
+ * not semantic clearance.
  */
-function reportStillFlagged(reviewed: readonly FlaggedEntity[], issues: readonly DriftIssue[]): void {
+function reportStillFlagged(reviewed: readonly FlaggedEntity[], issues: readonly DriftIssue[], agentOk: boolean): void {
   if (reviewed.length === 0) return;
+  if (!agentOk) {
+    console.log(chalk.yellow("Wiki entity review did not complete because the agent session failed. A failed session is not semantic approval."));
+  }
   const still = new Map<string, string[]>();
   for (const issue of issues) {
     if (issue.entity === undefined || SYNC_NOTICE_CODES.has(issue.code) || !issue.code.startsWith("GROUNDING_")) continue;
-    still.set(issue.entity.id, [...(still.get(issue.entity.id) ?? []), issue.verdict ?? issue.code]);
+    const key = `${issue.file}\0${issue.entity.id}`;
+    still.set(key, [...(still.get(key) ?? []), issue.verdict ?? issue.code]);
   }
-  const left = reviewed.filter((entity) => still.has(entity.id));
-  console.log(chalk.dim(`Wiki entities reviewed: ${reviewed.length - left.length} cleared, ${left.length} still flagged.`));
-  for (const entity of left) {
-    console.log(chalk.yellow(`  still flagged, not cleared: ${entity.id} "${entity.title}" — ${still.get(entity.id)!.join(", ")}`));
+  console.log(chalk.dim("Wiki entity review requires a person. Agent success, a vanished flag, an unavailable graph, or missing metadata is not semantic approval."));
+  for (const entity of reviewed) {
+    const verdicts = still.get(`${entity.file}\0${entity.id}`);
+    if (verdicts) {
+      console.log(chalk.yellow(`  still flagged, not cleared: ${entity.file} ${entity.id} "${entity.title}" — ${verdicts.join(", ")}`));
+    } else {
+      console.log(chalk.yellow(`  not confirmed, still needs manual review: ${entity.file} ${entity.id} "${entity.title}"`));
+    }
   }
+}
+
+function isWikiEntityReviewIssue(issue: DriftIssue): boolean {
+  return issue.entity !== undefined && issue.code.startsWith("GROUNDING_");
+}
+
+/** Print a move that sync did not rewrite, with file and entity id when known. */
+function reportOutstandingMoves(issues: readonly DriftIssue[]): void {
+  for (const issue of issues) {
+    const entity = issue.entity === undefined ? "" : ` ${issue.entity.id}`;
+    console.log(chalk.blue(`ℹ GROUNDING_MOVED ${issue.file}${entity}: ${issue.message}`));
+  }
+}
+
+/** Print a protected mixed-shape split that sync will not consolidate. */
+function reportProtectedMixedShape(issues: readonly DriftIssue[]): void {
+  for (const issue of issues) {
+    const entity = issue.entity === undefined ? "" : ` ${issue.entity.id}`;
+    console.log(chalk.blue(`ℹ GROUNDING_MIXED_SHAPE ${issue.file}${entity}: ${issue.message}`));
+  }
+}
+
+/** Ordinary repairs `sync` may still hand to an agent after a review session. */
+function actionableSyncIssues(issues: readonly DriftIssue[], includeWarnings: boolean): DriftIssue[] {
+  const relevant = issues.filter((issue) =>
+    !SYNC_NOTICE_CODES.has(issue.code) && !isWikiEntityReviewIssue(issue) && !isProtectedMixedShape(issue));
+  if (includeWarnings) return relevant;
+  return relevant.filter((issue) => {
+    if (issue.code.startsWith("GROUNDING_")) return true;
+    return relevant.some((other) => other.file === issue.file && other.severity === "error");
+  });
 }
 
 /**

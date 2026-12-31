@@ -13,7 +13,8 @@ const scripted = vi.hoisted(() => ({
   stderr: "",
 }));
 
-vi.mock("node:child_process", () => ({
+vi.mock("node:child_process", async importOriginal => ({
+  ...await importOriginal<typeof import("node:child_process")>(),
   execFileSync: (_file: string, args: string[], options: { timeout?: number }) => {
     calls.push(options.timeout ?? 0);
     argLines.push(args);

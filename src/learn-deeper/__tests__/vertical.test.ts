@@ -23,6 +23,7 @@ import { CEILING_WAIT, recordedModelSpend } from "../../model-runner/consent.js"
 import { cancelModelBatch, claimModelBatch, enqueueModelBatch, recoverModelBatches, withModelJob } from "../../model-runner/budget-queue.js";
 import { ModelRunError, ModelWaitError } from "../../model-runner/index.js";
 import { openRecord } from "../../record/index.js";
+import { setSetting } from "../../settings/index.js";
 import { enqueueJob, listJobs, ownerId, recoverInterruptedJobs, registerJobKind, requestJob, requeueReadyJobs, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { ZERO } from "../../record/usage.js";
 import { runRepoStart } from "../../repo-start/command.js";
@@ -30,28 +31,133 @@ import { watchLearnDeeper } from "../../repo-start/deeper-steps.js";
 import { Rich } from "../../repo-start/rich.js";
 import { TerminalBlock } from "../../repo-start/select.js";
 import { renderJobs } from "../../record/jobs-command.js";
-import { backgroundStatus, runBackground } from "../../record/background.js";
+import { backgroundStatus, queueJob, runBackground } from "../../record/background.js";
 import { formatStatus, readStatus, runStatus } from "../../status.js";
 import { approvedCoverage, coverageKey, noteKey, readTeamCoverage, type SourceRef } from "../coverage.js";
 import { ForgeClient } from "../forge.js";
-import { hosts } from "../hosts.js";
 import { createLearnKind, writerModel } from "../job.js";
 import { chooseAgent, offerLearning } from "../offer.js";
-import { LEARN_KIND, Plan } from "../plan.js";
+import { LEARN_KIND, Plan, reviewWindow } from "../plan.js";
 import { CURSOR_KEY, initialState, reviewRows } from "../pipeline.js";
 import { CHECKOUT_CHANGED } from "../screen-read.js";
 import { sourceDigest } from "../source.js";
-import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, SESSION_IDLE_MS, sessionStamp, sessionsActive, WEEKLY_KIND, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
+import { saveObservations } from "../observations.js";
+import { candidate, observation } from "./fixtures/observations.js";
+import { isNormPrompt } from "./fixtures/gate.js";
+import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, SESSION_IDLE_MS, sessionStamp, sessionsActive, WEEKLY_KIND, WEEKLY_OFF, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
 
 import {
   accept, advance, claim, commit, doc, docReply, due, fakeCli, fixture, fixtureModel, git, hook,
-  jobRow, mockGithub, notes, only, openWeekly, original, paraphrase, path, quote, rawRows, repo, sourceId, state,
+  jobRow, mockGithub, notes, only, openWeekly, original, paraphrase, path, quote, rawRows, reply, repo, sourceId, state,
   useLearningFixture,
 } from "./fixtures/learning.js";
 
 useLearningFixture();
 
-it("quotes the ceiling before any model call, accounts for doc writing and evidence, and saves a private process rule", async () => {
+const METADATA_URL = "https://api.github.com/repos/example/memory";
+
+function expectMetadataOnly(fetch: { mock: { calls: Array<[unknown, RequestInit?]> } }, count: number) {
+  expect(fetch.mock.calls).toHaveLength(count);
+  for (const [input, init] of fetch.mock.calls) {
+    expect(init?.method ?? "GET").toBe("GET");
+    expect(String(input)).toBe(METADATA_URL);
+    expect(init?.body).toBeUndefined();
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer forge-fixture-token");
+  }
+}
+
+it("reopens the review source to check process rules after harvest has closed", async () => {
+  const rule = "Open pull requests against the upstream development branch.";
+  writeFileSync(join(repo, path), doc(rule));
+  commit("Document the target branch");
+  await accept();
+  const fetch = mockGithub();
+  const writer = openRecord();
+  const batches: string[] = [];
+  const opened: string[] = [];
+  const requests: Array<{ phase: string; method: string; url: string }> = [];
+  const model = vi.fn<typeof runModel>(async request => docReply(request, sourceId, rule, rule));
+  registerJobKind(createLearnKind({
+    model,
+    client: async plan => {
+      const phase = state(jobRow(writer)).v2?.phase ?? "harvest";
+      opened.push(phase);
+      const client = new ForgeClient(plan.origin, "forge-fixture-token", async (input, init) => {
+        const method = (init?.method ?? "GET").toUpperCase();
+        const url = String(input);
+        requests.push({ phase, method, url });
+        const query = init?.body && JSON.parse(String(init.body)).query;
+        if (query?.includes("PracticeCount")) return Response.json({ data: { search: { issueCount: 0 } } });
+        if (query?.includes("PracticePage")) {
+          batches.push("read:" + phase);
+          return Response.json({ data: { search: { nodes: [], pageInfo: { hasNextPage: false } } } });
+        }
+        return fetch(input, init);
+      });
+      const close = client.close.bind(client);
+      client.close = async () => { batches.push("close:" + phase); await close(); };
+      return client;
+    },
+  }));
+  try {
+    const done = await advance(writer, jobRow(writer));
+    expect(opened).toEqual(["harvest", "write", "finish"]);
+    expect(batches).toEqual(["close:harvest", "close:write", "read:finish", "close:finish"]);
+    expect(opened).toHaveLength(batches.filter(event => event.startsWith("close:")).length);
+    expect(requests.filter(request => request.phase === "write")).toEqual([
+      { phase: "write", method: "GET", url: METADATA_URL },
+    ]);
+    expect(requests.filter(request => request.phase === "finish" && request.method === "GET")).toEqual([
+      { phase: "finish", method: "GET", url: METADATA_URL },
+    ]);
+    expect(requests.filter(request => request.phase !== "harvest" && /\/issues(?:\?|$)|\/pulls(?:\/|\?|$)/u.test(request.url))).toEqual([]);
+    expect(requests.filter(request => request.phase === "finish").every(request =>
+      request.method === "GET" && request.url === METADATA_URL
+      || request.method === "POST" && request.url === "https://api.github.com/graphql")).toBe(true);
+    expect(requests.some(request => request.phase === "finish" && request.method !== "GET" && request.method !== "POST")).toBe(false);
+    expect(model).toHaveBeenCalledTimes(2);
+    expect(done.state).toBe("done");
+    expect(notes(writer, done)[0]?.mex.practice).toMatchObject({ verdict: "too-few", n: 0, form: "base-branch" });
+  } finally { writer.close(); }
+}, 60_000);
+
+it("publishes the current repository name while preserving the old name in the cited guide", async () => {
+  const old = "Example/old-memory";
+  const oldQuote = "Fork `" + old + "` at https://github.com/" + old + " to contribute.";
+  const rule = "Fork `" + old + "` and clone `git@github.com:" + old + ".git`.";
+  writeFileSync(join(repo, path), doc(oldQuote));
+  commit("Add the fork instructions");
+  await accept();
+  const fetch = mockGithub();
+  const lookups: string[] = [];
+  registerJobKind(createLearnKind({
+    model: async request => docReply(request, sourceId, rule, oldQuote),
+    client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async (input, init) => {
+      const endpoint = new URL(String(input)).pathname;
+      if (endpoint === "/repos/" + old) {
+        lookups.push(endpoint);
+        return new Response(null, { status: 301, headers: { location: "/repositories/123" } });
+      }
+      if (endpoint === "/repositories/123") return Response.json({ full_name: original.slug });
+      return fetch(input, init);
+    }),
+  }));
+  const writer = openRecord();
+  try {
+    const done = await advance(writer, jobRow(writer));
+    expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1 });
+    const currentRule = rule.replaceAll(old, original.slug);
+    expect(notes(writer, done)).toEqual([expect.objectContaining({ text: currentRule, mex: expect.objectContaining({
+      one_line: currentRule,
+      source: expect.objectContaining({ quote: oldQuote, label: expect.stringContaining("Repository name updated") }),
+      checks: expect.arrayContaining([expect.objectContaining({ kind: "quote", target: expect.objectContaining({ exact: oldQuote }) })]),
+    }) })]);
+    expect(lookups).toEqual(["/repos/" + old]);
+    expect(git("status", "--porcelain")).toBe("");
+  } finally { writer.close(); }
+}, 60_000);
+
+it("confirms the plan before any model call, accounts for doc writing and evidence, and saves a private process rule", async () => {
   const model = vi.fn<typeof runModel>(async request => runModel({ ...request, __internal: { spawn: (_file, _args, options) => {
     expect(options.env?.GH_TOKEN).toBeUndefined();
     return spawn(process.execPath, ["-e", `process.stdin.resume(); process.stdin.on("end", () => {
@@ -62,8 +168,7 @@ it("quotes the ceiling before any model call, accounts for doc writing and evide
   } } }));
   registerJobKind(createLearnKind({ model }));
   const confirm = vi.fn(async (lines: readonly string[], details: readonly string[] = []) => {
-    expect(details.join("\n")).not.toMatch(/Usage:|tokens of your plan|token ceiling|% of your recorded/u);
-    expect(details.join("\n")).toMatch(/Time: about .+ \(estimated\)/u);
+    expect(details.join("\n")).not.toMatch(/Usage:|ceiling|% of your recorded|Time:|estimate|tokens?/iu);
     expect(lines.join("\n")).toContain("private repo");
     expect(model).not.toHaveBeenCalled();
     return true;
@@ -74,10 +179,13 @@ it("quotes the ceiling before any model call, accounts for doc writing and evide
   try {
     const job = jobRow(writer), plan = Plan.parse(JSON.parse(job.params));
     expect(job.project_id).toBe(result.projectId);
-    expect(plan.ceiling).toBeGreaterThan(Math.floor(plan.estimate * 1.5));
+    expect(plan).toMatchObject({ ceiling: "unlimited", harvest: { mode: "backfill", budget: "unlimited" } });
+    expect(Plan.safeParse({ ...plan, ceiling: null }).success).toBe(false);
+    expect(Plan.safeParse({ ...plan, harvest: { ...plan.harvest, mode: "weekly" } }).success).toBe(false);
     const done = await advance(writer, job);
     expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1, tokens_used: 2400 });
     expect(state(done).v2.counts).toMatchObject({ "tokens.docs": 1200, "tokens.gate": 1200, saved: 1 });
+    expect(model.mock.calls.map(([request]) => request.consented?.ceiling)).toEqual(["unlimited", "unlimited"]);
     expect(writer.db.prepare("SELECT count(*) n FROM model_batches WHERE job_id=? AND state='done'").get(job.id)?.n).toBe(2);
     const schedule = JSON.parse(weeklySchedule(writer, job.project_id!)!);
     expect(schedule.due).toBeGreaterThanOrEqual(Date.parse(plan.until) + 7 * DAY_MS);
@@ -90,6 +198,29 @@ it("quotes the ceiling before any model call, accounts for doc writing and evide
     expect(hook("SessionStart", "new", { source: "startup" })).not.toContain(claim);
     expect(existsSync(join(repo, ".mex", "learned"))).toBe(false);
     expect(git("status", "--porcelain", "--untracked-files=all")).toBe("");
+  } finally { writer.close(); }
+}, 60_000);
+
+it("continues a full run beyond the former allowance while accounting for an interrupted batch", async () => {
+  await accept();
+  const writer = openRecord();
+  try {
+    const job = jobRow(writer);
+    const plan = Plan.parse(JSON.parse(job.params));
+    const interrupted = enqueueModelBatch(writer, {
+      agent: "codex", model: "gpt-6.1-sol", projectPath: repo,
+      consented: { estimate: { ...ZERO, input: 2_000_000 }, ceiling: plan.ceiling },
+      job: { jobId: job.id, projectId: job.project_id, batch: job.batch, stage: "call.previous" },
+    });
+    expect(claimModelBatch(writer, interrupted)).toBeUndefined();
+    recoverModelBatches(writer, Date.now(), () => false);
+    expect(recordedModelSpend(writer, job.id)).toBe(2_000_000);
+    const model = vi.fn<typeof runModel>(async request => docReply(request, sourceId, paraphrase));
+    registerJobKind(createLearnKind({ model }));
+    const done = await advance(writer, job);
+    expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1 });
+    expect(model.mock.calls.map(([request]) => request.consented?.ceiling)).toEqual(["unlimited", "unlimited"]);
+    expect(state(done).gaps).not.toContain("The last batch exceeded the approved limit.");
   } finally { writer.close(); }
 }, 60_000);
 
@@ -220,12 +351,12 @@ it.each([
     await runRepoStart({ cwd: repo, caller: "person", write: () => {}, install: false });
     expect(jobRow(writer)).toMatchObject({ id: job.id, state: "done", results: 1 });
     expect(model.mock.calls.map(([request]) => isGatePrompt(request.prompt))).toEqual([false, true, true]);
-    expect(fetch).not.toHaveBeenCalled();
+    expectMetadataOnly(fetch, 2);
     expect(rawRows(writer, job)).toEqual([]);
   } finally { writer.close(); }
 }, 60_000);
 
-it("resumes an old usage-window hold at 84% of the weekly window without rereading GitHub", async () => {
+it("resumes an old usage-window hold at 84% of the weekly window after revalidating repository metadata", async () => {
   const fetch = mockGithub();
   vi.stubGlobal("fetch", fetch);
   const writer = openRecord();
@@ -252,7 +383,7 @@ it("resumes an old usage-window hold at 84% of the weekly window without rereadi
     await runRepoStart({ cwd: repo, caller: "person", write: () => {}, install: false });
     expect(jobRow(writer)).toMatchObject({ state: "done", results: 1 });
     expect(model.mock.calls.map(([request]) => isGatePrompt(request.prompt))).toEqual([false, true]);
-    expect(fetch).not.toHaveBeenCalled();
+    expectMetadataOnly(fetch, 2);
   } finally { writer.close(); }
 }, 60_000);
 
@@ -296,7 +427,7 @@ it("keeps a background worker available and resumes at the actual reset without 
     now = reset;
     await vi.waitFor(() => expect(jobRow(writer)).toMatchObject({ id: job.id, state: "done", results: 1 }), { timeout: 20_000 });
     expect(model.mock.calls.map(([request]) => isGatePrompt(request.prompt))).toEqual([false, true, true]);
-    expect(fetch).not.toHaveBeenCalled();
+    expectMetadataOnly(fetch, 2);
   } finally {
     vi.stubEnv("MEX_BACKGROUND", "0");
     await worker;
@@ -487,6 +618,29 @@ it("uses shared full receipts before triage and respects a deleted legacy rule",
   } finally { writer.close(); }
 }, 75_000);
 
+it("parks queued weekly work and preserves its schedule while refresh is off", async () => {
+  const now = Date.now();
+  const client = vi.fn(async () => new ForgeClient(original));
+  registerJobKind(createLearnKind({ client, now: () => now }, true));
+  const writer = openWeekly();
+  try {
+    const options = { home: writer.location.home, projectPath: repo };
+    const job = due(writer, git("rev-parse", "HEAD"), now);
+    const schedule = weeklySchedule(writer, job.project_id!);
+    setSetting("learning.weekly", "off", options);
+    expect(weeklyWakeDue(options.home, now + DAY_MS)).toBe(false);
+    expect(await advance(writer, job)).toMatchObject({ state: "waiting", reason: WEEKLY_OFF });
+    expect(requeueReadyJobs(writer)).toBe(0);
+    expect(client).not.toHaveBeenCalled();
+    expect(weeklySchedule(writer, job.project_id!)).toBe(schedule);
+
+    setSetting("learning.weekly", "on", options);
+    expect(weeklyWakeDue(options.home, now + 1000)).toBe(true);
+    expect(requeueReadyJobs(writer)).toBe(1);
+    expect(jobRow(writer, WEEKLY_KIND).state).toBe("queued");
+  } finally { writer.close(); }
+});
+
 it("waits for an active agent and requires a forge login before any weekly fetch", async () => {
   // Captured before the hook. The hook stamps the session with the wall clock, which is later.
   let now = Date.now();
@@ -521,7 +675,51 @@ it("waits for an active agent and requires a forge login before any weekly fetch
   } finally { writer.close(); }
 });
 
-it("keeps published rules when a dead writer stops with gaps on background startup", async () => {
+it("writes past the project observation cache in resumable pages and trims on completion", async () => {
+  await accept();
+  const model = vi.fn<typeof runModel>(async request => isNormPrompt(request.prompt) ? reply({ norms: [] }) : docReply(request));
+  registerJobKind(createLearnKind({ model }));
+  const writer = openRecord();
+  try {
+    const job = jobRow(writer), project = job.project_id!, prefix = "learning.deep.v2." + job.id + ".";
+    const writing = await advance(writer, job, row => row.state !== "queued" || state(row).v2?.phase === "write");
+    expect(writing.state).toBe("queued");
+    const checkpoint = state(writing);
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const oldest = observation(12345, { at });
+    const count = () => writer.db.prepare("SELECT count(*) n FROM learning_observations WHERE project_id=?").get(project)?.n;
+    // Fill an entire page with newer, already handled observations.
+    writer.db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+      INSERT INTO learning_observations(project_id,id,at,payload,forgotten)
+      SELECT ?,printf('sha256:%064x',i),?,json_set(?,'$.id',printf('sha256:%064x',i)),1 FROM n`)
+      .run(project, new Date().toISOString(), JSON.stringify(observation(1)));
+    saveObservations(writer.db, project, [oldest], at, job.id);
+    expect(count()).toBe(10001);
+    const put = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
+    put.run(project, prefix + "observations." + checkpoint.v2.triaged++, JSON.stringify([oldest.id]));
+    put.run(project, prefix + "cand." + checkpoint.v2.chunks++, JSON.stringify([candidate(12345, undefined, { at })]));
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify(checkpoint), job.id);
+
+    const first = await advance(writer, job, row => row.state !== "queued" || state(row).v2?.written === 1);
+    expect(first).toMatchObject({ state: "queued", results: 1 });
+    expect(state(first).v2.phase).toBe("write");
+    expect(model).toHaveBeenCalledTimes(2); // Document and gate, processed just once.
+    writer.db.prepare("UPDATE jobs SET state='running',owner=? WHERE id=?").run(ownerId("background", 989898), job.id);
+    expect(recoverInterruptedJobs(writer, ownerId("background"), () => false, true)).toBe(1);
+    // A newer observation during the interruption must not shift the next page.
+    saveObservations(writer.db, project, [observation(98765, { at: new Date().toISOString() })], at);
+    expect(count()).toBe(10002);
+    const done = await advance(writer, job);
+    expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1 });
+    expect(state(done).v2.written).toBe(2);
+    expect(model).toHaveBeenCalledTimes(3);
+    expect(model.mock.calls[2]![0].prompt).toContain(oldest.norm);
+    expect(rawRows(writer, job)).toEqual([]);
+    expect(count()).toBe(10000);
+  } finally { writer.close(); }
+}, 90_000);
+
+it("finishes a published full run without repeating model calls or publication on background startup", async () => {
   await accept();
   const model = fixtureModel(), kind = createLearnKind({ model });
   const publish = vi.spyOn(gateEngine, "propose");
@@ -544,13 +742,12 @@ it("keeps published rules when a dead writer stops with gaps on background start
     writer.close();
     writer = openRecord();
     expect(recoverInterruptedJobs(writer, ownerId("background"), () => false, true)).toBe(1);
-    expect(jobRow(writer).progress).toBe("Finishing after interrupted learning was cleared");
-    expect(rawRows(writer, job)).toEqual([]);
-    expect(await advance(writer, job)).toMatchObject({ state: "done with gaps", results: 1 });
+    expect(jobRow(writer).progress).toBe("Finishing the saved batch after interruption");
+    expect(rawRows(writer, job).length).toBeGreaterThan(0);
+    expect(await advance(writer, job)).toMatchObject({ state: "done", results: 1 });
     const completed = listJobs({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never },
       50, { terminal: true }).find(item => item.id === job.id);
-    expect(completed?.summary).toContain("Learning stopped after an interruption.");
-    expect(completed?.summary).toContain("Run mex learn to start a new run.");
+    expect(completed?.summary).toContain("1 rule learned");
     expect(model).toHaveBeenCalledTimes(2);
     expect(publish).toHaveBeenCalledTimes(1);
     expect(reviewRows(writer, job.project_id!, job.id)).toHaveLength(1);
@@ -627,12 +824,19 @@ it.each([false, true])("does not save a doc draft the guide cannot support (cap=
   const writer = openRecord();
   try {
     const job = jobRow(writer);
+    const ceiling = 100_000;
+    if (capped) {
+      const plan = Plan.parse(JSON.parse(job.params));
+      writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(JSON.stringify({
+        ...plan, ceiling, harvest: { ...plan.harvest, budget: 80_000 },
+      }), job.id);
+    }
     const model = vi.fn<typeof runModel>(async request => {
       if (capped) {
-        const plan = Plan.parse(JSON.parse(job.params));
-        const reserved = { ...ZERO, input: plan.ceiling - 1 };
+        expect(request.consented?.ceiling).toBe(ceiling);
+        const reserved = { ...ZERO, input: ceiling - 1 };
         const spend = enqueueModelBatch(writer, { agent: "codex", model: "gpt-6.1-sol", projectPath: repo,
-          consented: { estimate: reserved, ceiling: plan.ceiling }, job: { jobId: job.id, batch: jobRow(writer).batch,
+          consented: { estimate: reserved, ceiling }, job: { jobId: job.id, batch: jobRow(writer).batch,
             projectId: job.project_id, recordHome: writer.location.home } });
         expect(claimModelBatch(writer, spend)).toBeUndefined();
         recoverModelBatches(writer, Date.now(), () => false);
@@ -788,12 +992,11 @@ it("stops an outdated run without calling it a quote", async () => {
 it("stops when source access changes, without calling it a quote", async () => {
   const changed = "Source access changed. Run mex learn to start it again.";
   const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
-  registerJobKind(createLearnKind({ model, client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async () => {
+  registerJobKind(createLearnKind({ model, client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async input => {
+    const url = new URL(String(input));
+    if (url.pathname === `/repos/${plan.origin.slug}`) return Response.json({ full_name: plan.origin.slug, private: false });
     throw new Error("The fixture should not call the forge.");
   }) }));
-  vi.spyOn(hosts["github.com"], "access").mockResolvedValue({
-    source: { host: "github.com", slug: "example/other" }, visibility: "public",
-  });
   const writer = openWeekly();
   try {
     const checkout = writer.checkout(repo)!;
@@ -810,15 +1013,19 @@ it("stops when source access changes, without calling it a quote", async () => {
 it("stops weekly learning when source access changes, without asking for a quote", async () => {
   const changed = "Source access changed. Run mex learn before weekly learning continues.";
   const head = git("rev-parse", "HEAD");
-  const fetch = mockGithub({ head: () => head });
+  const inner = mockGithub({ head: () => head });
+  const fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    if (url.pathname === "/repos/example/memory") {
+      return Response.json({ full_name: "example/memory", default_branch: "main", private: false });
+    }
+    return inner(input, init);
+  });
   const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
   registerJobKind(createLearnKind({
     model, now: () => Date.now(),
     client: async () => new ForgeClient(original, "forge-fixture-token", fetch),
   }, true));
-  vi.spyOn(hosts["github.com"], "access").mockResolvedValue({
-    source: { host: "github.com", slug: "example/other" }, visibility: "public",
-  });
   const writer = openWeekly();
   try {
     const job = due(writer, head, Date.now());
@@ -830,6 +1037,173 @@ it("stops weekly learning when source access changes, without asking for a quote
       .find(item => item.id === job.id);
     expect(listed?.summary).toBe(changed);
     expect(changed).not.toMatch(/\bquote\b/iu);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});
+
+const forkOrigin = { host: "github.com" as const, slug: "example/fork" };
+const parentSource = { host: "github.com" as const, slug: "example/parent" };
+
+function dueFork(writer: ReturnType<typeof openWeekly>, head: string, now: number) {
+  const checkout = writer.checkout(repo)!;
+  saveWeeklySchedule(writer, checkout.project_id, {
+    checkout: checkout.path, origin: forkOrigin, source: parentSource, visibility: "public",
+    agent: "codex", setup: "best-only", preferred: [], head, since: new Date(now - DAY_MS * 8).toISOString(), due: now,
+  });
+  queueDueWeekly(writer, queueJob, now);
+  return jobRow(writer, WEEKLY_KIND);
+}
+
+function forkWeeklyFetch(head: string, counts: { parentLong: number }, queries: string[]) {
+  return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input));
+    expect(url.origin).toBe("https://api.github.com");
+    expect(new Headers(init?.headers).get("authorization")).toBe("Bearer forge-fixture-token");
+    if (url.pathname === "/repos/example/fork") {
+      return Response.json({ full_name: "example/fork", default_branch: "main", private: false, fork: true,
+        parent: { full_name: "example/parent" } });
+    }
+    if (url.pathname === "/repos/example/parent") {
+      return Response.json({ full_name: "example/parent", default_branch: "main", private: false, fork: false });
+    }
+    if (url.pathname === "/repos/example/fork/branches/main") return Response.json({ commit: { sha: head } });
+    if (url.pathname === "/graphql") {
+      const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string> };
+      if (query.includes("HarvestForkParent")) {
+        queries.push(String(variables.q ?? query));
+        const slug = /repo:([^\s]+)/u.exec(variables.q ?? "")?.[1] ?? "";
+        const closed = /closed:([^ ]+)\.\.([^ ]+)$/u.exec(variables.q ?? "");
+        const span = closed ? Date.parse(closed[2]!) - Date.parse(closed[1]!) : 0;
+        const long = span > 60 * DAY_MS;
+        const issueCount = slug === "example/parent" ? (long ? counts.parentLong : 2) : (long ? 5 : 0);
+        return Response.json({ data: { search: { issueCount } } });
+      }
+      if (query.includes("HarvestSearch") || query.includes("PracticeCount")) {
+        return Response.json({ data: Object.fromEntries(Object.keys(variables).filter(key => /^q\d+$/u.test(key))
+          .map(key => [`s${key.slice(1)}`, { issueCount: 0, pageInfo: { hasNextPage: false }, nodes: [] }])) });
+      }
+      if (query.includes("PracticePage")) {
+        return Response.json({ data: { search: { nodes: [], pageInfo: { hasNextPage: false } } } });
+      }
+    }
+    throw new Error(`Unexpected fixture request ${url.pathname}`);
+  });
+}
+
+it("keeps the approved parent on a later weekly batch when this week is quiet", async () => {
+  git("remote", "set-url", "origin", "https://github.com/example/fork.git");
+  const now = Date.now() + 2_000, head = git("rev-parse", "HEAD"), queries: string[] = [];
+  const fetch = forkWeeklyFetch(head, { parentLong: 6 }, queries);
+  registerJobKind(createLearnKind({
+    model: fixtureModel(), now: () => now, client: async () => new ForgeClient(forkOrigin, "forge-fixture-token", fetch),
+  }, true));
+  const writer = openWeekly();
+  try {
+    const job = dueFork(writer, head, now);
+    expect(await runOneBatch(writer, ownerId("foreground"), only(job))).toBe("ran");
+    const planned = jobRow(writer, WEEKLY_KIND);
+    const weeklyPlan = state(planned).weeklyPlan;
+    expect(planned.state, String(planned.reason)).toBe("queued");
+    expect(weeklyPlan.source.slug).toBe("example/parent");
+    expect(weeklyPlan.selection).toEqual(reviewWindow(new Date(now)));
+    expect(Date.parse(weeklyPlan.since)).toBeGreaterThan(Date.parse(weeklyPlan.selection.since));
+    expect(weeklyPlan.harvest).toMatchObject({ mode: "weekly", since: weeklyPlan.since, until: weeklyPlan.until });
+    queries.length = 0;
+    expect(await runOneBatch(writer, ownerId("foreground"), only(job))).toBe("ran");
+    const continued = jobRow(writer, WEEKLY_KIND);
+    const stored = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string } | undefined;
+    expect(stored?.summary ?? "").not.toBe("Source access changed. Run mex learn before weekly learning continues.");
+    expect(continued.state, String(continued.reason ?? stored?.summary)).not.toBe("failed");
+    expect(["queued", "done", "done with gaps"]).toContain(continued.state);
+    expect(state(continued).weeklyPlan?.source.slug ?? weeklyPlan.source.slug).toBe("example/parent");
+    expect(queries.length).toBeGreaterThan(0);
+    for (const query of queries) {
+      const closed = /closed:([^ ]+)\.\.([^ ]+)$/u.exec(query);
+      expect(closed).toBeTruthy();
+      expect(Date.parse(closed![2]!) - Date.parse(closed![1]!)).toBeGreaterThan(60 * DAY_MS);
+    }
+  } finally { writer.close(); }
+});
+
+it("refuses a later weekly batch when the 18-month parent source actually changes", async () => {
+  git("remote", "set-url", "origin", "https://github.com/example/fork.git");
+  const changed = "Source access changed. Run mex learn before weekly learning continues.";
+  const now = Date.now() + 2_000, head = git("rev-parse", "HEAD"), queries: string[] = [];
+  const counts = { parentLong: 6 };
+  const fetch = forkWeeklyFetch(head, counts, queries);
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({
+    model, now: () => now, client: async () => new ForgeClient(forkOrigin, "forge-fixture-token", fetch),
+  }, true));
+  const writer = openWeekly();
+  try {
+    const job = dueFork(writer, head, now);
+    expect(await runOneBatch(writer, ownerId("foreground"), only(job))).toBe("ran");
+    expect(jobRow(writer, WEEKLY_KIND).state).toBe("queued");
+    expect(state(jobRow(writer, WEEKLY_KIND)).weeklyPlan.source.slug).toBe("example/parent");
+    counts.parentLong = 4;
+    expect(await runOneBatch(writer, ownerId("foreground"), only(job))).toBe("ran");
+    const done = jobRow(writer, WEEKLY_KIND);
+    expect(done.state, String(done.reason)).toBe("done with gaps");
+    const stored = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string };
+    expect(stored.summary).toBe(changed);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});
+
+it("stops a later weekly batch whose saved source no longer matches the schedule", async () => {
+  git("remote", "set-url", "origin", "https://github.com/example/fork.git");
+  const changed = "Source access changed. Run mex learn before weekly learning continues.";
+  const now = Date.now() + 2_000, head = git("rev-parse", "HEAD"), queries: string[] = [];
+  const fetch = forkWeeklyFetch(head, { parentLong: 6 }, queries);
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({
+    model, now: () => now, client: async () => new ForgeClient(forkOrigin, "forge-fixture-token", fetch),
+  }, true));
+  const writer = openWeekly();
+  try {
+    const job = dueFork(writer, head, now);
+    expect(await runOneBatch(writer, ownerId("foreground"), only(job))).toBe("ran");
+    const planned = jobRow(writer, WEEKLY_KIND);
+    const weeklyPlan = state(planned).weeklyPlan;
+    expect(planned.state, String(planned.reason)).toBe("queued");
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
+      ...state(planned), weeklyPlan: { ...weeklyPlan, source: { host: "github.com", slug: "example/other" } },
+    }), planned.id);
+    expect(await runOneBatch(writer, ownerId("foreground"), only(job))).toBe("ran");
+    const done = jobRow(writer, WEEKLY_KIND);
+    expect(done.state, String(done.reason)).toBe("done with gaps");
+    const stored = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string };
+    expect(stored.summary).toBe(changed);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});
+
+it("stops a later weekly batch whose harvest source no longer matches the saved plan", async () => {
+  git("remote", "set-url", "origin", "https://github.com/example/fork.git");
+  const restart = "This run can't continue. Run mex learn to start it again.";
+  const now = Date.now() + 2_000, head = git("rev-parse", "HEAD"), queries: string[] = [];
+  const fetch = forkWeeklyFetch(head, { parentLong: 6 }, queries);
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({
+    model, now: () => now, client: async () => new ForgeClient(forkOrigin, "forge-fixture-token", fetch),
+  }, true));
+  const writer = openWeekly();
+  try {
+    const job = dueFork(writer, head, now);
+    expect(await runOneBatch(writer, ownerId("foreground"), only(job))).toBe("ran");
+    const planned = jobRow(writer, WEEKLY_KIND);
+    const weeklyPlan = state(planned).weeklyPlan;
+    expect(planned.state, String(planned.reason)).toBe("queued");
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
+      ...state(planned),
+      weeklyPlan: { ...weeklyPlan, harvest: { ...weeklyPlan.harvest, source: { host: "github.com", slug: "example/fork" } } },
+    }), planned.id);
+    expect(await runOneBatch(writer, ownerId("foreground"), only(job))).toBe("ran");
+    const done = jobRow(writer, WEEKLY_KIND);
+    expect(done.state, String(done.reason)).toBe("done with gaps");
+    const stored = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string };
+    expect(stored.summary).toBe(restart);
     expect(model).not.toHaveBeenCalled();
   } finally { writer.close(); }
 });

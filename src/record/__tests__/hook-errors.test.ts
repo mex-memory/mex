@@ -41,10 +41,52 @@ it.each([
   expect(readHookErrors(directory)).toBeNull();
 });
 
+it("keeps a code and still rejects an unknown kind or version", () => {
+  const coded = {
+    ...journal,
+    counts: { busy: 3 },
+    codes: { deadline: 3 },
+    code_since: { deadline: first },
+    recent: [{ ...recent[0], code: "deadline" }],
+  };
+  writeFileSync(file, JSON.stringify(coded));
+  expect(readHookErrors(directory)).toEqual({
+    total: 3, announced: 0, counts: coded.counts, codes: coded.codes, codeSince: coded.code_since, first, recent: coded.recent,
+  });
+  writeFileSync(file, JSON.stringify({ ...journal, counts: { deadline: 1 }, recent: [{ ...recent[0], kind: "deadline" }] }));
+  expect(readHookErrors(directory)).toBeNull();
+  writeFileSync(file, JSON.stringify({ ...coded, version: 2 }));
+  expect(readHookErrors(directory)).toBeNull();
+});
+
 it("accepts up to 64 KiB and ignores a file one byte over the limit", () => {
   const text = JSON.stringify(journal);
   writeFileSync(file, text.padEnd(64 << 10));
   expect(readHookErrors(directory)?.total).toBe(2);
   appendFileSync(file, " ");
   expect(readHookErrors(directory)).toBeNull();
+});
+
+it("keeps sparse hook maps, compact offsets, and rejects unknown count or agent keys", () => {
+  const compact = "2026-11-24T13:53:01+0530";
+  const sparse = {
+    version: 1, counts: { panic: 1 }, first: compact,
+    last_three: { codex: { panic: [compact] } },
+    recent: [{ at: compact, agent: "codex", event: "Stop", kind: "panic", detail: "unexpected result" }],
+  };
+  writeFileSync(file, JSON.stringify(sparse));
+  expect(readHookErrors(directory)).toEqual({
+    total: 1, announced: 1, counts: sparse.counts, first: compact, recent: sparse.recent,
+    lastThree: sparse.last_three,
+  });
+  writeFileSync(file, JSON.stringify({ ...sparse, counts: { panic: 1, other: 1 } }));
+  expect(readHookErrors(directory)).toBeNull();
+  writeFileSync(file, JSON.stringify({ ...sparse, last_three: { cursor: { panic: [compact] } } }));
+  expect(readHookErrors(directory)).toBeNull();
+  const minute = "2026-12-01T08:30+0530";
+  writeFileSync(file, JSON.stringify({
+    ...sparse, first: minute, last_three: { codex: { panic: [minute] } },
+    recent: [{ ...sparse.recent[0], at: minute }],
+  }));
+  expect(readHookErrors(directory)).toMatchObject({ first: minute, recent: [{ at: minute }] });
 });

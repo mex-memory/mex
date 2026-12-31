@@ -19,6 +19,8 @@ func viewText(v toolView) string {
 	return boundedText(text, 65536)
 }
 
+const noticeObserved = "package-observed"
+
 // Match only receipts that already exist. Light snapshots have the scopes,
 // triggers and command checks needed here; a no-op never loads full text.
 func holdbackObservations(h *record.Hooks, ev contract.Event, g *group) ([]record.FollowupObservation, error) {
@@ -28,6 +30,9 @@ func holdbackObservations(h *record.Hooks, ev contract.Event, g *group) ([]recor
 	}
 	wanted := map[string][]string{}
 	for _, row := range ids {
+		if row.Detail == noticeObserved {
+			continue
+		}
 		wanted[row.EntryID] = append(wanted[row.EntryID], row.ID)
 	}
 	vs := g.views

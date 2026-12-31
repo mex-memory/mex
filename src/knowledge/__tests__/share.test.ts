@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { parseEntry, serializeEntry } from "../entry.js";
 import * as checks from "../check.js";
@@ -13,7 +14,8 @@ import { knowledgeProject } from "../context.js";
 import { discardShare, finishShare, runShare } from "../share.js";
 import { note } from "../store.js";
 import { shareRepo } from "./share-fixtures.js";
-import { saveShareState } from "../share-state.js";
+import { saveShareState, type ShareState } from "../share-state.js";
+import * as runner from "../../git-run.js";
 import { localDateStamp } from "../../shared/local-date.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
@@ -250,5 +252,300 @@ describe("mex share", () => {
     code(() => runShare({ projectPath: root }, plan.revision, { now, stopAfter: "committed" }));
     expect(discardShare({ projectPath: root })).toEqual({ branch: "mex/share-2026-11-15", branchKept: true });
     expect(git("branch", "--list", "mex/*")).toContain("mex/share-2026-11-15");
+  });
+});
+
+/** Stop a share as if killed at `stopAfter`, with Git bound to its pending worktree. */
+function interrupted(repo: ReturnType<typeof shareRepo>, stopAfter: "worktree" | "written" | "committed") {
+  const options = { projectPath: repo.root };
+  const plan = prepareShare(options, { now });
+  code(() => runShare(options, plan.revision, { now, stopAfter }));
+  const state = pendingShare(options)!;
+  expect(state?.step).toBe(stopAfter);
+  const inWorktree = (...args: string[]) => repo.git("-C", state.worktree, ...args);
+  // The fixture's git trims its output; staged blobs are compared byte for byte.
+  const staged = (path: string) => execFileSync("git", ["-C", state.worktree, "cat-file", "blob", `:0:${path}`], { windowsHide: true });
+  const file = (path: string) => join(state.worktree, ...path.split("/"));
+  const outputs = () => Object.keys(state.files ?? {}).map(path => [path, existsSync(file(path)) ? readFileSync(file(path)) : null]);
+  const recover = (action: "finish" | "discard") => {
+    try {
+      if (action === "finish") finishShare(options, { now });
+      else discardShare(options);
+      return "done";
+    } catch { return "refused"; }
+  };
+  return { ...repo, options, state, inWorktree, staged, file, outputs, recover };
+}
+
+describe("a person's work in a pending share worktree", () => {
+  it("refuses to finish over an unrelated staged file and leaves the share as it was", () => {
+    const { git, options, state, inWorktree, staged, file, outputs, recover } = interrupted(setup(), "written");
+    const bytes = Buffer.from("private notes, never for the team\n");
+    writeFileSync(file("private.txt"), bytes);
+    inWorktree("add", "--force", "--", "private.txt");
+    expect(inWorktree("diff", "--cached", "--name-only")).toBe("private.txt");
+    expect(staged("private.txt")).toEqual(bytes);
+    const index = inWorktree("ls-files", "--stage");
+    const written = outputs();
+
+    const outcome = recover("finish");
+
+    expect(git("log", "--all", "--format=%H", "--", "private.txt")).toBe("");
+    expect(git("rev-parse", `refs/heads/${state.branch}`)).toBe(state.base);
+    expect(outcome).toBe("refused");
+    expect(pendingShare(options)).toEqual(state);
+    expect(inWorktree("ls-files", "--stage")).toBe(index);
+    expect(staged("private.txt")).toEqual(bytes);
+    expect(readFileSync(file("private.txt"))).toEqual(bytes);
+    expect(outputs()).toEqual(written);
+  });
+
+  it.each(["finish", "discard"] as const)("%s refuses when only the index holds an edit to a share output", action => {
+    const { git, options, state, inWorktree, staged, file, outputs, recover } = interrupted(setup(), "written");
+    const path = ".mex/config.json";
+    expect(state.files?.[path]).toBeTruthy();
+    const original = readFileSync(file(path));
+    const originalBlob = inWorktree("hash-object", "--", path);
+    const baseBlob = git("rev-parse", `${state.base}:${path}`);
+    const bytes = Buffer.from(`${JSON.stringify({ ...JSON.parse(original.toString("utf8")), person: "keep this staged edit" })}\n`);
+    writeFileSync(file(path), bytes);
+    inWorktree("add", "--force", "--", path);
+    const blob = inWorktree("hash-object", "--", path);
+    // Only the working tree goes back to what the share wrote.
+    writeFileSync(file(path), original);
+
+    expect(blob).not.toBe(originalBlob);
+    expect(blob).not.toBe(baseBlob);
+    expect(inWorktree("rev-parse", `:0:${path}`)).toBe(blob);
+    expect(inWorktree("diff", "--cached", "--name-only")).toBe(path);
+    expect(inWorktree("diff", "--name-only", "--", path)).toBe(path);
+    expect(staged(path)).toEqual(bytes);
+    expect(readFileSync(file(path))).toEqual(original);
+    const written = outputs();
+
+    const outcome = recover(action);
+
+    expect(existsSync(state.worktree)).toBe(true);
+    expect(inWorktree("rev-parse", `:0:${path}`)).toBe(blob);
+    expect(staged(path)).toEqual(bytes);
+    expect(inWorktree("diff", "--cached", "--name-only", "--", path)).toBe(path);
+    expect(readFileSync(file(path))).toEqual(original);
+    expect(outputs()).toEqual(written);
+    expect(git("rev-parse", `refs/heads/${state.branch}`)).toBe(state.base);
+    expect(outcome).toBe("refused");
+    expect(pendingShare(options)).toEqual(state);
+  });
+
+  it.each([
+    ["finish", "ignored"], ["discard", "ignored"], ["finish", "untracked"], ["discard", "untracked"],
+  ] as const)("%s keeps %s data put in the worktree before the share wrote anything", (action, kind) => {
+    // The base has no .mex/config.json, so a person's copy there is outside Git.
+    const repo = shareRepo();
+    note({ text: "Use date-fns, not moment, because moment is unmaintained." }, { projectPath: repo.root });
+    const { state, inWorktree, file, recover } = interrupted(repo, "worktree");
+    const path = ".mex/config.json";
+    expect(inWorktree("ls-files", "--", path)).toBe("");
+    expect(existsSync(file(path))).toBe(false);
+    if (kind === "ignored") {
+      const exclude = excludeFile(repo.root)!;
+      mkdirSync(dirname(exclude), { recursive: true });
+      appendFileSync(exclude, `\n/${path}\n`);
+    }
+    mkdirSync(dirname(file(path)), { recursive: true });
+    // Valid JSON with the person's own spacing, which a rewrite would lose.
+    const bytes = Buffer.from('{ "person" : "keep this local config" }\n\n');
+    writeFileSync(file(path), bytes);
+    const visible = inWorktree("ls-files", "--others", "--exclude-standard", "--", path);
+    const ignored = inWorktree("ls-files", "--others", "--ignored", "--exclude-standard", "--", path);
+    expect([visible, ignored]).toEqual(kind === "ignored" ? ["", path] : [path, ""]);
+
+    recover(action);
+
+    expect(existsSync(state.worktree)).toBe(true);
+    expect(existsSync(file(path))).toBe(true);
+    expect(readFileSync(file(path))).toEqual(bytes);
+  });
+
+  it("finishes when an interrupted recovery already staged a removal", () => {
+    const { git, options, state, inWorktree, file } = interrupted(setup(), "written");
+    const path = ".mex/config.json";
+    unlinkSync(file(path));
+    saveShareState(dirname(state.worktree), { ...state, files: { ...state.files, [path]: null } });
+    inWorktree("add", "--force", "--", path);
+    expect(inWorktree("status", "--porcelain=v2", "--", path)).toMatch(/^1 D\. /u);
+
+    const done = finishShare(options, { now });
+
+    expect(done.files).toContain(path);
+    expect(git("ls-tree", "--name-only", done.commit, "--", path)).toBe("");
+    expect(pendingShare(options)).toBeUndefined();
+  });
+});
+
+const executeGit = runner.runGit;
+/** Watch the share's git calls. No push ever runs: each is recorded and refused. */
+function watchGit<T>(fn: (pushes: string[][]) => T, around: (args: string[], run: () => runner.GitResult) => runner.GitResult = (_, run) => run()): T {
+  const pushes: string[][] = [];
+  const spy = vi.spyOn(runner, "runGit").mockImplementation(request => {
+    if (request.args.includes("push")) {
+      pushes.push(request.args);
+      return { kind: "exit", status: 1, stdout: "", stderr: "push blocked in tests" };
+    }
+    return around(request.args, () => executeGit(request));
+  });
+  try { return fn(pushes); } finally { spy.mockRestore(); }
+}
+
+const record = (state: ShareState) => saveShareState(dirname(state.worktree), state);
+/** The same record as an older MEX wrote it. */
+const legacy = (state: ShareState): ShareState => ({ ...state, stagedTree: undefined, commit: undefined });
+const isCommit = (args: string[]) => args.includes("commit") && args.includes("-m");
+
+describe("the commit a share approved", () => {
+  it("refuses an amended commit, keeps it for review and pushes nothing", () => {
+    const { git, options, state, inWorktree, file } = interrupted(setup(), "committed");
+    expect(state.expectedTree).toBeUndefined();
+    expect(state.commit).toBe(inWorktree("rev-parse", "HEAD"));
+    expect(state.stagedTree).toBe(inWorktree("rev-parse", "HEAD^{tree}"));
+    writeFileSync(file("private.txt"), "private notes, never for the team\n");
+    inWorktree("add", "--force", "--", "private.txt");
+    inWorktree("commit", "-q", "--amend", "--no-edit");
+    const amended = inWorktree("rev-parse", "HEAD");
+
+    watchGit(pushes => {
+      expect(code(() => finishShare(options, { now, pr: true }))).toBe("SHARE_CHANGED");
+      expect(pushes).toEqual([]);
+    });
+
+    expect(pendingShare(options)).toEqual(state);
+    expect(git("rev-parse", `refs/heads/${state.branch}`)).toBe(amended);
+    expect(readFileSync(file("private.txt"), "utf8")).toBe("private notes, never for the team\n");
+  });
+
+  it.each(["kept", "removed"] as const)("accepts only the recorded commit when the worktree is %s", worktree => {
+    const { git, options, state } = interrupted(setup(), "committed");
+    const ref = `refs/heads/${state.branch}`;
+    if (worktree === "removed") git("worktree", "remove", state.worktree);
+    // Same tree and parent, another commit.
+    const other = git("commit-tree", state.stagedTree!, "-p", state.base, "-m", "another commit");
+    git("update-ref", ref, other);
+    expect(code(() => finishShare(options, { now }))).toBe("SHARE_CHANGED");
+    expect(pendingShare(options)).toEqual(state);
+    expect(existsSync(state.worktree)).toBe(worktree === "kept");
+    git("update-ref", ref, state.commit!);
+    expect(finishShare(options, { now }).commit).toBe(state.commit);
+  });
+
+  it("pins the staged tree before committing and refuses a commit that differs", () => {
+    const { root, git } = setup();
+    const options = { projectPath: root };
+    const plan = prepareShare(options, { now });
+    const seen: { pinned?: ShareState; command?: string } = {};
+    watchGit(pushes => {
+      const outcome = code(() => runShare(options, plan.revision, { now, pr: true }));
+      expect(outcome).toBe("SHARE_CHANGED");
+      expect(pushes).toEqual([]);
+    }, (args, run) => {
+      if (isCommit(args)) {
+        seen.command = args.join(" ");
+        seen.pinned = pendingShare(options)!;
+        writeFileSync(join(seen.pinned.worktree, "private.txt"), "slipped in\n");
+        git("-C", seen.pinned.worktree, "add", "--force", "--", "private.txt");
+      }
+      return run();
+    });
+    // The CLI keeps the repository's hooks.
+    expect(seen.command).toBeDefined();
+    expect(seen.command).not.toContain("core.hooksPath");
+    const pinned = seen.pinned!;
+    expect(pinned.step).toBe("written");
+    expect(pinned.stagedTree).toMatch(/^[a-f0-9]{40,64}$/u);
+    expect(pinned.commit).toBeUndefined();
+    delete pinned.pid;
+    expect(pendingShare(options)).toEqual(pinned);
+    expect(existsSync(join(pinned.worktree, "private.txt"))).toBe(true);
+    expect(code(() => finishShare(options, { now }))).toBe("SHARE_CHANGED");
+  });
+
+  it("recovers a commit that holds the pinned tree and records its SHA", () => {
+    const { options, state } = interrupted(setup(), "committed");
+    record({ ...state, step: "written", commit: undefined });
+    expect(code(() => finishShare(options, { now, stopAfter: "committed" }))).toBe("SHARE_STOPPED");
+    expect(pendingShare(options)).toEqual(state);
+  });
+
+  it.each(["cleanup", "push"] as const)("rechecks the branch before %s", moment => {
+    const { git, options, state } = interrupted(setup(), "committed");
+    const ref = `refs/heads/${state.branch}`;
+    const other = git("commit-tree", state.stagedTree!, "-p", state.base, "-m", "another commit");
+    watchGit(pushes => {
+      expect(code(() => finishShare(options, { now, pr: true }))).toBe("SHARE_CHANGED");
+      expect(pushes).toEqual([]);
+    }, (args, run) => {
+      const result = run();
+      if (moment === "cleanup" ? args.includes("diff") && args.includes(state.commit!) : args.includes("worktree") && args.includes("remove"))
+        git("update-ref", ref, other);
+      return result;
+    });
+    expect(existsSync(state.worktree)).toBe(moment === "cleanup");
+    expect(pendingShare(options)).toEqual(state);
+  });
+
+  it("pushes the approved commit itself", () => {
+    const { options, state } = interrupted(setup(), "committed");
+    watchGit(pushes => {
+      expect(() => finishShare(options, { now, pr: true })).toThrow(/push blocked in tests/u);
+      expect(pushes).toHaveLength(1);
+      expect(pushes[0]).toContain(`${state.commit}:refs/heads/${state.branch}`);
+      expect(pushes[0]).not.toContain(state.branch);
+    });
+    expect(pendingShare(options)).toEqual(state);
+  });
+
+  it("keeps the dashboard's reviewed tree and disabled hooks", () => {
+    const { options, state, inWorktree } = interrupted(setup(), "written");
+    for (const path of Object.keys(state.files!)) inWorktree("add", "--force", "--", path);
+    const tree = inWorktree("write-tree");
+    record({ ...state, expectedTree: tree });
+    const commits: string[] = [];
+    watchGit(() => expect(code(() => finishShare(options, { now, stopAfter: "committed" }))).toBe("SHARE_STOPPED"), (args, run) => {
+      if (isCommit(args)) commits.push(args.join(" "));
+      return run();
+    });
+    expect(commits).toHaveLength(1);
+    expect(commits[0]).toContain("core.hooksPath=");
+    const done = pendingShare(options)!;
+    expect(done).toMatchObject({ expectedTree: tree, stagedTree: tree, commit: inWorktree("rev-parse", "HEAD") });
+    record(legacy(done));
+    expect(finishShare(options, { now }).commit).toBe(done.commit);
+  });
+
+  it.each(["kept", "removed"] as const)("recovers an older record only with proof of its content, worktree %s", worktree => {
+    const { git, options, state, inWorktree, file } = interrupted(setup(), "committed");
+    const ref = `refs/heads/${state.branch}`;
+    const old = legacy(state);
+    appendFileSync(file(".mex/config.json"), "\n");
+    inWorktree("commit", "-q", "-a", "--amend", "--no-edit");
+    const edited = inWorktree("rev-parse", "HEAD");
+    writeFileSync(file("private.txt"), "private\n");
+    inWorktree("add", "--force", "--", "private.txt");
+    inWorktree("commit", "-q", "--amend", "--no-edit");
+    const extra = inWorktree("rev-parse", "HEAD");
+    if (worktree === "removed") git("worktree", "remove", state.worktree);
+    const move = (sha: string) => worktree === "removed" ? git("update-ref", ref, sha) : inWorktree("reset", "-q", "--hard", sha);
+
+    record(old);
+    for (const sha of [extra, edited]) {
+      move(sha);
+      expect(code(() => finishShare(options, { now }))).toBe("SHARE_CHANGED");
+      expect(pendingShare(options)).toEqual(old);
+    }
+    move(state.commit!);
+    record({ ...old, files: undefined });
+    expect(code(() => finishShare(options, { now }))).toBe("SHARE_CHANGED");
+    expect(pendingShare(options)).toBeDefined();
+
+    record(old);
+    expect(finishShare(options, { now }).commit).toBe(state.commit);
   });
 });

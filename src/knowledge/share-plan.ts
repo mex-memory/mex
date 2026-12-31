@@ -44,11 +44,26 @@ export interface SharePlan {
 // Scratch worktrees live under the MEX home, deeper than the user's checkout:
 // without long paths, Git for Windows can't check out a large repository there.
 const LONG_PATHS = process.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
+
+// Only the read forms used by the share and upgrade plans can be retried.
+// A timed-out worktree add, commit or push may already have taken effect.
+function retryableRead(args: string[]): boolean {
+  const [command, ...rest] = args;
+  if (command === "remote") return rest[0] === "get-url";
+  if (command === "symbolic-ref") {
+    const ref = rest.pop();
+    return !!ref && !ref.startsWith("-") && rest.every(arg => arg === "--quiet" || arg === "--short");
+  }
+  return !!command && ["var", "rev-parse", "ls-tree", "ls-files", "diff", "show", "cat-file", "status"].includes(command);
+}
+
 export function git(root: string, ...args: string[]): string {
-  const result = runGit({ args: ["-C", root, ...LONG_PATHS, ...args], maxBuffer: 16 * 1024 * 1024 });
+  const read = retryableRead(args);
+  const result = runGit({ args: ["-C", root, ...LONG_PATHS, ...args], maxBuffer: 16 * 1024 * 1024, mode: read ? "patient" : "once" });
   if (result.kind === "ok") return result.stdout.trim();
   // A miss must not look like a missing ref: that would share from the wrong branch.
-  if (result.kind === "unanswered") throw new KnowledgeError("GIT_SLOW", gitSlowSentence("share anything"));
+  if (result.kind === "unanswered") throw new KnowledgeError("GIT_SLOW", read ? gitSlowSentence("share anything")
+    : "Git didn't report whether the change finished. Check the result before trying again.");
   if (result.kind === "missing") throw new KnowledgeError("GIT_SLOW", gitMissingSentence("share anything"));
   throw Object.assign(new Error(result.stderr || `git exited ${result.status}`), { status: result.status, stderr: result.stderr });
 }

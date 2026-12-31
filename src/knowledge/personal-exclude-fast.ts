@@ -5,16 +5,209 @@
  *
  * The block lists exact paths. A bare `AGENTS.md` line, or a `!` line, hides
  * or reveals files MEX did not write, so either one needs a repair.
+ * A recorded path keeps a MEX exclusion only while it is a regular contained
+ * file whose raw bytes match the manifest hash and still carry the generated
+ * marker. The same proof covers a scoped `.gitignore` MEX wrote.
  */
 import { Buffer } from "node:buffer";
+import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, isAbsolute, join, resolve } from "node:path";
-import { realPath, shortHash } from "../record/project.js";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { absolutePath, realPath, shortHash } from "../record/project.js";
 
 const EXCLUDE_START = "# mex: local rule files (generated, personal)";
 const EXCLUDE_END = "# mex: end";
 const PROJECT_ID = /^[gf]-[a-f0-9]{24}$/u;
+const GENERATED_MARK = Buffer.from("<!-- mex:generated");
+const AGENTS_LIMIT = 1024 * 1024;
+const IGNORE_LIMIT = 64 * 1024;
+
+/** SHA-256 of the bytes on disk, including CRLF. */
+export function rawSha256(bytes: Uint8Array): string {
+  return `sha256:${createHash("sha256").update(bytes).digest("hex")}`;
+}
+
+/** The scoped Git ignore file MEX writes when the folder had none. */
+export function generatedScopeIgnore(root: string, path: string): string {
+  return `# mex: personal rules ${rawSha256(Buffer.from(`${root}\0${path}`, "utf8"))}\n/AGENTS.md\n/.gitignore\n/.mex-install-*\n`;
+}
+
+function errnoCode(error: unknown): string | undefined {
+  return (error as NodeJS.ErrnoException | undefined)?.code;
+}
+
+function isMissing(error: unknown): boolean {
+  const code = errnoCode(error);
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
+/** Regular-file bytes, or undefined when the path is missing, a link, unreadable, or too large. */
+export function readRegularBytes(path: string, maxBytes: number): Buffer | undefined {
+  const found = readRegularState(path, maxBytes);
+  return found.kind === "bytes" ? found.bytes : undefined;
+}
+
+/** Distinguishes a missing path from an unreadable one. Unknown is not proof of change. */
+export function readRegularState(path: string, maxBytes: number): { kind: "bytes"; bytes: Buffer } | { kind: "missing" | "other" | "unknown" } {
+  try {
+    const st = lstatSync(path);
+    if (st.isSymbolicLink() || !st.isFile() || st.size > maxBytes) return { kind: "other" };
+    const bytes = readFileSync(path);
+    return bytes.length > maxBytes ? { kind: "other" } : { kind: "bytes", bytes };
+  } catch (error) {
+    return isMissing(error) ? { kind: "missing" } : { kind: "unknown" };
+  }
+}
+
+function agentsFullPath(root: string, rel: string): string {
+  return join(root, ...rel.split("/"));
+}
+
+function scopedIgnoreRel(rel: string): string | undefined {
+  return rel.endsWith("/AGENTS.md") ? `${rel.slice(0, -"AGENTS.md".length)}.gitignore` : undefined;
+}
+
+const GENERATED_IGNORE = /^# mex: personal rules sha256:[a-f0-9]{64}\n\/AGENTS\.md\n\/\.gitignore\n\/\.mex-install-\*\n$/u;
+
+/** True when these bytes look like a scoped Git ignore file MEX wrote. Ownership still needs the exact original-path bytes. */
+export function isGeneratedScopeIgnore(bytes: Uint8Array | string): boolean {
+  const text = typeof bytes === "string" ? bytes : Buffer.from(bytes).toString("utf8");
+  return GENERATED_IGNORE.test(text);
+}
+
+/** The Git exclude file identity two checkouts share, or undefined when that cannot be proved. */
+export function gitExcludeIdentity(root: string): string | undefined {
+  const file = gitExcludePath(root);
+  if (!file) return undefined;
+  try { return realPath(file); }
+  catch {
+    try { return join(realPath(dirname(file)), "exclude"); }
+    catch {
+      try { return join(realPath(dirname(dirname(file))), "info", "exclude"); }
+      catch { return absolutePath(file); }
+    }
+  }
+}
+
+/** True only when both checkouts are proved to use the same Git exclude file. Separate clones are not siblings. */
+export function sharesGitExclude(left: string, right: string): boolean {
+  const a = gitExcludeIdentity(left);
+  const b = gitExcludeIdentity(right);
+  return !!a && !!b && a === b;
+}
+
+/** True when every existing ancestor of this scoped ignore is a real directory inside the checkout. */
+export function scopedIgnoreContained(root: string, agentsRel: string): boolean {
+  if (!agentsRel.endsWith("/AGENTS.md") || !isSafeRel(agentsRel)) return false;
+  const parts = agentsRel.split("/").slice(0, -1);
+  let current = root;
+  try {
+    const base = realPath(root);
+    for (const part of parts) {
+      current = join(current, part);
+      const st = lstatSync(current);
+      if (!st.isDirectory() || st.isSymbolicLink()) return false;
+      const actual = realPath(current);
+      const within = relative(base, actual);
+      if (actual !== absolutePath(current) || within === ".." || within.startsWith(`..${sep}`) || isAbsolute(within)) return false;
+    }
+    return true;
+  } catch (error) {
+    return isMissing(error);
+  }
+}
+
+/** The generated ignore text in this AGENTS.md folder, when MEX still owns that file. */
+export function readGeneratedScopeIgnore(root: string, agentsRel: string): string | undefined {
+  const ignoreRel = scopedIgnoreRel(agentsRel);
+  if (!ignoreRel) return undefined;
+  const found = readRegularState(join(root, ...ignoreRel.split("/")), IGNORE_LIMIT);
+  if (found.kind !== "bytes") return undefined;
+  const text = found.bytes.toString("utf8");
+  return isGeneratedScopeIgnore(text) ? text : undefined;
+}
+
+export type PersonalLocate = "here" | "missing" | "case" | "unknown";
+export type PersonalPresence = "absent" | "present" | "unknown";
+
+/** True when this recorded AGENTS.md is still the regular file MEX wrote. */
+export function personalAgentsStillOwned(root: string, rel: string, digest: string): boolean {
+  if (spelledPersonalPath(root, rel) !== rel) return false;
+  const found = readRegularState(agentsFullPath(root, rel), AGENTS_LIMIT);
+  return found.kind === "bytes" && rawSha256(found.bytes) === digest && found.bytes.includes(GENERATED_MARK);
+}
+
+/**
+ * Known ownership of a recorded AGENTS.md. `unknown` means the path could not
+ * be read; that is not proof the person changed it.
+ */
+export function personalAgentsState(root: string, rel: string, digest: string): "owned" | "edited" | "missing" | "unknown" | "case" {
+  const located = locatePersonalFile(root, rel);
+  if (located === "unknown") return "unknown";
+  if (located === "missing") {
+    const presence = personalPathPresence(root, rel);
+    if (presence === "unknown") return "unknown";
+    return presence === "present" ? "edited" : "missing";
+  }
+  if (located === "case") {
+    const spelled = spelledPersonalPath(root, rel);
+    if (!spelled) return "unknown";
+    const found = readRegularState(agentsFullPath(root, spelled), AGENTS_LIMIT);
+    if (found.kind === "unknown") return "unknown";
+    if (found.kind !== "bytes") return "edited";
+    return rawSha256(found.bytes) === digest && found.bytes.includes(GENERATED_MARK) ? "case" : "edited";
+  }
+  const found = readRegularState(agentsFullPath(root, rel), AGENTS_LIMIT);
+  if (found.kind === "unknown") return "unknown";
+  if (found.kind === "missing") return "missing";
+  if (found.kind !== "bytes") return "edited";
+  return rawSha256(found.bytes) === digest && found.bytes.includes(GENERATED_MARK) ? "owned" : "edited";
+}
+
+/** True when MEX's scoped `.gitignore` still hides this folder's AGENTS.md. Bytes must match this checkout and the original or current path. */
+export function generatedIgnoreHides(root: string, agentsRel: string, originalRel = agentsRel): boolean {
+  const current = readGeneratedScopeIgnore(root, agentsRel);
+  if (!current) return false;
+  return current === generatedScopeIgnore(root, originalRel)
+    || current === generatedScopeIgnore(root, agentsRel);
+}
+
+/** True when info/exclude or MEX's scoped ignore still hides this path. Unknown ignore reads stay hidden. */
+export function personalAgentsStillHidden(root: string, rel: string, originalRel = rel): boolean {
+  const lines = nativeExcludeLines(root);
+  const line = canonicalExcludeLine(rel);
+  if (lines && line && lines.includes(line)) return true;
+  const ignoreRel = scopedIgnoreRel(rel);
+  if (ignoreRel) {
+    const found = readRegularState(join(root, ...ignoreRel.split("/")), IGNORE_LIMIT);
+    if (found.kind === "unknown") return true;
+  }
+  return generatedIgnoreHides(root, rel, originalRel);
+}
+
+function recordedFolderGone(root: string, rel: string): boolean {
+  const parts = rel.split("/").slice(0, -1);
+  if (!parts.length) return false;
+  try {
+    const st = lstatSync(join(root, ...parts));
+    return !st.isDirectory() || st.isSymbolicLink();
+  } catch (error) { return isMissing(error); }
+}
+
+function recordedFolderUnknown(root: string, rel: string): boolean {
+  const parts = rel.split("/").slice(0, -1);
+  if (!parts.length) return false;
+  try {
+    lstatSync(join(root, ...parts));
+    return false;
+  } catch (error) { return !isMissing(error); }
+}
+
+export function personalPathPresence(root: string, rel: string): PersonalPresence {
+  try { lstatSync(agentsFullPath(root, rel)); return "present"; }
+  catch (error) { return isMissing(error) ? "absent" : "unknown"; }
+}
 
 export function mexHomeFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   const base = env.MEX_HOME?.trim() || homedir();
@@ -154,37 +347,42 @@ export function nativeExcludeLines(root: string): string[] | undefined {
  * The on-disk spelling of `rel` when every component exists and the leaf is a
  * regular file. Undefined when a component is missing or is a link.
  */
-export function spelledPersonalPath(root: string, rel: string): string | undefined {
-  if (!isSafeRel(rel)) return undefined;
+function inspectPersonalPath(root: string, rel: string): { spelled?: string; state: PersonalLocate } {
+  if (!isSafeRel(rel)) return { state: "missing" };
   const parts = rel.split("/");
   const actual: string[] = [];
   let current = root;
   for (let i = 0; i < parts.length; i++) {
     const part = parts[i]!;
     let names: string[];
-    try { names = readdirSync(current); } catch { return undefined; }
+    try { names = readdirSync(current); }
+    catch (error) { return { state: isMissing(error) ? "missing" : "unknown" }; }
     let chosen = names.find(name => name === part);
     if (!chosen) {
       const folded = names.filter(name => name.toLowerCase() === part.toLowerCase());
-      if (folded.length !== 1) return undefined;
+      if (folded.length !== 1) return { state: "missing" };
       chosen = folded[0];
     }
     const full = join(current, chosen);
     let info;
-    try { info = lstatSync(full); } catch { return undefined; }
-    if (info.isSymbolicLink()) return undefined;
+    try { info = lstatSync(full); }
+    catch (error) { return { state: isMissing(error) ? "missing" : "unknown" }; }
+    if (info.isSymbolicLink()) return { state: "missing" };
     const last = i === parts.length - 1;
-    if (last ? !info.isFile() : !info.isDirectory()) return undefined;
+    if (last ? !info.isFile() : !info.isDirectory()) return { state: "missing" };
     actual.push(chosen);
     current = full;
   }
-  return actual.join("/");
+  const spelled = actual.join("/");
+  return { spelled, state: spelled === rel ? "here" : "case" };
 }
 
-export function locatePersonalFile(root: string, rel: string): "here" | "missing" | "case" {
-  const spelled = spelledPersonalPath(root, rel);
-  if (spelled === undefined) return "missing";
-  return spelled === rel ? "here" : "case";
+export function spelledPersonalPath(root: string, rel: string): string | undefined {
+  return inspectPersonalPath(root, rel).spelled;
+}
+
+export function locatePersonalFile(root: string, rel: string): PersonalLocate {
+  return inspectPersonalPath(root, rel).state;
 }
 
 function isHash(value: unknown): value is string {
@@ -249,8 +447,8 @@ export function parkedPersonalExclude(root: string, home = mexHomeFromEnv()): bo
   } catch { return false; }
 }
 
-/** AGENTS.md paths this checkout's manifest still claims. Undefined when the manifest cannot be found. */
-export function ownedAgentPaths(root: string, home = mexHomeFromEnv()): Set<string> | undefined {
+/** AGENTS.md hashes this checkout's manifest still claims. Undefined when the manifest cannot be found. */
+export function ownedAgentHashes(root: string, home = mexHomeFromEnv()): Record<string, string> | undefined {
   const projectId = projectIdFor(root, home);
   if (!projectId) return undefined;
   let text: string;
@@ -262,33 +460,56 @@ export function ownedAgentPaths(root: string, home = mexHomeFromEnv()): Set<stri
   } catch { return undefined; }
   const hashes = personalFileHashes(text, root);
   if (!hashes) return undefined;
-  const owned = new Set<string>();
-  for (const path of Object.keys(hashes)) {
-    if ((path === "AGENTS.md" || path.endsWith("/AGENTS.md")) && isSafeRel(path)) owned.add(path);
+  const owned: Record<string, string> = {};
+  for (const [path, digest] of Object.entries(hashes)) {
+    if ((path === "AGENTS.md" || path.endsWith("/AGENTS.md")) && isSafeRel(path)) owned[path] = digest;
   }
   return owned;
 }
 
+/** AGENTS.md paths this checkout's manifest still claims. Undefined when the manifest cannot be found. */
+export function ownedAgentPaths(root: string, home = mexHomeFromEnv()): Set<string> | undefined {
+  const hashes = ownedAgentHashes(root, home);
+  return hashes ? new Set(Object.keys(hashes)) : undefined;
+}
+
 /**
- * True when the block hides more than the files MEX wrote, or one of this
- * checkout's recorded AGENTS.md files is no longer at that exact path.
- * `owned` undefined means the manifest could not be read: only a blanket
- * pattern is repaired, so a missing path that belongs to another worktree
- * does not start a search on every command.
+ * True when the block hides more than the files MEX wrote, a recorded
+ * AGENTS.md is no longer the bytes MEX wrote, or a moved generated ignore
+ * still needs its new path recorded. `owned` undefined means the manifest
+ * could not be read: only a blanket pattern is repaired, so a missing path
+ * that belongs to another worktree does not start a search on every command.
  */
-export function personalExcludeNeedsWork(root: string, owned: ReadonlySet<string> | undefined): boolean {
+export function personalExcludeNeedsWork(root: string, owned: Readonly<Record<string, string>> | undefined): boolean {
   const lines = nativeExcludeLines(root);
-  if (!lines) return false;
-  let blanket = false;
-  for (const line of lines) {
-    if (line === "AGENTS.md" || line.startsWith("!")) blanket = true;
-  }
-  if (blanket) return true;
+  if (lines?.some(line => line === "AGENTS.md" || line.startsWith("!"))) return true;
   if (!owned) return false;
-  for (const line of lines) {
-    const rel = exactAgentsRel(line);
-    if (!rel || !owned.has(rel)) continue;
-    if (locatePersonalFile(root, rel) !== "here") return true;
+  for (const [rel, digest] of Object.entries(owned)) {
+    const state = personalAgentsState(root, rel, digest);
+    if (state === "unknown") return true;
+    if (state === "owned") {
+      if (!personalAgentsStillHidden(root, rel)) return true;
+      const ignoreRel = rel.endsWith("/AGENTS.md") ? `${rel.slice(0, -"AGENTS.md".length)}.gitignore` : undefined;
+      if (ignoreRel && readRegularState(join(root, ...ignoreRel.split("/")), IGNORE_LIMIT).kind === "unknown") return true;
+      continue;
+    }
+    if (state === "case") return true;
+    if (state === "edited") {
+      if (personalAgentsStillHidden(root, rel)) return true;
+      const actual = spelledPersonalPath(root, rel);
+      if (actual && actual !== rel && personalAgentsStillHidden(root, actual, rel)) return true;
+      continue;
+    }
+    // A generated ignore left behind after AGENTS.md disappeared still hides a later authored file.
+    if (personalAgentsStillHidden(root, rel) || recordedFolderGone(root, rel) || recordedFolderUnknown(root, rel)) return true;
+  }
+  if (lines) {
+    for (const line of lines) {
+      const rel = exactAgentsRel(line);
+      if (!rel || !Object.hasOwn(owned, rel)) continue;
+      const located = locatePersonalFile(root, rel);
+      if (located !== "here") return true;
+    }
   }
   return false;
 }
@@ -298,11 +519,10 @@ export function commandNeedsPersonalExcludeHeal(cwd: string): boolean {
     const found = gitRoot(cwd);
     if (!found) return false;
     const root = realPath(found);
-    // No MEX block: do not open the home folder. Most repositories never have one.
     const lines = nativeExcludeLines(root);
-    if (!lines) return false;
-    if (lines.some(line => line === "AGENTS.md" || line.startsWith("!"))) return true;
-    if (!lines.some(line => exactAgentsRel(line))) return false;
-    return personalExcludeNeedsWork(root, ownedAgentPaths(root)) || parkedPersonalExclude(root);
+    if (lines?.some(line => line === "AGENTS.md" || line.startsWith("!"))) return true;
+    const owned = ownedAgentHashes(root);
+    if (!owned || !Object.keys(owned).length) return parkedPersonalExclude(root);
+    return personalExcludeNeedsWork(root, owned) || parkedPersonalExclude(root);
   } catch { return false; }
 }

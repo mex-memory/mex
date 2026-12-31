@@ -294,27 +294,6 @@ export function renderKeyValue(key: string, value: unknown): string {
   return YAML.stringify({ [key]: value }).replace(/\n$/, "");
 }
 
-/**
- * Render several keys, in the order given, as one YAML fragment.
- *
- * For a *new* metadata block, where there is nothing to preserve. Composed from
- * {@link renderKeyValue} one key at a time rather than stringifying a map,
- * which keeps the whole-map serializer out of the picture even here: the key
- * order is the caller's list, not whatever a serializer chose, and the same
- * rendering path serves a new block and an edited one.
- *
- * A key whose value is `undefined` is omitted rather than rendered as null —
- * the model's `optional()` rejects an explicit null, so emitting one would
- * produce a block MEX itself refuses to read.
- */
-export function renderKeyValues(entries: readonly (readonly [string, unknown])[], eol = "\n"): string {
-  return entries
-    .filter(([, value]) => value !== undefined)
-    .map(([key, value]) => renderKeyValue(key, value))
-    .join("\n")
-    .replace(/\n/g, eol);
-}
-
 /** The line ending this text uses, so inserted text matches it. */
 function dominantTerminator(text: string): string {
   return /\r\n/.test(text) ? "\r\n" : "\n";

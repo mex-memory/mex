@@ -35,4 +35,11 @@ describe("rolling held-out measure", () => {
     // Mined once before the deletion, the stale pairs keep firing: deleting b.ts fires b.ts>a.ts, then a.ts>b.ts twice.
     expect(rollingPrecision(history, [4, 5, 6], { refreshEvery: 400, resamples: 50 }).kinds.all).toMatchObject({ firings: 3, hits: 0 });
   });
+
+  it("still scores pairs for files that only co-changed with a schema", () => {
+    const history = Array.from({ length: 5 }, (_, i) => change(i + 1, ["api.proto", "other.proto", "src/hand.ts"]));
+    const result = rollingPrecision(history, [4], { resamples: 20 });
+    expect(result.kinds.related.firings).toBeGreaterThan(0);
+    expect(result.coverage).toBe(1);
+  });
 });

@@ -6,7 +6,6 @@ import {
   isNegatedSection,
   extractGroundings,
   writeGroundings,
-  extractMexAnchorIds,
   findMexAnchors,
   rewriteMexAnchor,
 } from "../src/markdown.js";
@@ -25,7 +24,7 @@ describe("mex inline anchors", () => {
     const original = "Call [`wrapOpenAI()`](mex://function:56363d) and [docs](https://example.com).\n";
     const anchors = findMexAnchors(original);
     expect(anchors).toHaveLength(1);
-    expect(extractMexAnchorIds(original)).toEqual(["function:56363d"]);
+    expect(anchors.map((anchor) => anchor.nodeId)).toEqual(["function:56363d"]);
     expect(rewriteMexAnchor(original, anchors[0], anchors[0].nodeId)).toBe(original);
   });
 

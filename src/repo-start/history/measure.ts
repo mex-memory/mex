@@ -8,7 +8,7 @@
  * when the change touches B too. Firings are counted per pair kind, because test/code pairs
  * and parallel copies are easy and would hide how good the other pairs are.
  */
-import { changeTogether, EVALUATION_BULK_FILES, HISTORY_LIMITS, historyGenerated, type Commit, type PairKind, type PairParams, PAIR_PARAMS } from "./mine.js";
+import { changeTogether, EVALUATION_BULK_FILES, HISTORY_LIMITS, type Commit, type PairKind, type PairParams, PAIR_PARAMS } from "./mine.js";
 
 /** A landed change with what happened to each path: A(dded), M(odified), D(eleted). */
 export interface StatusChange { hash: string; files: string[]; deleted: string[]; }
@@ -84,9 +84,8 @@ export function rollingPrecision(oldestFirst: StatusChange[], tests: number[], o
     if (change.files.length < 1 || change.files.length > EVALUATION_BULK_FILES) continue;
     if (index - minedAt >= refreshEvery) {
       const learn: Commit[] = options.learnAt?.(index) ?? oldestFirst.slice(Math.max(0, index - window), index);
-      const generated = new Set(historyGenerated(learn));
       rules = new Map();
-      for (const pair of changeTogether(learn, path => exists(path, index), params, path => generated.has(path))) {
+      for (const pair of changeTogether(learn, path => exists(path, index), params)) {
         let list = rules.get(pair.a);
         if (!list) rules.set(pair.a, list = []);
         list.push({ b: pair.b, kind: pair.kind });

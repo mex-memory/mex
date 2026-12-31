@@ -21,6 +21,22 @@ func ruleFileReceipt(id, kind, level string) record.DeliveryCandidate {
 		Kind: kind, Level: level, Mode: "on", Exempt: true}
 }
 
+// storedVerdicts opens the verdict table only when a rule file still has a
+// learned line to judge, which no file written by this build has.
+type storedVerdicts struct{ directory string }
+
+func (s storedVerdicts) Verdicts(projectID, checkout string) (map[string]record.Verdict, error) {
+	if s.directory == "" {
+		return nil, nil
+	}
+	h, err := record.OpenHooks(record.Location{Directory: s.directory, Hooks: filepath.Join(s.directory, "hooks.db")})
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	return h.Verdicts(projectID, checkout)
+}
+
 func prepareStart(ev contract.Event, env Environment) brief.Result {
 	if ev.AgentID != "" {
 		return brief.Result{}
@@ -45,30 +61,51 @@ func prepareStart(ev contract.Event, env Environment) brief.Result {
 	mode := surfaceSetting(env, ev.ProjectID, workingSetSurface)
 	var ws *workset.Set
 	if mode != "off" {
+		finish := phase(env.Trace, "start-working-set")
 		ws = workingSet(ev, env)
+		finish()
 	}
-	hints := hintGate(env.RecordDirectory, ev.ProjectID, ev.Agent, env.Now)
-	result, _ := brief.Build(brief.Options{Checkout: ev.Checkout, MexHome: env.Home, ProjectID: ev.ProjectID, Agent: ev.Agent, Path: area, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Deadline: time.Now().Add(100 * time.Millisecond),
-		IncludeCodexFallback: true, WorkingSet: ws, HintAllowed: func(id string) bool { return hints(&entries.Item{Entry: &entries.Entry{ID: id}}) }})
-	if result.NativeStale {
+	finish := phase(env.Trace, "start-hint-gate")
+	hintExpiry := hintPolicy{directory: env.RecordDirectory}
+	defer hintExpiry.close()
+	hints := hintGate(&hintExpiry, ev.ProjectID, ev.Agent, env.Now)
+	finish()
+	finish = phase(env.Trace, "start-brief")
+	result, _ := brief.Build(brief.Options{Checkout: ev.Checkout, MexHome: env.Home, ProjectID: ev.ProjectID, Agent: ev.Agent, Path: area, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Deadline: time.Now().Add(env.startBudget()),
+		IncludeCodexFallback: true, WorkingSet: ws, HintAllowed: func(id string) bool { return hints(&entries.Item{Entry: &entries.Entry{ID: id}}) },
+		Verdicts: storedVerdicts{directory: env.RecordDirectory}, Trace: env.Trace})
+	finish()
+	if result.NativeStale || result.LegacyLearned {
 		// Best effort: the background process rebuilds MEX's rule files
 		// before the next session. The corrections cover this one.
 		_ = RequestNativeRebuild(env.RecordDirectory, ev.ProjectID, ev.Checkout)
 	}
 	// Best effort: new commands, rule-file sections and agent memory reach
 	// the agents from the next session, without anyone running mex again.
+	finish = phase(env.Trace, "start-setup-refresh")
 	_ = RequestSetupRefresh(env.RecordDirectory, ev.ProjectID, ev.Checkout, env.Now)
+	finish()
 	return result
 }
 
-// startBlock fills the lifecycle's start slot using the same CheckAndMark
-// transaction as moment delivery. Its marker and entry receipts debit one
-// ledger, so resumes and parallel starts cannot send a different brief.
+// Record after the lifecycle commit when it advances the epoch or
+// refreshes the gate that decides between two brief choices.
 func startBlock(h *record.Hooks, ev contract.Event, env Environment, result brief.Result) (string, error) {
 	if result.Text == "" {
 		return result.Retractions(), nil
 	}
 	req := baseRequest(ev, env, ev.ProjectID, ev.Checkout)
+	render := attachStart(&req, ev, env, result)
+	res, err := h.CheckAndMark(req)
+	if err != nil {
+		return "", err
+	}
+	return render(res.Receipts), nil
+}
+
+// attachStart adds the brief to one ledger transaction. Only its committed
+// receipts can authorize the text, including on duplicate or parallel starts.
+func attachStart(req *record.DeliveryRequest, ev contract.Event, env Environment, result brief.Result) func([]record.Receipt) string {
 	req.OnceEntry = startMarker
 	req.Candidates = []record.DeliveryCandidate{{EntryID: startMarker, Moment: "start-brief", Form: "one-line", Action: "given", Tokens: brief.TokenBound(brief.Priority) + 32, ContentHash: contentHash(brief.Priority)}}
 	for _, item := range result.NativeLoaded {
@@ -79,7 +116,7 @@ func startBlock(h *record.Hooks, ev contract.Event, env Environment, result brie
 		// agent loads carries them, and the brief already bounds them
 		// (brief.MaxNoteTokens). The start lane is shared with the carry block,
 		// so without the exemption it let one note through.
-		return record.DeliveryCandidate{EntryID: item.ID, EntryHash: item.Hash, Moment: "start-brief", Surface: surface, Form: "one-line", Action: "given", Tokens: item.Tokens, ContentHash: contentHash(item.Hash + "\n" + item.Line), Target: record.SurfaceTarget{Scopes: item.Scopes}, Title: item.Line, Level: item.Level, Exempt: item.Level == "personal"}
+		return record.DeliveryCandidate{EntryID: item.ID, EntryHash: item.Hash, Moment: "start-brief", Surface: surface, Form: "one-line", Action: "given", Tokens: item.Tokens, ContentHash: contentHash(item.Hash + "\n" + item.Line), Target: record.SurfaceTarget{Scopes: item.Scopes}, Title: item.Title, Kind: item.Kind, Level: item.Level, Exempt: item.Level == "personal" || item.AlwaysOn}
 	}
 	sent, lane, other, sentSurface, otherSurface := startArms(ev, env, result)
 	// The arm is already chosen; the folder choice keeps its own setting.
@@ -112,28 +149,24 @@ func startBlock(h *record.Hooks, ev contract.Event, env Environment, result brie
 			req.Candidates = append(req.Candidates, c)
 		}
 	}
-	// On an error the controller sends the brief unrecorded, or only its
-	// retractions; see unrecordedStart.
-	res, err := h.CheckAndMark(req)
-	if err != nil {
-		return "", err
-	}
-	var ids []string
-	block := ""
-	for _, r := range res.Receipts {
-		if r.Action != "given" {
-			continue
+	return func(receipts []record.Receipt) string {
+		var ids []string
+		block := ""
+		for _, r := range receipts {
+			if r.Action != "given" {
+				continue
+			}
+			if r.EntryID == startMarker {
+				block = r.BlockID
+			} else {
+				ids = append(ids, r.EntryID)
+			}
 		}
-		if r.EntryID == startMarker {
-			block = r.BlockID
-		} else {
-			ids = append(ids, r.EntryID)
+		if block == "" {
+			return ""
 		}
+		return startText(block, result, sent, lane, ids)
 	}
-	if block == "" {
-		return "", nil
-	}
-	return startText(block, result, sent, lane, ids), nil
 }
 
 // startArms picks what this session is sent. Without a working set there is
@@ -178,14 +211,28 @@ const unrecordedBlock = "start-unrecorded"
 // doesn't claim them, and a later moment may give one again.
 func unrecordedStart(ev contract.Event, env Environment, result brief.Result) string {
 	if result.Text == "" {
-		return result.Retractions()
+		return contract.MarkAs("correction", result.Retractions())
 	}
 	sent, lane, _, _, _ := startArms(ev, env, result)
 	var ids []string
 	for _, item := range append(append([]brief.Item{}, sent...), lane...) {
-		ids = append(ids, item.ID)
+		if !item.Recent {
+			ids = append(ids, item.ID)
+		}
 	}
 	return startText(unrecordedBlock, result, sent, lane, ids)
+}
+
+// startBriefBudget bounds the optional part of a start brief: team entries,
+// commands and hints. The person's own notes are checked after it too. A
+// behavior-test build lifts it (behavior_budget.go).
+var startBriefBudget = 100 * time.Millisecond
+
+func (env Environment) startBudget() time.Duration {
+	if env.StartBudget != 0 {
+		return env.StartBudget
+	}
+	return startBriefBudget
 }
 
 // workingSetSurface is the start brief chosen by the working set; plain
