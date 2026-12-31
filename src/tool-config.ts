@@ -11,6 +11,8 @@
  * being restated in each. See https://github.com/mex-memory/mex/issues/106
  */
 
+import { parseJsonc } from "./jsonc.js";
+
 /**
  * Delimiters of the pointer block setup maintains inside a markdown anchor it
  * did not write. Defined here rather than in setup because the sync checker
@@ -106,7 +108,7 @@ export function referencesScaffold(content: string): boolean {
 }
 
 /**
- * OpenCode names its instruction files in a JSON array rather than in prose,
+ * OpenCode names its instruction files in a JSONC array rather than in prose,
  * so its anchor points at the scaffold when that array holds a `.mex/` path.
  * Returns null when the file is not the object shape we know how to read, so
  * callers can stay silent rather than guess.
@@ -114,7 +116,7 @@ export function referencesScaffold(content: string): boolean {
 export function opencodeInstructions(content: string): string[] | null {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
+    parsed = parseJsonc(content);
   } catch {
     return null;
   }

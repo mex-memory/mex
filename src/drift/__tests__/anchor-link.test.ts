@@ -56,4 +56,14 @@ describe("checkAnchorLink", () => {
     writeFileSync(join(projectRoot, "AGENTS.md"), "Read `.mex/ROUTER.md` first.\n");
     expect(checkAnchorLink(projectRoot, scaffoldRoot)).toEqual([]);
   });
+
+  it("accepts an OpenCode pointer in a config with comments", () => {
+    const { projectRoot, scaffoldRoot } = scaffold();
+    mkdirSync(join(projectRoot, ".opencode"), { recursive: true });
+    writeFileSync(
+      join(projectRoot, ".opencode/opencode.json"),
+      '{\n  // Project context\n  "instructions": [".mex/AGENTS.md"],\n}\n',
+    );
+    expect(checkAnchorLink(projectRoot, scaffoldRoot)).toEqual([]);
+  });
 });
